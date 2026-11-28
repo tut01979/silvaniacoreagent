@@ -3105,7 +3105,12 @@ bot.command("marketing", async (ctx) => {
   const subCmd = parts[0].toLowerCase();
 
   // Subcomando de diagnóstico y reconexión OAuth de YouTube (@silvania_ai)
-  if (subCmd === "youtube_auth" || subCmd === "yt_auth" || (subCmd === "youtube" && /^(auth|token|status|estado|reconectar|check)?$/i.test(parts[1] || ""))) {
+  if (
+    subCmd === "youtube_auth" ||
+    subCmd === "yt_auth" ||
+    (subCmd === "youtube" && /^(auth|token|status|estado|reconectar|conectar|vincular|oauth|enlace|link|check)?$/i.test(parts[1] || "")) ||
+    (/^(conectar|vincular|reconectar|oauth|auth)$/i.test(subCmd) && /^y(ou)?t(ube)?$/i.test(parts[1] || ""))
+  ) {
     const subAction = (parts[1] || "").toLowerCase();
     if (subAction === "token" && parts[2]) {
       const providedToken = parts[2].trim();
@@ -3113,11 +3118,10 @@ bot.command("marketing", async (ctx) => {
       const { youtubePublisher } = await import("./marketing/services/youtubePublisher.js");
       const saved = await youtubePublisher.saveYouTubeRefreshToken(providedToken, { updatedBy: userId });
       if (!saved.ok) {
-        return ctx.reply(`❌ El token proporcionado no es válido:\n_${saved.error}_`, { parse_mode: "Markdown" });
+        return ctx.reply(`❌ El token proporcionado no es válido:\n${saved.error || "Error desconocido"}`);
       }
       return ctx.reply(
-        `✅ *Token de YouTube validado y activado en caliente.*\n📺 Canal: \`${saved.channelTitle || "@silvania_ai"}\`\n🔒 Tu mensaje anterior fue eliminado por seguridad.`,
-        { parse_mode: "Markdown" }
+        `✅ Token de YouTube validado y activado en caliente.\n📺 Canal: ${saved.channelTitle || "@silvania_ai"}\n🔒 Tu mensaje anterior fue eliminado por seguridad.`
       );
     }
     const { sendYouTubeOAuthPrompt } = await import("./services/youtubeAuthPrompt.js");

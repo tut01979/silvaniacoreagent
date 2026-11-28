@@ -603,9 +603,41 @@ export const brandDriveAssets = {
       } catch {}
     }
 
-    // Fallback local de Silvania AI solo si la marca configurada es Silvania (o sin marca ajena) y se pidió/aplica 01_inicio
+    // Búsqueda global en Drive por si el usuario guardó un logo explícito fuera de 01_inicio (ej. My Drive o Archivos SilvaniaCoreAgent)
+    if (!introImagePath) {
+      try {
+        const raw = await runGog(
+          `drive search "(name contains 'logo' or name contains 'Logo' or name contains '01_inicio' or name contains 'logo_inicio') and mimeType != '${FOLDER_MIME}' and trashed = false" --raw-query --json --max=25`,
+          userId
+        );
+        const parsed = JSON.parse(raw);
+        const globalCandidates: DriveImageFile[] = (parsed.files || (Array.isArray(parsed) ? parsed : []))
+          .map((f: any) => ({
+            id: String(f.id),
+            targetFileId: f.shortcutDetails?.targetId ? String(f.shortcutDetails.targetId) : undefined,
+            name: String(f.name || ""),
+            mimeType: f.shortcutDetails?.targetMimeType ? String(f.shortcutDetails.targetMimeType) : (f.mimeType ? String(f.mimeType) : undefined),
+          }))
+          .filter(isImageFile);
+
+        if (globalCandidates.length > 0) {
+          const preferred =
+            globalCandidates.find((f) => /logo_inicio|01_inicio|silvania.*logo|logo.*silvania/i.test(f.name)) ||
+            globalCandidates.find((f) => /logo|inicio|intro/i.test(f.name)) ||
+            globalCandidates[0];
+          const p = await downloadChosenFile(preferred, "intrinsic_01_inicio_global");
+          if (p) {
+            consumedBrandFileIds.add(preferred.id);
+            introImagePath = p;
+            introSourceLabel = `drive:${preferred.name}`;
+          }
+        }
+      } catch {}
+    }
+
+    // Fallback local de Silvania AI solo si la marca configurada es Silvania (o sin marca ajena) y se pidió/aplica 01_inicio o producto Silvania
     const isCustomNonSilvaniaBrand = Boolean(brandRulesText && !/\bsilvania\b/i.test(brandRulesText));
-    const mentionsIntroRule = /01_inicio|usar.*logo|logo.*inicio|\bcoreagent\b|\bsilvania\b/i.test(`${brandRulesText} ${topic}`);
+    const mentionsIntroRule = /01_inicio|usar.*logo|logo.*inicio|\bcore\s*agent\b|\bmarketing\s*(?:agent|studio)\b|\beva\b|\bsilvania\b/i.test(`${brandRulesText} ${topic}`);
     if (!introImagePath && !isCustomNonSilvaniaBrand && mentionsIntroRule) {
       const localCandidates = [
         path.resolve(process.cwd(), "public/logo_core_emblem.png"),

@@ -1087,14 +1087,17 @@ export const sheetsRead = async (spreadsheetId: string, range: string, userId?: 
   }
 };
 
-function isTallerPartesHeaderRow(row: any[]): boolean {
+export function isTallerPartesHeaderRow(row: any[], isTargetTallerPartes: boolean = false): boolean {
   if (!Array.isArray(row) || row.length === 0) return false;
   const first = String(row[0]).trim().toUpperCase();
-  if (first === "ID") {
-    const rowStr = row.map(c => String(c).toLowerCase()).join(" ");
+  if (first !== "ID") return false;
+  const rowStr = row.map(c => String(c).toLowerCase()).join(" ");
+  if (isTargetTallerPartes) {
     return rowStr.includes("fecha") || rowStr.includes("matrícula") || rowStr.includes("matricula") || rowStr.includes("cliente");
   }
-  return false;
+  // Sin confirmación por spreadsheetId de Taller_Partes, exigir columnas exclusivas del parte de taller (>=10 cols)
+  // para no borrar cabeceras legítimas de otras hojas (ej. ['ID', 'HISTORIA', 'STATUS', 'FECHA']).
+  return row.length >= 10 && /(matr[íi]cula|veh[íi]culo|aver[íi]a|diagn[óo]stico)/i.test(rowStr);
 }
 
 export function extractSpreadsheetIdFromCreateOutput(text: string): string | null {
@@ -1141,7 +1144,7 @@ export const sheetsWrite = async (
   // 1) Tras formatTallerPartesSheet, NUNCA reescribir cabeceras en A1.
   // 2) Solo insertar la fila de datos en A3 (o sheets_append al final), matriz 1x15.
   // 3) Solo aplica cuando el libro es Taller_Partes o trae cabeceras de Taller_Partes.
-  if (matrix.length > 0 && isTallerPartesHeaderRow(matrix[0])) {
+  if (matrix.length > 0 && isTallerPartesHeaderRow(matrix[0], isTargetTallerPartes)) {
     console.warn("⚠️ [Sheets Write] Fila de cabeceras de Taller_Partes detectada en values. Descartando fila de cabeceras para proteger el banner en fila 1 y cabeceras en fila 2.");
     matrix = matrix.slice(1);
     if (!effectiveRange || /^(?:.*!)?A1(?::[A-Z0-9]+)?$/i.test(effectiveRange) || /^(?:.*!)?[A-Z]*[12](?::[A-Z0-9]+)?$/i.test(effectiveRange)) {
@@ -1226,9 +1229,12 @@ export const sheetsAppend = async (spreadsheetId: string, range: string, values:
   const uId = userId || userContextStore.getStore()?.userId || 0;
   let matrix = normalizeValuesMatrix(values);
 
+  const cachedTallerIdAppend = await dbService.getDriveFolder(uId, "sheet:Taller_Partes");
+  const isTargetTallerPartesAppend = Boolean(cachedTallerIdAppend && cachedTallerIdAppend === spreadsheetId);
+
   // REGLAS Taller_Partes:
   // Si envían fila de cabeceras al append, descartarla para añadir únicamente la fila de datos
-  if (matrix.length > 0 && isTallerPartesHeaderRow(matrix[0])) {
+  if (matrix.length > 0 && isTallerPartesHeaderRow(matrix[0], isTargetTallerPartesAppend)) {
     console.warn("⚠️ [Sheets Append] Fila de cabeceras detectada en values para append. Descartando cabeceras para añadir solo la fila de datos.");
     matrix = matrix.slice(1);
   }
