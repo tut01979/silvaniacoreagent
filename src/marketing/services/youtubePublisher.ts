@@ -11,7 +11,7 @@ export interface StoredYouTubeToken {
   refresh_token: string;
   client_id?: string;
   client_secret?: string;
-  client_mode?: "youtube" | "beta";
+  client_mode?: "prod" | "youtube" | "beta";
   channel_title?: string;
   channel_id?: string;
   updated_at?: string;
@@ -62,12 +62,13 @@ export const youtubePublisher = {
       const stored = (await dbService.getSystemToken(YOUTUBE_TOKEN_KEY)) as StoredYouTubeToken | null;
       if (stored?.refresh_token) {
         const useBetaCreds = stored.client_mode === "beta" && config.oauth.betaClientId && config.oauth.betaClientSecret;
+        const useProdCreds = stored.client_mode === "prod" && config.oauth.prodClientId && config.oauth.prodClientSecret;
         const clientId =
           stored.client_id ||
-          (useBetaCreds ? config.oauth.betaClientId : config.marketing.youtubeClientId);
+          (useBetaCreds ? config.oauth.betaClientId : useProdCreds ? config.oauth.prodClientId : config.marketing.youtubeClientId);
         const clientSecret =
           stored.client_secret ||
-          (useBetaCreds ? config.oauth.betaClientSecret : config.marketing.youtubeClientSecret);
+          (useBetaCreds ? config.oauth.betaClientSecret : useProdCreds ? config.oauth.prodClientSecret : config.marketing.youtubeClientSecret);
         if (clientId && clientSecret) {
           return {
             clientId,
@@ -155,16 +156,24 @@ export const youtubePublisher = {
     opts: {
       clientId?: string;
       clientSecret?: string;
-      clientMode?: "youtube" | "beta";
+      clientMode?: "prod" | "youtube" | "beta";
       updatedBy?: number;
     } = {}
   ): Promise<{ ok: boolean; channelTitle?: string; channelId?: string; error?: string }> {
     const clientId =
       opts.clientId ||
-      (opts.clientMode === "beta" ? config.oauth.betaClientId : config.marketing.youtubeClientId);
+      (opts.clientMode === "beta"
+        ? config.oauth.betaClientId
+        : opts.clientMode === "prod"
+          ? config.oauth.prodClientId
+          : config.marketing.youtubeClientId);
     const clientSecret =
       opts.clientSecret ||
-      (opts.clientMode === "beta" ? config.oauth.betaClientSecret : config.marketing.youtubeClientSecret);
+      (opts.clientMode === "beta"
+        ? config.oauth.betaClientSecret
+        : opts.clientMode === "prod"
+          ? config.oauth.prodClientSecret
+          : config.marketing.youtubeClientSecret);
 
     if (!clientId || !clientSecret) {
       return { ok: false, error: "Faltan YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET en el servidor." };

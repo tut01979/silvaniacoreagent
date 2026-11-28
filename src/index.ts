@@ -1836,8 +1836,7 @@ app.get("/auth/google/callback", rateLimiter(10, 60000), async (req: any, res: a
       }
       await bot.api.sendMessage(
         ytState.userId,
-        `✅ *Canal de YouTube reconectado con éxito:* \`${saved.channelTitle || "@silvania_ai"}\`\nYa puedes pulsar "Aprobar y Publicar" en cualquier borrador.`,
-        { parse_mode: "Markdown" }
+        `✅ Canal de YouTube reconectado con éxito: ${saved.channelTitle || "@silvania_ai"}\nYa puedes pulsar "Aprobar y Publicar" en cualquier borrador.`
       ).catch(() => {});
       return res.send(`
         <html>
@@ -3108,7 +3107,7 @@ bot.command("marketing", async (ctx) => {
   if (
     subCmd === "youtube_auth" ||
     subCmd === "yt_auth" ||
-    (subCmd === "youtube" && /^(auth|token|status|estado|reconectar|conectar|vincular|oauth|enlace|link|check)?$/i.test(parts[1] || "")) ||
+    (subCmd === "youtube" && /^(auth|token|status|estado|reconectar|conectar|vincular|oauth|enlace|link|check|beta)?$/i.test(parts[1] || "")) ||
     (/^(conectar|vincular|reconectar|oauth|auth)$/i.test(subCmd) && /^y(ou)?t(ube)?$/i.test(parts[1] || ""))
   ) {
     const subAction = (parts[1] || "").toLowerCase();
@@ -3125,7 +3124,8 @@ bot.command("marketing", async (ctx) => {
       );
     }
     const { sendYouTubeOAuthPrompt } = await import("./services/youtubeAuthPrompt.js");
-    await sendYouTubeOAuthPrompt(bot, userId);
+    const modeArg = subAction === "beta" ? "beta" : "prod";
+    await sendYouTubeOAuthPrompt(bot, userId, modeArg);
     return;
   }
 

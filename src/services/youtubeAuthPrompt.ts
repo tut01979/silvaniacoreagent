@@ -1,6 +1,7 @@
 import { Bot, InlineKeyboard } from "grammy";
-import { getYouTubeAuthUrl } from "./authHelper.js";
+import { getYouTubeAuthUrl, YouTubeClientMode } from "./authHelper.js";
 import { youtubePublisher } from "../marketing/services/youtubePublisher.js";
+import { dbService } from "../database/db.js";
 
 function escapeHtml(text: string): string {
   return String(text || "")
@@ -11,18 +12,39 @@ function escapeHtml(text: string): string {
 }
 
 /**
- * Envía al administrador el estado actual de OAuth de YouTube, por qué puede fallar
- * (`invalid_grant` / app en modo Testing de 7 días) y las opciones de reconexión inmediata
- * usando HTML escapado + botón URL inline (evita errores de entidades Markdown con `_` en URLs).
+ * Envía al administrador el estado actual de OAuth de YouTube, la cuenta Google vinculada (`login_hint`)
+ * y el botón/enlace OAuth sin `redirect_uri_mismatch` (usando el cliente web `prod` del proyecto 760882162591
+ * que ya tiene autorizado `https://silvania.ai/auth/google/callback`).
  */
-export async function sendYouTubeOAuthPrompt(bot: Bot, userId: number): Promise<void> {
-  const health = await youtubePublisher.checkAuthHealth();
-  const ytUrl = getYouTubeAuthUrl(userId, "youtube");
+export async function sendYouTubeOAuthPrompt(
+  bot: Bot,
+  userId: number,
+  preferredMode: YouTubeClientMode = "prod"
+): Promise<void> {
+  const [health, linkedEmail] = await Promise.all([
+    youtubePublisher.checkAuthHealth(),
+    dbService.getUserEmail(userId).catch(() => null),
+  ]);
+
+  const primaryMode: YouTubeClientMode = preferredMode;
+  const ytUrl =
+    getYouTubeAuthUrl(userId, primaryMode, linkedEmail || undefined) ||
+    getYouTubeAuthUrl(userId, "beta", linkedEmail || undefined) ||
+    getYouTubeAuthUrl(userId, "youtube", linkedEmail || undefined);
+  const betaUrl =
+    primaryMode !== "beta" ? getYouTubeAuthUrl(userId, "beta", linkedEmail || undefined) : null;
 
   const kb = new InlineKeyboard();
   if (ytUrl) {
-    kb.url("🔗 Autorizar YouTube (@silvania_ai)", ytUrl);
+    kb.url(`🔗 Conectar YouTube (${linkedEmail || "@silvania_ai"})`, ytUrl);
   }
+  if (betaUrl) {
+    kb.row().url("🧪 Alternativa Cliente Beta", betaUrl);
+  }
+
+  const linkedEmailLine = linkedEmail
+    ? `📧 <b>Cuenta vinculada en el bot:</b> <code>${escapeHtml(linkedEmail)}</code>\n`
+    : "";
 
   if (health.ok) {
     const channelSafe = escapeHtml(health.channelTitle || "@silvania_ai");
@@ -30,8 +52,9 @@ export async function sendYouTubeOAuthPrompt(bot: Bot, userId: number): Promise<
     const htmlMsg =
       `✅ <b>YouTube OAuth Conectado (${escapeHtml(sourceLabel)})</b>\n\n` +
       `📺 <b>Canal:</b> <code>${channelSafe}</code>\n` +
+      linkedEmailLine +
       `🟢 <b>Estado:</b> Token válido y listo para publicar.` +
-      (ytUrl ? `\n\nSi deseas cambiar de canal o reautorizar, pulsa el botón de abajo o copia este enlace:\n<code>${escapeHtml(ytUrl)}</code>` : "");
+      (ytUrl ? `\n\nSi deseas reautorizar o cambiar cuenta, copia y abre este enlace en <b>Chrome</b> (o pulsa el botón):\n<code>${escapeHtml(ytUrl)}</code>` : "");
 
     await bot.api
       .sendMessage(userId, htmlMsg, {
@@ -58,28 +81,29 @@ export async function sendYouTubeOAuthPrompt(bot: Bot, userId: number): Promise<
     ``,
     `❌ <b>Estado actual:</b> <code>${codeSafe}</code>`,
     `<i>${descSafe}</i>`,
+    linkedEmailLine.trimEnd(),
     ``,
-    `💡 <b>Por qué pasa esto:</b> En Google Cloud Console, si la pantalla de consentimiento OAuth del proyecto (<code>760882162591</code>) está en modo <i>Testing / Pruebas</i>, Google caduca automáticamente el <code>refresh_token</code> cada <b>7 días</b>. Al pasarla a <i>In Production</i>, deja de caducar semanalmente.`,
+    `🌐 <b>Importante sobre el navegador (Edge vs Chrome):</b>`,
+    `Telegram en Windows abre el botón en tu navegador predeterminado (Edge, donde tienes abierta la cuenta demo <code>silvania.demo.coreagent@gmail.com</code>).`,
+    linkedEmail
+      ? `✅ Si no ves <code>${escapeHtml(linkedEmail)}</code> en Edge, <b>toca el enlace de abajo para copiarlo y pégalo en Chrome</b> (donde ya tienes iniciada tu sesión de <code>${escapeHtml(linkedEmail)}</code>), o elige <i>"Usar otra cuenta"</i>.`
+      : `✅ Copia el enlace y ábrelo en el navegador donde gestiones el canal <code>@silvania_ai</code>.`,
     ``,
-  ];
+  ].filter((l, idx) => !(idx === 4 && !l));
 
   if (ytUrl) {
-    htmlLines.push(`1️⃣ <b>Reconectar en 1 clic:</b> Pulsa el botón de abajo o abre este enlace:`);
+    htmlLines.push(`1️⃣ <b>Enlace directo (cópialo en Chrome o pulsa el botón):</b>`);
     htmlLines.push(`<code>${escapeHtml(ytUrl)}</code>`);
     htmlLines.push(``);
-    htmlLines.push(
-      `<i>(Si Google muestra <code>redirect_uri_mismatch</code>, añade <code>https://silvania.ai/auth/google/callback</code> en URIs de redireccionamiento autorizados de tu cliente YouTube en GCP, o usa el método 2)</i>.`
-    );
-    htmlLines.push(``);
   } else {
-    htmlLines.push(`⚠️ Faltan <code>YOUTUBE_CLIENT_ID</code> o <code>YOUTUBE_CLIENT_SECRET</code> en el servidor.`);
+    htmlLines.push(`⚠️ Faltan credenciales OAuth de Google/YouTube en el servidor.`);
     htmlLines.push(``);
   }
 
-  htmlLines.push(`2️⃣ <b>Método alternativo instantáneo (sin redeploy):</b>`);
-  htmlLines.push(`Genera un <code>refresh_token</code> en OAuth Playground (scopes <code>youtube.upload</code>, <code>youtube.force-ssl</code>) con tu Client ID/Secret de YouTube y envíamelo aquí con:`);
+  htmlLines.push(`💡 <i>Si Google muestra aviso de "app no verificada" para youtube.upload, pulsa "Configuración avanzada → Ir a silvania.ai". Si prefieres que no caduque cada 7 días, publica la pantalla OAuth del proyecto 760882162591 a "In Production".</i>`);
+  htmlLines.push(``);
+  htmlLines.push(`2️⃣ <b>Alternativa OAuth Playground:</b>`);
   htmlLines.push(`<code>/marketing youtube token TU_REFRESH_TOKEN</code>`);
-  htmlLines.push(`<i>(Lo validaré, guardaré en Firestore/SQLite y borraré tu mensaje del chat automáticamente).</i>`);
 
   const htmlText = htmlLines.join("\n");
 
@@ -92,10 +116,10 @@ export async function sendYouTubeOAuthPrompt(bot: Bot, userId: number): Promise<
     .catch(async (htmlErr: any) => {
       console.warn("⚠️ [YouTubeAuthPrompt] Falló envío HTML, usando texto plano:", htmlErr?.message);
       const plainText =
-        `🎬 Reconexión de YouTube (${health.channelTitle || "@silvania_ai"})\n\n` +
-        `Estado: ${health.errorCode || "invalid_grant"} - ${health.errorDescription || "Token expirado o revocado."}\n\n` +
-        (ytUrl ? `1) Abre este enlace:\n${ytUrl}\n\n` : "") +
-        `2) O pega un refresh token de OAuth Playground con:\n/marketing youtube token TU_REFRESH_TOKEN`;
+        `🎬 Reconexión de YouTube (${health.channelTitle || "@silvania_ai"})\n` +
+        (linkedEmail ? `Cuenta vinculada: ${linkedEmail}\n` : "") +
+        `Estado: ${health.errorCode || "invalid_grant"}\n\n` +
+        `Copia y abre este enlace en Chrome con ${linkedEmail || "tu cuenta"}:\n${ytUrl || ""}`;
       await bot.api.sendMessage(userId, plainText, {
         link_preview_options: { is_disabled: true },
         ...(ytUrl ? { reply_markup: kb } : {}),

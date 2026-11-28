@@ -120,10 +120,10 @@ export function getAuthUrl(userId: number): string | null {
     `&prompt=consent%20select_account`;
 }
 
-export type YouTubeClientMode = "youtube" | "beta";
+export type YouTubeClientMode = "prod" | "youtube" | "beta";
 
-export function generateYouTubeState(userId: number, mode: YouTubeClientMode = "youtube"): string {
-  const prefix = mode === "beta" ? "ytb" : "yt";
+export function generateYouTubeState(userId: number, mode: YouTubeClientMode = "prod"): string {
+  const prefix = mode === "beta" ? "ytb" : mode === "youtube" ? "yt" : "ytp";
   const hash = crypto.createHmac("sha256", STATE_SECRET).update(`${prefix}:${userId}`).digest("hex");
   return `${prefix}:${userId}:${hash}`;
 }
@@ -133,22 +133,34 @@ export function verifyYouTubeState(state: string): { userId: number; mode: YouTu
   const parts = state.split(":");
   if (parts.length !== 3) return null;
   const [prefix, userIdStr, hash] = parts;
-  if (prefix !== "yt" && prefix !== "ytb") return null;
+  if (prefix !== "yt" && prefix !== "ytb" && prefix !== "ytp") return null;
   const userId = parseInt(userIdStr, 10);
   if (isNaN(userId)) return null;
   const expectedHash = crypto.createHmac("sha256", STATE_SECRET).update(`${prefix}:${userId}`).digest("hex");
   if (hash !== expectedHash) return null;
-  return { userId, mode: prefix === "ytb" ? "beta" : "youtube" };
+  const mode: YouTubeClientMode = prefix === "ytb" ? "beta" : prefix === "yt" ? "youtube" : "prod";
+  return { userId, mode };
 }
 
-export function getYouTubeOAuthCredentials(mode: YouTubeClientMode = "youtube"): {
+export function getYouTubeOAuthCredentials(mode: YouTubeClientMode = "prod"): {
   client_id: string;
   client_secret: string;
   redirect_uri: string;
   scopes: string;
 } | null {
-  const client_id = mode === "beta" ? config.oauth.betaClientId : config.marketing.youtubeClientId;
-  const client_secret = mode === "beta" ? config.oauth.betaClientSecret : config.marketing.youtubeClientSecret;
+  let client_id = "";
+  let client_secret = "";
+  if (mode === "beta") {
+    client_id = config.oauth.betaClientId;
+    client_secret = config.oauth.betaClientSecret;
+  } else if (mode === "prod") {
+    // Mismo proyecto GCP (760882162591) que YOUTUBE_CLIENT_ID, pero con https://silvania.ai/auth/google/callback registrado
+    client_id = config.oauth.prodClientId || config.marketing.youtubeClientId;
+    client_secret = config.oauth.prodClientSecret || config.marketing.youtubeClientSecret;
+  } else {
+    client_id = config.marketing.youtubeClientId;
+    client_secret = config.marketing.youtubeClientSecret;
+  }
   if (!client_id || !client_secret) return null;
 
   const publicUrlRaw = process.env.PUBLIC_URL || (process.env.RAILWAY_STATIC_URL ? `https://${process.env.RAILWAY_STATIC_URL}` : "");
@@ -167,10 +179,11 @@ export function getYouTubeOAuthCredentials(mode: YouTubeClientMode = "youtube"):
   return { client_id, client_secret, redirect_uri, scopes };
 }
 
-export function getYouTubeAuthUrl(userId: number, mode: YouTubeClientMode = "youtube"): string | null {
+export function getYouTubeAuthUrl(userId: number, mode: YouTubeClientMode = "prod", loginHint?: string): string | null {
   const creds = getYouTubeOAuthCredentials(mode);
   if (!creds) return null;
   const state = generateYouTubeState(userId, mode);
+  const hintParam = loginHint && loginHint.trim() ? `&login_hint=${encodeURIComponent(loginHint.trim())}` : "";
   return `https://accounts.google.com/o/oauth2/v2/auth?` +
     `response_type=code` +
     `&client_id=${encodeURIComponent(creds.client_id)}` +
@@ -179,5 +192,6 @@ export function getYouTubeAuthUrl(userId: number, mode: YouTubeClientMode = "you
     `&state=${encodeURIComponent(state)}` +
     `&access_type=offline` +
     `&include_granted_scopes=true` +
-    `&prompt=consent%20select_account`;
+    `&prompt=consent%20select_account` +
+    hintParam;
 }
