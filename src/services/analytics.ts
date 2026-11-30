@@ -146,7 +146,7 @@ export function formatTelegramMetricsReport(range: AnalyticsRangeKey, dashboardU
   text += `• Incidentes seguridad (${rangeLabel}): \`${s.securityIncidentsInRange}\` (total: ${snap.totalSecurityIncidents})\n\n`;
 
   if (dashboardUrl) {
-    text += `📈 **Dashboard visual completo:**\n${dashboardUrl}\n\n`;
+    text += `📈 **Dashboard visual completo:** [Abrir Panel de Métricas](${dashboardUrl})\n\n`;
   }
   text += `💡 *Comandos rápidos:* \`/metricas hoy\` · \`/metricas 7d\` · \`/metricas 30d\` · \`/metricas todo\` · \`/metricas exportar\``;
   return text;

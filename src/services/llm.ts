@@ -320,12 +320,12 @@ export const llmService = {
         type: "function",
         function: {
           name: "calendar_list",
-          description: "Lista los eventos del calendario.",
+          description: "Lista los eventos del calendario en zona horaria Europe/Madrid. Si no hay eventos en el rango corto, la herramienta amplía automáticamente a la semana actual (lunes-domingo) y próximos 14 días.",
           parameters: {
             type: "object",
             properties: {
-              days_ahead: { type: "number", description: "Días a mostrar (default 7)" },
-              start_date: { type: "string", description: "Fecha inicio (ISO format, ej: 2024-05-01)" }
+              days_ahead: { type: "number", description: "Días a consultar desde start_date (default 7; usa 14 si el usuario pide ampliar o revisar bien la semana)" },
+              start_date: { type: "string", description: "Fecha inicio YYYY-MM-DD en Europe/Madrid (ej: 2026-12-01)" }
             }
           }
         }

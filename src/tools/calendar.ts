@@ -1,6 +1,9 @@
 import { google } from "googleapis";
 import { getGoogleAuthForUser } from "./googleAuth.js";
 import { formatEventLink } from "../services/linkFormatter.js";
+import { addDaysToYmd, buildMadridBoundaryDate, computeCalendarListWindows, getMadridYmdParts } from "./calendarDates.js";
+
+export { addDaysToYmd, buildMadridBoundaryDate, computeCalendarListWindows, getMadridYmdParts };
 
 const SEP = "\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━";
 
@@ -88,27 +91,44 @@ export const calendarList = async (userId: number, daysAhead = 7, startDate?: st
     }
 
     const calendar = google.calendar({ version: "v3", auth });
-
-    let timeMin: Date;
-    if (startDate) {
-      timeMin = new Date(startDate);
-    } else {
-      timeMin = new Date();
-      timeMin.setHours(0, 0, 0, 0); // Inicio del día local
-    }
-
-    const timeMax = new Date(timeMin);
-    timeMax.setDate(timeMax.getDate() + daysAhead);
+    const windows = computeCalendarListWindows(daysAhead, startDate);
 
     const response = await calendar.events.list({
       calendarId: "primary",
-      timeMin: timeMin.toISOString(),
-      timeMax: timeMax.toISOString(),
+      timeMin: windows.initial.timeMinIso,
+      timeMax: windows.initial.timeMaxIso,
+      timeZone: "Europe/Madrid",
       singleEvents: true,
       orderBy: "startTime",
+      maxResults: 100,
     });
 
-    return formatCalendarEvents(response.data.items || []);
+    const initialItems = response.data.items || [];
+    if (initialItems.length > 0) {
+      return formatCalendarEvents(initialItems);
+    }
+
+    // Reintento automático ampliado en Europe/Madrid: semana actual (lunes-domingo) + próximos 14 días
+    const retryResponse = await calendar.events.list({
+      calendarId: "primary",
+      timeMin: windows.expanded.timeMinIso,
+      timeMax: windows.expanded.timeMaxIso,
+      timeZone: "Europe/Madrid",
+      singleEvents: true,
+      orderBy: "startTime",
+      maxResults: 100,
+    });
+
+    const expandedItems = retryResponse.data.items || [];
+    if (expandedItems.length > 0) {
+      return (
+        `ℹ️ En la ventana inicial (${windows.initial.minYmd} a ${windows.initial.maxYmd}, Europe/Madrid) no aparecieron eventos; ` +
+        `ampliando automáticamente a la semana actual y próximos 14 días (${windows.expanded.minYmd} a ${windows.expanded.maxYmd}):\n\n` +
+        formatCalendarEvents(expandedItems)
+      );
+    }
+
+    return `📅 No se encontraron eventos en Google Calendar (primary) entre ${windows.expanded.minYmd} y ${windows.expanded.maxYmd} (Europe/Madrid, incluyendo semana actual y próximos 14 días).`;
   } catch (error: any) {
     return `❌ Error listando eventos: ${error.message}`;
   }

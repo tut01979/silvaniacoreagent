@@ -219,6 +219,16 @@ try {
   await bot.init();
   botUsername = bot.botInfo.username;
   console.log(`🤖 Bot conectado como: @${botUsername}`);
+  bot.api.setMyCommands([
+    { command: "start", description: "Reiniciar / presentación" },
+    { command: "auth", description: "Vincular o renovar Google" },
+    { command: "help", description: "Lista de comandos disponibles" },
+    { command: "metricas", description: "Métricas de uso y crecimiento (solo admins)" },
+    { command: "perfil", description: "Configurar perfil de negocio" },
+    { command: "voz", description: "Cambiar voz (Álvaro / Lucía)" },
+    { command: "clear", description: "Resetear memoria de conversación" },
+    { command: "canal", description: "Canal oficial de Silvania AI" },
+  ]).catch((cmdErr: any) => console.warn("⚠️ No se pudo actualizar menú de comandos:", cmdErr?.message || cmdErr));
 } catch (err: any) {
   console.error("❌ Error inicializando bot:", err.message);
 }
@@ -937,10 +947,15 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
     );
 
     const emailDomain = leadEmail.includes("@") ? (leadEmail.split("@")[1] || "").trim().toLowerCase() : "";
-    trackEvent(ANALYTICS_EVENTS.WEB_BOOKING_COMPLETED, "web", buildWebActorId(req, sessionId), {
-      agentId: String(agentId || "silvania").slice(0, 40),
+    const bookingActorId = buildWebActorId(req, sessionId);
+    trackEvent(ANALYTICS_EVENTS.WEB_BOOKING_COMPLETED, "web", bookingActorId, {
+      name: leadName.slice(0, 80),
+      email: leadEmail.slice(0, 100),
+      emailDomain,
+      slotStart: startRaw.slice(0, 40),
       slotLabel: String(slotLabel || startRaw).slice(0, 60),
-      emailDomain
+      agentId: String(agentId || "silvania").slice(0, 40),
+      calendarOk: !String(calResult || "").startsWith("❌")
     });
 
     const confirmationText = `¡Perfecto ${leadName}! Ya he reservado tu cita de acceso anticipado con nuestro fundador para el ${slotLabel || startRaw}. Te acabo de enviar la invitación con el enlace de Google Meet a ${leadEmail}. ¡Nos vemos pronto!`;
@@ -957,19 +972,27 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
       console.warn("⚠️ [Widget Book] Falló síntesis TTS:", ttsErr.message);
     }
 
+    const notifyMessage =
+      `🎉 **NUEVA CITA AGENDADA DESDE WIDGET WEB ("Habla con Silvania")**\n\n` +
+      `👤 **Lead:** ${leadName}\n` +
+      `📧 **Email:** ${leadEmail}\n` +
+      `📅 **Fecha:** ${slotLabel || startRaw}\n` +
+      `🎙️ **Voz:** ${voiceChoice}\n\n` +
+      `${calResult}`;
+
     try {
-      await bot.api.sendMessage(
-        adminId,
-        `🎉 *NUEVA CITA AGENDADA DESDE WIDGET WEB ("Habla con Silvania")*\n\n` +
-        `👤 *Lead:* ${leadName}\n` +
-        `📧 *Email:* ${leadEmail}\n` +
-        `📅 *Fecha:* ${slotLabel || startRaw}\n` +
-        `🎙️ *Voz:* ${voiceChoice}\n\n` +
-        `${calResult}`,
-        { parse_mode: "Markdown" }
-      );
+      await safeSendMessage(bot, adminId, notifyMessage);
     } catch (tgErr: any) {
-      console.warn("⚠️ No se pudo enviar notificación Telegram de cita web:", tgErr.message);
+      console.warn("⚠️ Reintento en texto plano para notificación Telegram de cita web:", tgErr.message);
+      try {
+        await bot.api.sendMessage(
+          adminId,
+          notifyMessage.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1 ($2)").replace(/[*_`]/g, ""),
+          { link_preview_options: { is_disabled: true } }
+        );
+      } catch (plainErr: any) {
+        console.warn("⚠️ No se pudo enviar notificación Telegram de cita web:", plainErr.message);
+      }
     }
 
     return res.json({
@@ -1816,9 +1839,15 @@ async function safeSendMessage(botInstance: Bot, userId: number, text: string) {
         link_preview_options: { is_disabled: true },
       });
     } catch (err: any) {
-      if (err.message?.includes("can't parse entities") || err.message?.includes("entities")) {
-        console.warn("⚠️ Falló envío con HTML, reintentando en texto plano:", err.message);
-        const plainText = chunk.replace(/<[^>]+>/g, "");
+      const msg = String(err?.message || err || "");
+      if (msg.includes("can't parse entities") || msg.includes("entities") || msg.includes("parse") || msg.includes("400")) {
+        console.warn("⚠️ Falló envío con HTML, reintentando en texto plano:", msg);
+        const plainText = chunk
+          .replace(/<a\s+href="([^"]+)"[^>]*>([^<]+)<\/a>/gi, "$2 ($1)")
+          .replace(/<[^>]+>/g, "")
+          .replace(/&amp;/g, "&")
+          .replace(/&lt;/g, "<")
+          .replace(/&gt;/g, ">");
         await botInstance.api.sendMessage(userId, plainText, {
           link_preview_options: { is_disabled: true },
         });
@@ -2431,9 +2460,9 @@ bot.use(async (ctx, next) => {
     return;
   }
 
-  // Permitir siempre comandos básicos: /start, /auth y /clear
+  // Permitir siempre comandos básicos: /start, /auth, /help, /clear y chequeo /metricas
   const text = ctx.message?.text || "";
-  const isBasicCommand = text.startsWith("/start") || text.startsWith("/auth") || text.startsWith("/clear");
+  const isBasicCommand = /^\/(?:start|auth|login|help|ayuda|clear|metricas|métricas|metrics|stats)\b/i.test(text.trim());
 
   if (!isBasicCommand) {
     try {
@@ -2482,6 +2511,60 @@ bot.use(async (ctx, next) => {
   await next();
 });
 
+function isMetricsAdminUser(userId?: number): boolean {
+  if (!userId) return false;
+  const adminIds = config.marketing?.adminIds || [1572946817];
+  return userId === 1572946817 || adminIds.includes(userId);
+}
+
+async function handleHelpCommand(ctx: any) {
+  const helpText =
+    `🧭 **Comandos de Silvania CoreAgent**\n\n` +
+    `1. \`/start\` — reiniciar / presentación\n` +
+    `2. \`/auth\` — vincular o renovar Google\n` +
+    `3. \`/help\` — esta lista\n` +
+    `4. \`/metricas\` — solo administradores (uso y crecimiento)\n\n` +
+    `**Resto:** úsame directamente en lenguaje natural por texto o nota de voz (agenda de Google Calendar, correos en Gmail, archivos en Drive, facturas o tablas en Sheets, prospección web, etc.).`;
+  await safeReply(ctx, helpText);
+}
+
+async function handleMetricasCommand(ctx: any, rawArgInput: string = "") {
+  const userId = ctx.from?.id || 0;
+  if (!isMetricsAdminUser(userId)) {
+    return await ctx.reply("Comando solo para administradores.");
+  }
+
+  const rawArg = String(rawArgInput || "").trim().toLowerCase();
+  const baseUrl = PUBLIC_URL || `http://localhost:${PORT}`;
+  const dashboardUrl = `${baseUrl}/founder/metrics`;
+
+  if (rawArg === "exportar" || rawArg === "csv") {
+    try {
+      const csvContent = buildAnalyticsCsv("30d");
+      const localDataPath = path.join(process.cwd(), "data");
+      if (!fs.existsSync(localDataPath)) {
+        fs.mkdirSync(localDataPath, { recursive: true });
+      }
+      const tempPath = path.join(localDataPath, `metricas_silvania_${Date.now()}.csv`);
+      fs.writeFileSync(tempPath, csvContent, "utf8");
+      await ctx.replyWithDocument(new InputFile(tempPath), {
+        caption: `📊 Eventos de crecimiento y conversión de los últimos 30 días (CSV).\nDescarga directa: ${baseUrl}/api/founder/metrics.csv?range=30d`
+      });
+      try { fs.unlinkSync(tempPath); } catch {}
+      return;
+    } catch (err: any) {
+      return await safeReply(
+        ctx,
+        `❌ Error enviando el adjunto CSV (${err.message}).\nPuedes descargarlo directamente aquí: [Descargar CSV métricas](${baseUrl}/api/founder/metrics.csv?range=30d)`
+      );
+    }
+  }
+
+  const range = normalizeRange(rawArg || "7d");
+  const report = formatTelegramMetricsReport(range, dashboardUrl);
+  return await safeReply(ctx, report);
+}
+
 // Comando /start - Onboarding Fase 0 (Early Access / Producción)
 bot.command("start", async (ctx) => {
   try {
@@ -2498,9 +2581,12 @@ bot.command("start", async (ctx) => {
       `📅 **Google Calendar:** Creación de eventos, citas y gestión de agenda.\n` +
       `📊 **Google Sheets:** Registro de datos, facturación estructurada y tablas.\n` +
       `🌐 **Navegación Web:** Búsqueda e inspección de páginas y empresas en tiempo real.\n\n` +
-      `🚀 **Acceso Anticipado (Early Access):**\n` +
-      `Para conectar tus herramientas de Google con permisos oficiales y seguros, pulsa:\n` +
-      `👉 /auth\n` +
+      `📋 **Comandos rápidos:**\n` +
+      `1. /start — reiniciar / presentación\n` +
+      `2. /auth — vincular o renovar Google\n` +
+      `3. /help — ver comandos y ayuda\n` +
+      `4. /metricas — solo administradores (uso y crecimiento)\n` +
+      `_Resto: háblame en lenguaje natural (agenda, sheets, prospección, etc.)._\n` +
       channelLine +
       `\n🌐 Más información y documentación: https://silvania.ai/coreagent\n` +
       `💬 Tu feedback directo por privado es clave en esta fase. ¿Qué tarea te gustaría automatizar hoy?`;
@@ -2518,12 +2604,20 @@ bot.command("start", async (ctx) => {
     try {
       await ctx.reply(
         "👋 ¡Hola! Te doy la bienvenida a Silvania CoreAgent.\n\n" +
-        "Para conectar tus herramientas de Google con permisos oficiales y seguros, pulsa:\n👉 /auth\n\n" +
+        "1. /start — reiniciar / presentación\n" +
+        "2. /auth — vincular o renovar Google\n" +
+        "3. /help — lista de comandos\n" +
+        "4. /metricas — solo administradores\n\n" +
         "🌐 Más información: https://silvania.ai/coreagent",
         { link_preview_options: { is_disabled: true } }
       );
     } catch {}
   }
+});
+
+// Comando /help y /ayuda
+bot.command(["help", "ayuda"], async (ctx) => {
+  await handleHelpCommand(ctx);
 });
 
 // Comando /canal para consultar o acceder al canal vitrina
@@ -2708,37 +2802,14 @@ bot.command("seguridad", async (ctx) => {
 
 // Comando /metricas (solo administradores) — Resumen de crecimiento + CSV
 bot.command(["metricas", "metrics", "stats"], async (ctx) => {
-  const userId = ctx.from?.id || 0;
-  const adminIds = config.marketing?.adminIds || [1572946817];
-  if (!adminIds.includes(userId)) {
-    return ctx.reply("❌ No tienes permisos para consultar las métricas internas.");
-  }
+  const rawArg = ctx.match ? ctx.match.toString().trim() : "";
+  await handleMetricasCommand(ctx, rawArg);
+});
 
-  const rawArg = ctx.match ? ctx.match.toString().trim().toLowerCase() : "";
-  if (rawArg === "exportar" || rawArg === "csv") {
-    try {
-      const csvContent = buildAnalyticsCsv("30d");
-      const localDataPath = path.join(process.cwd(), "data");
-      if (!fs.existsSync(localDataPath)) {
-        fs.mkdirSync(localDataPath, { recursive: true });
-      }
-      const tempPath = path.join(localDataPath, `metricas_silvania_${Date.now()}.csv`);
-      fs.writeFileSync(tempPath, csvContent, "utf8");
-      await ctx.replyWithDocument(new InputFile(tempPath), {
-        caption: "📊 Eventos de crecimiento y conversión de los últimos 30 días (CSV)."
-      });
-      try { fs.unlinkSync(tempPath); } catch {}
-      return;
-    } catch (err: any) {
-      return ctx.reply(`❌ Error exportando métricas CSV: ${err.message}`);
-    }
-  }
-
-  const range = normalizeRange(rawArg || "7d");
-  const baseUrl = PUBLIC_URL || `http://localhost:${PORT}`;
-  const dashboardUrl = `${baseUrl}/founder/metrics`;
-  const report = formatTelegramMetricsReport(range, dashboardUrl);
-  return await safeReply(ctx, report);
+// Intercepción explícita de /métricas con tilde para que nunca caiga en el LLM
+bot.hears(/^\/m[eé]tricas(?:@[a-z0-9_]+)?(?:\s+([\s\S]*))?$/i, async (ctx) => {
+  const rawArg = (ctx.match && ctx.match[1]) ? String(ctx.match[1]).trim() : "";
+  await handleMetricasCommand(ctx, rawArg);
 });
 
 // Comando /auth y /login para generar y entregar el enlace oficial
@@ -3678,6 +3749,19 @@ async function handleActiveOnboardingReply(userId: number, rawText: string, ctx:
 bot.on("message:text", async (ctx) => {
   const userId = ctx.from.id;
   const rawText = ctx.message.text;
+  const trimmedCmd = rawText.trim();
+
+  // Garantía dura pre-LLM: nunca delegar /metricas, /métricas o /help al agente
+  const metricasFallback = trimmedCmd.match(/^\/(?:m[eé]tricas|metrics|stats)(?:@[a-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
+  if (metricasFallback) {
+    await handleMetricasCommand(ctx, metricasFallback[1] || "");
+    return;
+  }
+  if (/^\/(?:help|ayuda)(?:@[a-z0-9_]+)?$/i.test(trimmedCmd)) {
+    await handleHelpCommand(ctx);
+    return;
+  }
+
   const text = correctTranscription(rawText);
 
   // Escaneo de seguridad del texto ingresado
