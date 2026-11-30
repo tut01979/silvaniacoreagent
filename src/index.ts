@@ -40,6 +40,15 @@ import { morningRadarService } from "./services/morningRadar.js";
 import { folderCacheService } from "./services/folderCache.js";
 import { skillLoader } from "./services/skillLoader.js";
 import { startMarketingAdminCron } from "./marketing/cron.js";
+import {
+  ANALYTICS_EVENTS,
+  buildAnalyticsCsv,
+  buildWebActorId,
+  formatTelegramMetricsReport,
+  normalizeRange,
+  trackEvent,
+  trackWebPageView,
+} from "./services/analytics.js";
 
 if (process.env.GOOGLE_CREDS_JSON) {
   try {
@@ -300,6 +309,7 @@ app.use("/marketing-media", express.static(tempMediaDir));
 
 // Servir Landing Page dinámica con Rate Limiting
 app.get("/", rateLimiter(60, 60000), (req: any, res: any) => {
+  trackWebPageView(req, "landing");
   try {
     const htmlPath = path.join(process.cwd(), "public", "index.html");
     if (fs.existsSync(htmlPath)) {
@@ -333,6 +343,10 @@ app.get("/checkout", rateLimiter(10, 60000), async (req: any, res: any) => {
   if (isProSetterPlan && process.env.ENABLE_PRO_SETTER_CHECKOUT !== "true") {
     return res.status(403).send("Plan CoreAgent Pro + Setter IA (49€/mes) en preparación — próximamente disponible.");
   }
+
+  trackEvent(ANALYTICS_EVENTS.CHECKOUT_STARTED, "stripe", userId, {
+    plan: isProSetterPlan ? "pro_setter_49" : "coreagent_19"
+  });
 
   const stripeKey = process.env.STRIPE_SECRET_KEY;
   if (!stripeKey) {
@@ -640,6 +654,7 @@ app.post("/stripe-webhook", express.raw({ type: "application/json" }), async (re
         if (userIdStr) {
           const userId = parseInt(userIdStr);
           await dbService.createOrUpdateSubscription(userId, "active", stripeCustomerId, stripeSubscriptionId, null);
+          trackEvent(ANALYTICS_EVENTS.CHECKOUT_COMPLETED, "stripe", userId, { stripeCustomerId });
           try {
             await bot.api.sendMessage(userId, `🎉 **¡Suscripción Activada!**\n\nGracias por suscribirte al Plan Premium de Silvania CoreAgent (€19/mes).\n\nTu cuenta ha sido desbloqueada por completo y ya puedes interactuar de nuevo con todas mis capacidades.`);
           } catch (err: any) {
@@ -668,6 +683,7 @@ app.post("/stripe-webhook", express.raw({ type: "application/json" }), async (re
           const userId = await dbService.getUserIdByStripeSubscriptionId(stripeSubscriptionId);
           if (userId) {
             await dbService.createOrUpdateSubscription(userId, "canceled", null, stripeSubscriptionId, null);
+            trackEvent(ANALYTICS_EVENTS.SUBSCRIPTION_CANCELED, "stripe", userId, { stripeSubscriptionId });
             try {
               await bot.api.sendMessage(userId, `⚠️ **Suscripción Cancelada**\n\nTu suscripción Premium ha sido cancelada. Tu cuenta se bloqueará al expirar el periodo en curso si no se reactiva.\n\nSi crees que esto es un error, por favor contacta con soporte.`);
             } catch (err: any) {
@@ -703,6 +719,10 @@ app.post("/api/setter/incoming-message", express.json(), async (req: any, res: a
       chatId: adminId
     });
     await leadSetter.sendApprovalAlert(bot, adminId, pending);
+    trackEvent(ANALYTICS_EVENTS.UNIPILE_LEAD_INBOUND, "modules", adminId, {
+      source: "setter_incoming",
+      leadName: String(leadName).slice(0, 60)
+    });
     return res.json({ success: true, pendingId: pending.id });
   } catch (err: any) {
     console.error("❌ Error en webhook incoming-message:", err);
@@ -734,6 +754,10 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
       channel: parsed.provider,
     });
     await leadSetter.processIncomingLeadMessage(bot, adminId, pending);
+    trackEvent(ANALYTICS_EVENTS.UNIPILE_LEAD_INBOUND, "modules", adminId, {
+      channel: parsed.provider,
+      leadName: String(parsed.senderName || "").slice(0, 60)
+    });
     return res.json({ success: true, pendingId: pending.id, channel: parsed.provider, mode: leadSetter.getSetterMode(adminId) });
   } catch (err: any) {
     console.error("❌ Error en webhook /api/unipile/webhook:", err);
@@ -752,14 +776,30 @@ app.use(["/api/widget", "/widget.js", "/marketing-media"], (req: any, res: any, 
   next();
 });
 
+// Registro ligero al abrir el Widget Web ("Habla con Silvania")
+app.post("/api/widget/open", rateLimiter(60, 60000), express.json(), (req: any, res: any) => {
+  try {
+    const { agentId, sessionId } = req.body || {};
+    trackEvent(ANALYTICS_EVENTS.WEB_WIDGET_OPEN, "web", buildWebActorId(req, sessionId), {
+      agentId: String(agentId || "silvania").slice(0, 40)
+    });
+  } catch {}
+  return res.json({ ok: true });
+});
+
 // Widget Web "Habla con Silvania" (Voz Lucía por defecto + Diálogo + Setter IA + Calendar)
 app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req: any, res: any) => {
   try {
-    const { message, history, agentId, voice } = req.body || {};
+    const { message, history, agentId, voice, sessionId } = req.body || {};
     const userMessage = String(message || "").trim();
     if (!userMessage) {
       return res.status(400).json({ success: false, error: "El mensaje no puede estar vacío." });
     }
+
+    trackEvent(ANALYTICS_EVENTS.WEB_CHAT_MESSAGE, "web", buildWebActorId(req, sessionId), {
+      agentId: String(agentId || "silvania").slice(0, 40),
+      msgLen: userMessage.length
+    });
 
     const adminId = config.marketing?.adminIds?.[0] || 1572946817;
     const { leadSetter } = await import("./services/leadSetter.js");
@@ -870,7 +910,7 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
 // Agendamiento directo en Google Calendar desde el Widget Web ("Habla con Silvania")
 app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req: any, res: any) => {
   try {
-    const { name, email, slotStart, slotLabel, voice, agentId } = req.body || {};
+    const { name, email, slotStart, slotLabel, voice, agentId, sessionId } = req.body || {};
     const leadName = String(name || "").trim();
     const leadEmail = String(email || "").trim();
     const startRaw = String(slotStart || "").trim();
@@ -895,6 +935,13 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
       `Sesión de validación y acceso gratuito (condicionado a feedback y testimonio) agendada desde el Widget Web ("Habla con Silvania" · ${agentId || "silvania"}).\nParticipante: ${leadName}\nEmail: ${leadEmail}`,
       [leadEmail]
     );
+
+    const emailDomain = leadEmail.includes("@") ? (leadEmail.split("@")[1] || "").trim().toLowerCase() : "";
+    trackEvent(ANALYTICS_EVENTS.WEB_BOOKING_COMPLETED, "web", buildWebActorId(req, sessionId), {
+      agentId: String(agentId || "silvania").slice(0, 40),
+      slotLabel: String(slotLabel || startRaw).slice(0, 60),
+      emailDomain
+    });
 
     const confirmationText = `¡Perfecto ${leadName}! Ya he reservado tu cita de acceso anticipado con nuestro fundador para el ${slotLabel || startRaw}. Te acabo de enviar la invitación con el enlace de Google Meet a ${leadEmail}. ¡Nos vemos pronto!`;
 
@@ -1059,16 +1106,19 @@ app.get("/cancel", (req: any, res: any) => {
 // Servir archivos estáticos y rutas amigables
 app.get("/privacy", (req: any, res: any) => res.sendFile(path.join(process.cwd(), "public", "privacy.html")));
 app.get("/terms", (req: any, res: any) => res.sendFile(path.join(process.cwd(), "public", "terms.html")));
-function renderFounderGatedPage(req: any, res: any, agentTitle: string, targetFile: string) {
+function isFounderRequestAuthorized(req: any, res?: any): boolean {
   const queryKey = (req.query?.admin || req.query?.key || req.query?.pin || req.query?.preview || "").toString().trim().toLowerCase();
   const cookies = req.headers?.cookie || "";
   const isCookieAuth = cookies.includes("silvania_founder=true");
   const isKeyAuth = queryKey === "silvania" || queryKey === "silvania2026" || queryKey === "admin" || queryKey === "1234";
+  if (isKeyAuth && res) {
+    res.setHeader("Set-Cookie", "silvania_founder=true; Path=/; Max-Age=2592000; SameSite=Lax");
+  }
+  return isKeyAuth || isCookieAuth;
+}
 
-  if (isKeyAuth || isCookieAuth) {
-    if (isKeyAuth) {
-      res.setHeader("Set-Cookie", "silvania_founder=true; Path=/; Max-Age=2592000; SameSite=Lax");
-    }
+function renderFounderGatedPage(req: any, res: any, agentTitle: string, targetFile: string) {
+  if (isFounderRequestAuthorized(req, res)) {
     const htmlPath = path.join(process.cwd(), "founder_views", targetFile);
     if (fs.existsSync(htmlPath)) {
       let html = fs.readFileSync(htmlPath, "utf8");
@@ -1097,6 +1147,35 @@ app.get(["/marketing", "/marketing.html"], (req: any, res: any) => {
 // ============================================================================
 // ACCESO PRIVADO EXCLUSIVO PARA EL FUNDADOR (/founder/*)
 // ============================================================================
+app.get("/founder/metrics", rateLimiter(60, 60000), (req: any, res: any) => {
+  return renderFounderGatedPage(req, res, "Métricas y Crecimiento", "metrics.html");
+});
+
+app.get("/api/founder/metrics", rateLimiter(60, 60000), (req: any, res: any) => {
+  if (!isFounderRequestAuthorized(req, res)) {
+    return res.status(401).json({ success: false, error: "Acceso privado de fundador requerido." });
+  }
+  try {
+    const range = normalizeRange(req.query?.range);
+    const data = dbService.getAnalyticsDashboardData(range);
+    return res.json({ success: true, ...data });
+  } catch (err: any) {
+    console.error("❌ Error en /api/founder/metrics:", err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.get("/api/founder/metrics.csv", rateLimiter(20, 60000), (req: any, res: any) => {
+  if (!isFounderRequestAuthorized(req, res)) {
+    return res.status(401).send("Acceso privado de fundador requerido.");
+  }
+  const range = normalizeRange(req.query?.range || "30d");
+  const csv = buildAnalyticsCsv(range);
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="silvania_metrics_${range}.csv"`);
+  return res.send(csv);
+});
+
 app.get("/founder/eva", rateLimiter(60, 60000), (req: any, res: any) => {
   return renderFounderGatedPage(req, res, "Eva Agent (Entorno de Pruebas)", "eva.html");
 });
@@ -1111,15 +1190,7 @@ app.get("/founder/marketing", rateLimiter(60, 60000), (req: any, res: any) => {
 
 // Portal Central de Fundador
 app.get(["/founder", "/founder/hub"], rateLimiter(60, 60000), (req: any, res: any) => {
-  const queryKey = (req.query?.admin || req.query?.key || req.query?.pin || req.query?.preview || "").toString().trim().toLowerCase();
-  const cookies = req.headers?.cookie || "";
-  const isCookieAuth = cookies.includes("silvania_founder=true");
-  const isKeyAuth = queryKey === "silvania" || queryKey === "silvania2026" || queryKey === "admin" || queryKey === "1234";
-
-  if (isKeyAuth || isCookieAuth) {
-    if (isKeyAuth) {
-      res.setHeader("Set-Cookie", "silvania_founder=true; Path=/; Max-Age=2592000; SameSite=Lax");
-    }
+  if (isFounderRequestAuthorized(req, res)) {
     return res.send(`<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -1148,7 +1219,7 @@ app.get(["/founder", "/founder/hub"], rateLimiter(60, 60000), (req: any, res: an
       border: 1px solid rgba(255, 255, 255, 0.12);
       border-radius: 28px;
       padding: 3rem 2.5rem;
-      max-width: 700px;
+      max-width: 960px;
       width: 100%;
       backdrop-filter: blur(25px);
       box-shadow: 0 25px 60px rgba(0, 0, 0, 0.7);
@@ -1263,6 +1334,15 @@ app.get(["/founder", "/founder/hub"], rateLimiter(60, 60000), (req: any, res: an
     <p class="subtitle">Entornos de prueba exclusivos para el fundador. Las rutas públicas están 100% protegidas y redirigen al Hub.</p>
     
     <div class="grid">
+      <a href="/founder/metrics" class="agent-item">
+        <div>
+          <div class="item-icon"><i class="fa-solid fa-chart-line"></i></div>
+          <div class="item-title">Métricas y Crecimiento</div>
+          <div class="item-desc">Dashboard en tiempo real: chat web oficial, /start en Telegram, /auth OAuth, citas y suscripciones.</div>
+        </div>
+        <div class="item-btn">Abrir Dashboard Métricas <i class="fa-solid fa-arrow-right"></i></div>
+      </a>
+
       <a href="/founder/marketing" class="agent-item marketing">
         <div>
           <div class="item-icon"><i class="fa-solid fa-bullhorn"></i></div>
@@ -1412,6 +1492,7 @@ app.get(["/founder", "/founder/hub"], rateLimiter(60, 60000), (req: any, res: an
 </html>`);
 });
 app.get("/coreagent", rateLimiter(60, 60000), (req: any, res: any) => {
+  trackWebPageView(req, "coreagent");
   try {
     const htmlPath = path.join(process.cwd(), "public", "coreagent.html");
     if (fs.existsSync(htmlPath)) {
@@ -1802,6 +1883,7 @@ async function bootstrapUserDriveFolders(userId: number): Promise<void> {
 app.get("/auth/google/callback", rateLimiter(10, 60000), async (req: any, res: any) => {
   const { code, state } = req.query;
   if (!code || !state) {
+    trackEvent(ANALYTICS_EVENTS.TG_AUTH_FAILED, "oauth", "oauth:anon", { reason: "missing_params" });
     return res.status(400).send("Faltan parámetros code o state.");
   }
 
@@ -1822,6 +1904,7 @@ app.get("/auth/google/callback", rateLimiter(10, 60000), async (req: any, res: a
       });
       const ytRefreshToken = tokenResponse.data?.refresh_token;
       if (!ytRefreshToken) {
+        trackEvent(ANALYTICS_EVENTS.TG_AUTH_FAILED, "oauth", ytState.userId, { reason: "youtube_missing_refresh_token" });
         return res.status(400).send("Google no devolvió refresh_token para YouTube. Revoca el acceso previo en myaccount.google.com/permissions y vuelve a autorizar.");
       }
       const { youtubePublisher } = await import("./marketing/services/youtubePublisher.js");
@@ -1832,8 +1915,13 @@ app.get("/auth/google/callback", rateLimiter(10, 60000), async (req: any, res: a
         updatedBy: ytState.userId,
       });
       if (!saved.ok) {
+        trackEvent(ANALYTICS_EVENTS.TG_AUTH_FAILED, "oauth", ytState.userId, { reason: "youtube_validation_failed" });
         return res.status(500).send(`Error validando el token de YouTube: ${saved.error}`);
       }
+      trackEvent(ANALYTICS_EVENTS.YT_AUTH_COMPLETED, "oauth", ytState.userId, {
+        channelTitle: saved.channelTitle || "@silvania_ai",
+        mode: ytState.mode
+      });
       await bot.api.sendMessage(
         ytState.userId,
         `✅ Canal de YouTube reconectado con éxito: ${saved.channelTitle || "@silvania_ai"}\nYa puedes pulsar "Aprobar y Publicar" en cualquier borrador.`
@@ -1860,6 +1948,7 @@ app.get("/auth/google/callback", rateLimiter(10, 60000), async (req: any, res: a
   const userId = verifySecureState(state as string);
   if (!userId) {
     console.warn(`⚠️ [OAuth Security] Intento de callback con estado inválido o alterado desde IP: ${req.ip}`);
+    trackEvent(ANALYTICS_EVENTS.TG_AUTH_FAILED, "oauth", "oauth:invalid_state", { reason: "invalid_state" });
     return res.status(400).send("Estado de autorización inválido o expirado. Genere un nuevo enlace en Telegram usando /auth.");
   }
 
@@ -1926,6 +2015,12 @@ app.get("/auth/google/callback", rateLimiter(10, 60000), async (req: any, res: a
 
     // 3. Guardar el nuevo correo en la base de datos
     await dbService.setUserEmail(userId, email);
+    trackEvent(ANALYTICS_EVENTS.TG_AUTH_COMPLETED, "oauth", userId, {
+      tier: creds.tier,
+      isNewLink: !previousEmail,
+      emailChanged,
+      hasRefreshToken: Boolean(refresh_token)
+    });
 
     // 4. Importar el refresh_token a gog CLI si se recibió
     if (refresh_token) {
@@ -2344,6 +2439,7 @@ bot.use(async (ctx, next) => {
     try {
       const billing = await dbService.checkUserBillingStatus(userId);
       if (billing.isBlocked) {
+        trackEvent(ANALYTICS_EVENTS.TG_BILLING_BLOCKED, "telegram", userId);
         const checkoutUrl = `${PUBLIC_URL || `http://localhost:${PORT}`}/checkout?userId=${userId}`;
         await ctx.reply(
           `⚠️ **Periodo de prueba finalizado**\n\n` +
@@ -2357,6 +2453,30 @@ bot.use(async (ctx, next) => {
       }
     } catch (err: any) {
       console.error("❌ Error comprobando estado de facturación:", err.message);
+    }
+  }
+  await next();
+});
+
+// Middleware ligero de telemetría de interacciones en Telegram (texto, voz, foto, documento, vídeo)
+bot.use(async (ctx, next) => {
+  const userId = ctx.from?.id;
+  const msg = ctx.message;
+  if (userId && msg) {
+    const rawTxt = msg.text || "";
+    if (!rawTxt.startsWith("/")) {
+      const mediaType = msg.voice
+        ? "voice"
+        : msg.photo
+          ? "photo"
+          : msg.document
+            ? "document"
+            : msg.video_note
+              ? "video_note"
+              : msg.video
+                ? "video"
+                : "text";
+      trackEvent(ANALYTICS_EVENTS.TG_MESSAGE, "telegram", userId, { mediaType });
     }
   }
   await next();
@@ -2387,6 +2507,8 @@ bot.command("start", async (ctx) => {
 
     const startUserId = ctx.from?.id;
     if (startUserId) {
+      const isNewUser = !dbService.hasLocalHistory(startUserId);
+      trackEvent(ANALYTICS_EVENTS.TG_START, "telegram", startUserId, { isNewUser });
       await dbService.addMessage(startUserId, "user", "/start");
       await dbService.addMessage(startUserId, "assistant", welcomeText);
     }
@@ -2584,9 +2706,45 @@ bot.command("seguridad", async (ctx) => {
   }
 });
 
+// Comando /metricas (solo administradores) — Resumen de crecimiento + CSV
+bot.command(["metricas", "metrics", "stats"], async (ctx) => {
+  const userId = ctx.from?.id || 0;
+  const adminIds = config.marketing?.adminIds || [1572946817];
+  if (!adminIds.includes(userId)) {
+    return ctx.reply("❌ No tienes permisos para consultar las métricas internas.");
+  }
+
+  const rawArg = ctx.match ? ctx.match.toString().trim().toLowerCase() : "";
+  if (rawArg === "exportar" || rawArg === "csv") {
+    try {
+      const csvContent = buildAnalyticsCsv("30d");
+      const localDataPath = path.join(process.cwd(), "data");
+      if (!fs.existsSync(localDataPath)) {
+        fs.mkdirSync(localDataPath, { recursive: true });
+      }
+      const tempPath = path.join(localDataPath, `metricas_silvania_${Date.now()}.csv`);
+      fs.writeFileSync(tempPath, csvContent, "utf8");
+      await ctx.replyWithDocument(new InputFile(tempPath), {
+        caption: "📊 Eventos de crecimiento y conversión de los últimos 30 días (CSV)."
+      });
+      try { fs.unlinkSync(tempPath); } catch {}
+      return;
+    } catch (err: any) {
+      return ctx.reply(`❌ Error exportando métricas CSV: ${err.message}`);
+    }
+  }
+
+  const range = normalizeRange(rawArg || "7d");
+  const baseUrl = PUBLIC_URL || `http://localhost:${PORT}`;
+  const dashboardUrl = `${baseUrl}/founder/metrics`;
+  const report = formatTelegramMetricsReport(range, dashboardUrl);
+  return await safeReply(ctx, report);
+});
+
 // Comando /auth y /login para generar y entregar el enlace oficial
 bot.command(["auth", "login"], async (ctx) => {
   const userId = ctx.from!.id;
+  trackEvent(ANALYTICS_EVENTS.TG_AUTH_REQUESTED, "oauth", userId, { source: "command" });
   const authUrl = getAuthUrl(userId);
   if (!authUrl) {
     return ctx.reply("❌ Error: No se encontraron las credenciales de Google del bot en el servidor.");
@@ -2613,6 +2771,9 @@ bot.command("yt_auth", async (ctx) => {
 
 // Comando /eva para derivar a la web de Eva con explicación de 0 scopes y privacidad
 bot.command("eva", async (ctx) => {
+  if (ctx.from?.id) {
+    trackEvent(ANALYTICS_EVENTS.MODULE_EVA, "modules", ctx.from.id, { source: "command" });
+  }
   await ctx.reply(
     `🗣️ **Eva — Logopedia y Entrenamiento de Voz Infantil y Familiar**\n\n` +
     `Eva es la entrenadora de voz y logopedia interactiva de Silvania, diseñada con estricta privacidad para menores y familias: cuenta con **0 scopes de Google** (no accede a correos de Gmail ni archivos de Drive de menores).\n\n` +
@@ -2868,6 +3029,7 @@ bot.command(["setter", "prospecting", "leads"], async (ctx) => {
   const rawArgs = ctx.match ? ctx.match.toString().trim() : "";
   const parts = rawArgs.split(/\s+/);
   const subCmd = parts[0]?.toLowerCase() || "";
+  trackEvent(ANALYTICS_EVENTS.MODULE_SETTER, "modules", userId, { subCmd: subCmd || "status" });
 
   const { leadSetter } = await import("./services/leadSetter.js");
 
@@ -3081,6 +3243,9 @@ bot.command("marketing", async (ctx) => {
   }
 
   const rawArgs = ctx.match ? ctx.match.toString().trim() : "";
+  trackEvent(ANALYTICS_EVENTS.MODULE_MARKETING, "modules", userId, {
+    subCmd: rawArgs ? rawArgs.split(/\s+/)[0].toLowerCase() : "help"
+  });
   if (!rawArgs) {
     return ctx.reply(
       "🚀 *Silvania Marketing Studio (Omnicanal & Low-Cost)*\n\n" +

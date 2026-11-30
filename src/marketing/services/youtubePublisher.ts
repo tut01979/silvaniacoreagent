@@ -3,6 +3,7 @@ import fs from "fs";
 import { MarketingDraft } from "../types.js";
 import { config } from "../../config/config.js";
 import { dbService } from "../../database/db.js";
+import { ANALYTICS_EVENTS, trackEvent } from "../../services/analytics.js";
 import { PublishResult } from "./socialPublisher.js";
 
 const YOUTUBE_TOKEN_KEY = "youtube_oauth";
@@ -298,6 +299,11 @@ export const youtubePublisher = {
         : `https://www.youtube.com/watch?v=${videoId}`;
 
       console.log(`✅ [YouTubePublisher] ¡Vídeo publicado con éxito en @silvania_ai! URL: ${videoUrl}`);
+      trackEvent(ANALYTICS_EVENTS.YT_VIDEO_PUBLISHED, "modules", draft.userId || "system", {
+        videoId: videoId || "",
+        isShort,
+        title: String(title || "").slice(0, 80)
+      });
 
       // Intentar subir pista de subtítulos CC (.srt) si existe y el token tiene permisos
       if (videoId && draft.srtPath && fs.existsSync(draft.srtPath)) {

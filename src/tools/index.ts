@@ -17,6 +17,7 @@ import { memoryManager } from "../services/memoryManager.js";
 import { generateDriveLink } from "../services/linkGenerator.js";
 import { driveMemoryService } from "../services/driveMemory.js";
 import { getAuthUrl, isBetaUser } from "../services/authHelper.js";
+import { ANALYTICS_EVENTS, trackEvent } from "../services/analytics.js";
 import { analyzeDocument } from "./documentAnalyzer.js";
 import fs from "fs";
 import path from "path";
@@ -432,6 +433,7 @@ export const tools = {
       if (!authUrl) {
         return "❌ Error: No se encontraron las credenciales de Google del bot en el servidor.";
       }
+      trackEvent(ANALYTICS_EVENTS.TG_AUTH_REQUESTED, "oauth", uId, { source: "agent_tool" });
       return `🔗 **Enlace Oficial de Vinculación de Google:**\n\n[Haz clic aquí para conectar tu cuenta de Google](${authUrl})\n\nEste enlace te redirigirá a Google para que elijas qué cuenta deseas conectar de forma segura y automática.`;
     } catch (err: any) {
       return `❌ Error generando el enlace de autorización: ${err.message}`;

@@ -4,6 +4,8 @@ import { firestoreService } from "./firestore.js";
 import fs from "fs";
 import path from "path";
 
+export type AnalyticsRangeKey = "today" | "7d" | "30d" | "all";
+
 const dbDir = path.dirname(config.db.path);
 if (!fs.existsSync(dbDir)) {
   fs.mkdirSync(dbDir, { recursive: true });
@@ -144,6 +146,25 @@ const migrations: { [version: number]: () => void } = {
       `);
     } catch (e: any) {
       console.warn("⚠️ Error creando tabla system_tokens:", e.message);
+    }
+  },
+  7: () => {
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS analytics_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          eventType TEXT NOT NULL,
+          channel TEXT NOT NULL,
+          actorId TEXT NOT NULL,
+          metadata TEXT,
+          createdAt DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      db.exec("CREATE INDEX IF NOT EXISTS idx_analytics_type_created ON analytics_events(eventType, createdAt)");
+      db.exec("CREATE INDEX IF NOT EXISTS idx_analytics_created ON analytics_events(createdAt)");
+      db.exec("CREATE INDEX IF NOT EXISTS idx_analytics_actor ON analytics_events(actorId)");
+    } catch (e: any) {
+      console.warn("⚠️ Error creando tabla analytics_events:", e.message);
     }
   }
 };
@@ -695,6 +716,279 @@ export const dbService = {
     } catch (err: any) {
       console.error(`❌ Error en setConfigSyncInfo para usuario ${userId}:`, err.message);
     }
+  },
+
+  recordAnalyticsEvent: (
+    eventType: string,
+    channel: string,
+    actorId: string,
+    metadata?: string | null
+  ): void => {
+    try {
+      const stmt = db.prepare(
+        "INSERT INTO analytics_events (eventType, channel, actorId, metadata) VALUES (?, ?, ?, ?)"
+      );
+      stmt.run(eventType, channel, actorId, metadata || null);
+    } catch (err: any) {
+      console.warn("⚠️ [Analytics] No se pudo guardar evento:", err.message);
+    }
+  },
+
+  getAnalyticsDashboardData: (range: "today" | "7d" | "30d" | "all" = "7d") => {
+    const buildFilter = (col: string): string => {
+      if (range === "today") return `date(${col}, 'localtime') = date('now', 'localtime')`;
+      if (range === "7d") return `date(${col}, 'localtime') >= date('now', 'localtime', '-6 days')`;
+      if (range === "30d") return `date(${col}, 'localtime') >= date('now', 'localtime', '-29 days')`;
+      return "1=1";
+    };
+
+    const aFilter = buildFilter("createdAt");
+    const mFilter = buildFilter("timestamp");
+    const sFilter = buildFilter("timestamp");
+
+    // 1. Agregación por eventType (total + actores únicos)
+    const grouped = db.prepare(`
+      SELECT eventType, COUNT(*) as total, COUNT(DISTINCT actorId) as uniqueActors
+      FROM analytics_events
+      WHERE ${aFilter}
+      GROUP BY eventType
+    `).all() as { eventType: string; total: number; uniqueActors: number }[];
+
+    const byEvent: Record<string, { total: number; uniqueActors: number }> = {};
+    for (const row of grouped) {
+      byEvent[row.eventType] = {
+        total: Number(row.total) || 0,
+        uniqueActors: Number(row.uniqueActors) || 0
+      };
+    }
+
+    const evTotal = (k: string) => byEvent[k]?.total || 0;
+    const evUniq = (k: string) => byEvent[k]?.uniqueActors || 0;
+
+    // 2. Nuevos usuarios en /start (isNewUser:true)
+    const newStartRow = db.prepare(`
+      SELECT COUNT(DISTINCT actorId) as cnt
+      FROM analytics_events
+      WHERE eventType = 'tg_start' AND ${aFilter} AND metadata LIKE '%"isNewUser":true%'
+    `).get() as { cnt: number } | undefined;
+
+    // 3. Usuarios activos de Telegram (histórico messages + eventos analítica deduplicados)
+    const tgActiveRow = db.prepare(`
+      SELECT COUNT(*) as cnt FROM (
+        SELECT CAST(userId AS TEXT) as uid FROM messages WHERE userId > 0 AND ${mFilter}
+        UNION
+        SELECT CASE WHEN actorId LIKE 'tg:%' THEN SUBSTR(actorId, 4) ELSE actorId END as uid
+        FROM analytics_events
+        WHERE channel = 'telegram' AND ${aFilter}
+      )
+    `).get() as { cnt: number } | undefined;
+
+    const tgMsgHistRow = db.prepare(`
+      SELECT COUNT(*) as totalMsgs, COUNT(DISTINCT userId) as msgUsers
+      FROM messages
+      WHERE userId > 0 AND role = 'user' AND ${mFilter}
+    `).get() as { totalMsgs: number; msgUsers: number } | undefined;
+
+    // 4. Snapshot real actual del negocio y cuentas acumuladas
+    const accountsRow = db.prepare("SELECT COUNT(*) as cnt FROM user_accounts").get() as { cnt: number } | undefined;
+    const tokensRow = db.prepare("SELECT COUNT(*) as cnt FROM user_tokens").get() as { cnt: number } | undefined;
+    const totalUsersEverRow = db.prepare("SELECT COUNT(DISTINCT userId) as cnt FROM messages WHERE userId > 0").get() as { cnt: number } | undefined;
+    const totalMsgsEverRow = db.prepare("SELECT COUNT(*) as cnt FROM messages WHERE role = 'user'").get() as { cnt: number } | undefined;
+    const secInRangeRow = db.prepare(`SELECT COUNT(*) as cnt FROM security_incidents WHERE ${sFilter}`).get() as { cnt: number } | undefined;
+    const secTotalRow = db.prepare("SELECT COUNT(*) as cnt FROM security_incidents").get() as { cnt: number } | undefined;
+
+    const subRows = db.prepare("SELECT status, COUNT(*) as cnt FROM user_subscriptions GROUP BY status").all() as {
+      status: string;
+      cnt: number;
+    }[];
+    const subscriptions = { active: 0, trialing: 0, canceled: 0, other: 0, total: 0 };
+    for (const s of subRows) {
+      const n = Number(s.cnt) || 0;
+      subscriptions.total += n;
+      if (s.status === "active") subscriptions.active += n;
+      else if (s.status === "trialing") subscriptions.trialing += n;
+      else if (s.status === "canceled") subscriptions.canceled += n;
+      else subscriptions.other += n;
+    }
+
+    // 5. Series temporales (por hora si range === 'today', por día en el resto)
+    const bucketExprA = range === "today" ? "strftime('%H:00', createdAt, 'localtime')" : "date(createdAt, 'localtime')";
+    const bucketExprM = range === "today" ? "strftime('%H:00', timestamp, 'localtime')" : "date(timestamp, 'localtime')";
+
+    const seriesAnalytics = db.prepare(`
+      SELECT ${bucketExprA} as bucket, eventType, COUNT(*) as total, COUNT(DISTINCT actorId) as uniqueActors
+      FROM analytics_events
+      WHERE ${aFilter}
+      GROUP BY bucket, eventType
+      ORDER BY bucket ASC
+    `).all() as { bucket: string; eventType: string; total: number; uniqueActors: number }[];
+
+    const seriesMessages = db.prepare(`
+      SELECT ${bucketExprM} as bucket, COUNT(*) as msgs, COUNT(DISTINCT userId) as users
+      FROM messages
+      WHERE userId > 0 AND role = 'user' AND ${mFilter}
+      GROUP BY bucket
+      ORDER BY bucket ASC
+    `).all() as { bucket: string; msgs: number; users: number }[];
+
+    const bucketMap = new Map<string, {
+      bucket: string;
+      webViews: number;
+      webWidgetOpens: number;
+      webChatUsers: number;
+      webChatMessages: number;
+      webBookings: number;
+      tgStarts: number;
+      tgActiveUsers: number;
+      tgMessages: number;
+      tgAuthRequested: number;
+      tgAuthCompleted: number;
+    }>();
+
+    const ensureBucket = (bucket: string) => {
+      let item = bucketMap.get(bucket);
+      if (!item) {
+        item = {
+          bucket,
+          webViews: 0,
+          webWidgetOpens: 0,
+          webChatUsers: 0,
+          webChatMessages: 0,
+          webBookings: 0,
+          tgStarts: 0,
+          tgActiveUsers: 0,
+          tgMessages: 0,
+          tgAuthRequested: 0,
+          tgAuthCompleted: 0
+        };
+        bucketMap.set(bucket, item);
+      }
+      return item;
+    };
+
+    const pad2 = (n: number) => String(n).padStart(2, "0");
+    if (range === "today") {
+      const currentHour = new Date().getHours();
+      for (let h = 0; h <= currentHour; h++) {
+        ensureBucket(`${pad2(h)}:00`);
+      }
+    } else if (range === "7d" || range === "30d") {
+      const days = range === "7d" ? 7 : 30;
+      const now = new Date();
+      for (let i = days - 1; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+        const key = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+        ensureBucket(key);
+      }
+    }
+
+    for (const r of seriesAnalytics) {
+      if (!r.bucket) continue;
+      const b = ensureBucket(r.bucket);
+      if (r.eventType === "web_landing_view") b.webViews += Number(r.total) || 0;
+      else if (r.eventType === "web_widget_open") b.webWidgetOpens += Number(r.uniqueActors) || 0;
+      else if (r.eventType === "web_chat_message") {
+        b.webChatMessages += Number(r.total) || 0;
+        b.webChatUsers += Number(r.uniqueActors) || 0;
+      } else if (r.eventType === "web_booking_completed") b.webBookings += Number(r.total) || 0;
+      else if (r.eventType === "tg_start") b.tgStarts += Number(r.uniqueActors) || 0;
+      else if (r.eventType === "tg_message") b.tgMessages += Number(r.total) || 0;
+      else if (r.eventType === "tg_auth_requested") b.tgAuthRequested += Number(r.total) || 0;
+      else if (r.eventType === "tg_auth_completed") b.tgAuthCompleted += Number(r.total) || 0;
+    }
+
+    for (const m of seriesMessages) {
+      if (!m.bucket) continue;
+      const b = ensureBucket(m.bucket);
+      b.tgActiveUsers = Math.max(b.tgActiveUsers, Number(m.users) || 0);
+      b.tgMessages = Math.max(b.tgMessages, Number(m.msgs) || 0);
+    }
+
+    const dailySeries = Array.from(bucketMap.values()).sort((a, b) => a.bucket.localeCompare(b.bucket));
+
+    // 6. Eventos recientes
+    const recentEvents = db.prepare(`
+      SELECT id, eventType, channel, actorId, metadata, datetime(createdAt, 'localtime') as createdAt
+      FROM analytics_events
+      ORDER BY id DESC
+      LIMIT 40
+    `).all() as {
+      id: number;
+      eventType: string;
+      channel: string;
+      actorId: string;
+      metadata: string | null;
+      createdAt: string;
+    }[];
+
+    return {
+      range,
+      generatedAt: new Date().toISOString(),
+      summary: {
+        webLandingViews: evTotal("web_landing_view"),
+        webUniqueVisitors: evUniq("web_landing_view"),
+        webWidgetOpens: evUniq("web_widget_open"),
+        webChatUsers: evUniq("web_chat_message"),
+        webChatMessages: evTotal("web_chat_message"),
+        webBookings: evTotal("web_booking_completed"),
+
+        tgStartsTotal: evTotal("tg_start"),
+        tgStartUsers: evUniq("tg_start"),
+        tgStartNewUsers: Number(newStartRow?.cnt) || 0,
+        tgActiveUsers: Number(tgActiveRow?.cnt) || 0,
+        tgMessagesTotal: Math.max(evTotal("tg_message"), Number(tgMsgHistRow?.totalMsgs) || 0),
+
+        tgAuthRequested: evTotal("tg_auth_requested"),
+        tgAuthRequestedUsers: evUniq("tg_auth_requested"),
+        tgAuthCompleted: evTotal("tg_auth_completed"),
+        tgAuthCompletedUsers: evUniq("tg_auth_completed"),
+        tgAuthFailed: evTotal("tg_auth_failed"),
+        ytAuthCompleted: evTotal("yt_auth_completed"),
+
+        checkoutStarted: evTotal("checkout_started"),
+        checkoutCompleted: evTotal("checkout_completed"),
+        subscriptionCanceled: evTotal("subscription_canceled"),
+        tgBillingBlocked: evTotal("tg_billing_blocked"),
+
+        moduleMarketing: evTotal("module_marketing"),
+        ytVideosPublished: evTotal("yt_video_published"),
+        moduleEva: evTotal("module_eva"),
+        moduleSetter: evTotal("module_setter"),
+        unipileLeadsInbound: evTotal("unipile_lead_inbound"),
+        securityIncidentsInRange: Number(secInRangeRow?.cnt) || 0
+      },
+      snapshot: {
+        linkedGoogleEmails: Number(accountsRow?.cnt) || 0,
+        activeGoogleTokens: Number(tokensRow?.cnt) || 0,
+        totalUsersWithMessages: Number(totalUsersEverRow?.cnt) || 0,
+        totalUserMessagesAllTime: Number(totalMsgsEverRow?.cnt) || 0,
+        totalSecurityIncidents: Number(secTotalRow?.cnt) || 0,
+        subscriptions
+      },
+      dailySeries,
+      recentEvents
+    };
+  },
+
+  getAnalyticsEventsForExport: (range: "today" | "7d" | "30d" | "all" = "30d") => {
+    let filter = "1=1";
+    if (range === "today") filter = "date(createdAt, 'localtime') = date('now', 'localtime')";
+    else if (range === "7d") filter = "date(createdAt, 'localtime') >= date('now', 'localtime', '-6 days')";
+    else if (range === "30d") filter = "date(createdAt, 'localtime') >= date('now', 'localtime', '-29 days')";
+    return db.prepare(`
+      SELECT id, eventType, channel, actorId, metadata, datetime(createdAt, 'localtime') as createdAt
+      FROM analytics_events
+      WHERE ${filter}
+      ORDER BY id DESC
+      LIMIT 5000
+    `).all() as {
+      id: number;
+      eventType: string;
+      channel: string;
+      actorId: string;
+      metadata: string | null;
+      createdAt: string;
+    }[];
   },
 
   close: (): void => {

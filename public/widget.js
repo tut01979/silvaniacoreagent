@@ -23,14 +23,29 @@
   var defaultVoice = (currentScript && currentScript.getAttribute("data-voice")) || "Lucia";
   var widgetTitle = (currentScript && currentScript.getAttribute("data-title")) || "Habla con Silvania";
 
+  function getOrCreateSessionId() {
+    var key = "sv_widget_sid";
+    try {
+      var existing = window.localStorage && window.localStorage.getItem(key);
+      if (existing && /^[a-zA-Z0-9_-]{6,64}$/.test(existing)) return existing;
+      var generated = "sv_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-5);
+      if (window.localStorage) window.localStorage.setItem(key, generated);
+      return generated;
+    } catch (e) {
+      return "sv_" + Math.random().toString(36).slice(2, 12);
+    }
+  }
+
   var state = {
     isOpen: false,
+    openTracked: false,
     voiceEnabled: true,
     isListening: false,
     isLoading: false,
     history: [],
     audioEl: new Audio(),
     selectedSlot: null,
+    sessionId: getOrCreateSessionId(),
   };
 
   // Inject Scoped Styles
@@ -263,6 +278,7 @@
           slotLabel: slot.label,
           agentId: agentId,
           voice: defaultVoice,
+          sessionId: state.sessionId,
         }),
       })
         .then(function (r) { return r.json(); })
@@ -324,6 +340,7 @@
         history: state.history.slice(-8),
         agentId: agentId,
         voice: defaultVoice,
+        sessionId: state.sessionId,
       }),
     })
       .then(function (res) { return res.json(); })
@@ -358,6 +375,17 @@
     state.isOpen = true;
     panel.classList.add("sv-open");
     launcher.style.display = "none";
+    if (!state.openTracked) {
+      state.openTracked = true;
+      try {
+        fetch(baseUrl + "/api/widget/open", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ agentId: agentId, sessionId: state.sessionId }),
+          keepalive: true
+        }).catch(function () {});
+      } catch (e) {}
+    }
     if (!welcomed) {
       welcomed = true;
       addMessageBubble(
