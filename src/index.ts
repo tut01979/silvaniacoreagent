@@ -1031,37 +1031,70 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
     }
 
     const adminId = config.marketing?.adminIds?.[0] || 1572946817;
-    const { calendarCreate } = await import("./tools/calendar.js");
+    const { calendarCreateStructured } = await import("./tools/calendar.js");
+    const { appendLeadRow, computeMadridSlotIsoRange } = await import("./services/leadsSheet.js");
 
-    const startDate = new Date(startRaw);
-    const endDate = new Date(startDate.getTime() + 30 * 60000);
-    const pad = (n: number) => String(n).padStart(2, "0");
-    const endIso = `${endDate.getFullYear()}-${pad(endDate.getMonth() + 1)}-${pad(endDate.getDate())}T${pad(endDate.getHours())}:${pad(endDate.getMinutes())}:00`;
-
-    const calResult = await calendarCreate(
+    const slotTimes = computeMadridSlotIsoRange(startRaw, 30);
+    const calRes = await calendarCreateStructured(
       adminId,
       `Acceso Anticipado Silvania AI - ${leadName}`,
-      startRaw,
-      endIso,
+      slotTimes.startIso,
+      slotTimes.endIso,
       `Sesión de validación y acceso gratuito (condicionado a feedback y testimonio) agendada desde el Widget Web ("Habla con Silvania" · ${agentId || "silvania"}).\nParticipante: ${leadName}\nEmail: ${leadEmail}`,
       [leadEmail]
     );
 
+    if (!calRes.ok || !calRes.eventId) {
+      return res.status(502).json({
+        success: false,
+        error: calRes.error || "No se pudo registrar la cita en Google Calendar.",
+        calendarResult: calRes.formattedMessage,
+      });
+    }
+
+    const voiceChoice = String(voice || "Lucia").trim() || "Lucia";
+
+    // Registro intrínseco automático en Sheet canónica ("Leads y Citas Agendadas") sin depender de skill/LLM
+    const sheetRes = await appendLeadRow(
+      {
+        nombre: leadName,
+        email: leadEmail,
+        fechaCita: slotTimes.fechaCita,
+        horaCita: slotTimes.horaCita,
+        canalOrigen: "Widget Web",
+        voz: voiceChoice,
+        eventId: calRes.eventId,
+        eventLink: calRes.eventLink,
+        meetLink: calRes.meetLink,
+      },
+      adminId
+    );
+
+    if (!sheetRes.ok) {
+      console.error(`❌ [Widget Book] Cita OK en Calendar (${calRes.eventId}); falló registro en Sheet: ${sheetRes.error}`);
+    }
+
     const emailDomain = leadEmail.includes("@") ? (leadEmail.split("@")[1] || "").trim().toLowerCase() : "";
     const bookingActorId = buildWebActorId(req, sessionId);
     trackEvent(ANALYTICS_EVENTS.WEB_BOOKING_COMPLETED, "web", bookingActorId, {
+      nombre: leadName.slice(0, 80),
       name: leadName.slice(0, 80),
       email: leadEmail.slice(0, 100),
       emailDomain,
-      slotStart: startRaw.slice(0, 40),
+      eventId: calRes.eventId,
+      fecha: slotTimes.fechaCita,
+      hora: slotTimes.horaCita,
+      fechaCita: slotTimes.fechaCita,
+      horaCita: slotTimes.horaCita,
       slotLabel: String(slotLabel || startRaw).slice(0, 60),
       agentId: String(agentId || "silvania").slice(0, 40),
-      calendarOk: !String(calResult || "").startsWith("❌")
+      calendarOk: true,
+      sheetOk: sheetRes.ok,
+      hasMeet: Boolean(calRes.meetLink),
     });
 
-    const confirmationText = `¡Perfecto ${leadName}! Ya he reservado tu cita de acceso anticipado con nuestro fundador para el ${slotLabel || startRaw}. Te acabo de enviar la invitación con el enlace de Google Meet a ${leadEmail}. ¡Nos vemos pronto!`;
+    const confirmationText = `¡Perfecto ${leadName}! Ya he reservado tu cita de acceso anticipado con nuestro fundador para el ${slotLabel || `${slotTimes.fechaCita} ${slotTimes.horaCita}`}. Te acabo de enviar la invitación con el enlace de Google Meet a ${leadEmail}. ¡Nos vemos pronto!`;
 
-    const voiceChoice = String(voice || "Lucia").trim() || "Lucia";
     let audioUrl: string | null = null;
     try {
       const cleanSpeech = cleanTextForTTS(confirmationText);
@@ -1073,13 +1106,21 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
       console.warn("⚠️ [Widget Book] Falló síntesis TTS:", ttsErr.message);
     }
 
+    const meetLine = calRes.meetLink ? `\n📹 **Google Meet:** [Google Meet](${calRes.meetLink})` : "";
+    const sheetLine = sheetRes.ok
+      ? `\n📊 **Sheet Leads:** [Leads y Citas Agendadas](${sheetRes.sheetLink})${sheetRes.deduplicated ? " *(ya existía)*" : ""}`
+      : `\n⚠️ **Aviso:** Cita OK en Calendar; falló registro en Sheet (${sheetRes.error || "error"})`;
+
     const notifyMessage =
       `🎉 **NUEVA CITA AGENDADA DESDE WIDGET WEB ("Habla con Silvania")**\n\n` +
       `👤 **Lead:** ${leadName}\n` +
       `📧 **Email:** ${leadEmail}\n` +
-      `📅 **Fecha:** ${slotLabel || startRaw}\n` +
-      `🎙️ **Voz:** ${voiceChoice}\n\n` +
-      `${calResult}`;
+      `📅 **Fecha:** ${slotLabel || `${slotTimes.fechaCita} ${slotTimes.horaCita}`}\n` +
+      `🎙️ **Voz:** ${voiceChoice}\n` +
+      `🔗 **Evento Calendar:** [${calRes.eventTitle}](${calRes.eventLink})` +
+      `${meetLine}` +
+      `${sheetLine}\n` +
+      `🆔 **ID Evento:** \`${calRes.eventId}\``;
 
     try {
       await safeSendMessage(bot, adminId, notifyMessage);
@@ -1100,7 +1141,12 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
       success: true,
       replyText: confirmationText,
       audioUrl,
-      calendarResult: calResult,
+      calendarResult: calRes.formattedMessage,
+      eventId: calRes.eventId,
+      eventLink: calRes.eventLink,
+      meetLink: calRes.meetLink || null,
+      sheetRecorded: sheetRes.ok,
+      sheetLink: sheetRes.sheetLink,
     });
   } catch (err: any) {
     console.error("❌ Error en /api/widget/book:", err);

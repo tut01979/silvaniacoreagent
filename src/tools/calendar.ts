@@ -134,7 +134,18 @@ export const calendarList = async (userId: number, daysAhead = 7, startDate?: st
   }
 };
 
-export const calendarCreate = async (
+export interface CalendarCreateResult {
+  ok: boolean;
+  eventId: string;
+  eventTitle: string;
+  eventLink: string;
+  meetLink?: string;
+  startIso: string;
+  formattedMessage: string;
+  error?: string;
+}
+
+export const calendarCreateStructured = async (
   userId: number,
   summary: string,
   start: string,
@@ -142,11 +153,21 @@ export const calendarCreate = async (
   description?: string,
   attendees?: string[] | string,
   location?: string
-) => {
+): Promise<CalendarCreateResult> => {
+  const cleanTitleFallback = (summary || "Evento").replace(/[\[\]\r\n]+/g, " ").trim();
   try {
     const auth = await getGoogleAuthForUser(userId);
     if (!auth) {
-      return "❌ No has vinculado tu cuenta de Google. Usa el comando /auth para conectarla.";
+      const msg = "❌ No has vinculado tu cuenta de Google. Usa el comando /auth para conectarla.";
+      return {
+        ok: false,
+        eventId: "",
+        eventTitle: cleanTitleFallback,
+        eventLink: "",
+        startIso: start,
+        formattedMessage: msg,
+        error: msg,
+      };
     }
 
     const calendar = google.calendar({ version: "v3", auth });
@@ -183,8 +204,10 @@ export const calendarCreate = async (
 
     const eventData = response.data;
     const eventId = eventData.id || "";
-    const meetLink = eventData.hangoutLink;
-    const startStr = new Date(eventData.start?.dateTime || eventData.start?.date || start).toLocaleString("es-ES", {
+    const videoEntryUri = eventData.conferenceData?.entryPoints?.find((ep: any) => ep.entryPointType === "video")?.uri;
+    const meetLink = (eventData.hangoutLink || videoEntryUri || "").trim() || undefined;
+    const realStartIso = eventData.start?.dateTime || eventData.start?.date || start;
+    const startStr = new Date(realStartIso).toLocaleString("es-ES", {
       timeZone: "Europe/Madrid", weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit"
     });
 
@@ -195,23 +218,56 @@ export const calendarCreate = async (
       ? `\n> 👥 **Invitados:** ${attendeeList.map(a => a.email).join(", ")} (notificación de invitación enviada por email)`
       : "";
     const meetStr = meetLink
-      ? `\n> 📹 **Google Meet:** [Unirse a Google Meet](${meetLink})`
+      ? `\n> 📹 **Google Meet:** [Google Meet](${meetLink})`
       : "";
 
-    return `✅ **EVENTO PROGRAMADO CON ÉXITO**\n${SEP}\n\n` +
-           `CALENDAR_MARKDOWN=${fullMarkdown}\n` +
-           `${fullMarkdown}\n` +
-           `> 🆔 **ID:** \`${eventId}\`\n` +
-           `> ⏰ **Cuándo:** ${startStr}\n` +
-           `> 📍 **Lugar:** ${eventData.location || "Google Meet"}` +
-           `${meetStr}` +
-           `${attendeesStr}\n` +
-           `> 🔗 **Enlace directo:** ${fullMarkdown}\n\n` +
-           `⚠️ OBLIGATORIO: En tu respuesta al usuario incluye SIEMPRE en una línea el Markdown completo: ${fullMarkdown} (prohibido dejar solo "Abrir" o el título sin URL).`;
+    const formattedMessage =
+      `✅ **EVENTO PROGRAMADO CON ÉXITO**\n${SEP}\n\n` +
+      `CALENDAR_MARKDOWN=${fullMarkdown}\n` +
+      `${fullMarkdown}\n` +
+      `> 🆔 **ID:** \`${eventId}\`\n` +
+      `> ⏰ **Cuándo:** ${startStr}\n` +
+      `> 📍 **Lugar:** ${eventData.location || "Google Meet"}` +
+      `${meetStr}` +
+      `${attendeesStr}\n` +
+      `> 🔗 **Enlace directo:** ${fullMarkdown}\n\n` +
+      `⚠️ OBLIGATORIO: En tu respuesta al usuario incluye SIEMPRE en una línea el Markdown completo: ${fullMarkdown} (prohibido dejar solo "Abrir" o el título sin URL).`;
+
+    return {
+      ok: true,
+      eventId,
+      eventTitle,
+      eventLink: realLink,
+      meetLink,
+      startIso: realStartIso,
+      formattedMessage,
+    };
   } catch (error: any) {
     console.error("Error en calendarCreate:", error);
-    return `❌ **Error al crear el evento:** ${error.message}\n\n_Asegúrate de que las fechas estén en formato ISO (ej: 2026-10-26T10:00:00+02:00) o consulta las fechas relativas en el chat._`;
+    const formattedMessage = `❌ **Error al crear el evento:** ${error.message}\n\n_Asegúrate de que las fechas estén en formato ISO (ej: 2026-10-26T10:00:00+02:00) o consulta las fechas relativas en el chat._`;
+    return {
+      ok: false,
+      eventId: "",
+      eventTitle: cleanTitleFallback,
+      eventLink: "",
+      startIso: start,
+      formattedMessage,
+      error: error.message,
+    };
   }
+};
+
+export const calendarCreate = async (
+  userId: number,
+  summary: string,
+  start: string,
+  end: string,
+  description?: string,
+  attendees?: string[] | string,
+  location?: string
+): Promise<string> => {
+  const res = await calendarCreateStructured(userId, summary, start, end, description, attendees, location);
+  return res.formattedMessage;
 };
 
 export const calendarDelete = async (userId: number, eventId: string) => {

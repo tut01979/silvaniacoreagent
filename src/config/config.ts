@@ -83,6 +83,10 @@ export const config = {
   skills: {
     seedBuiltin: process.env.SEED_BUILTIN_SKILLS !== "false"
   },
+  leads: {
+    sheetId: (process.env.LEADS_SHEET_ID || "1ElTMzyrxuj0oyLZKW5U0iq6T-9GGx7OqaZmExQZ9eFo").trim(),
+    sheetTitle: "Leads y Citas Agendadas"
+  },
   tempDir: "./temp"
 };
 
