@@ -1,8 +1,77 @@
 /**
  * Conector Unipile (API unificada para LinkedIn, Instagram, WhatsApp y Email)
- * Permite recibir webhooks de mensajes entrantes y enviar respuestas aprobadas vía HITL.
+ * Permite recibir webhooks de mensajes entrantes, vincular cuentas multi-cliente vía Hosted Auth (QR)
+ * y enviar respuestas aprobadas vía HITL.
  * Si UNIPILE_DSN o UNIPILE_API_KEY aún no están configurados, opera en modo simulador seguro.
  */
+import crypto from "crypto";
+import { dbService } from "../database/db.js";
+
+export type UnipileProvider = "WHATSAPP" | "LINKEDIN" | "INSTAGRAM" | "MAIL";
+
+export interface UnipileHostedAuthResult {
+  ok: boolean;
+  url?: string;
+  error?: string;
+}
+
+export interface UnipileHostedCallbackEvent {
+  accountId: string;
+  userId: number;
+  provider: string;
+  status: string;
+  label?: string;
+}
+
+export interface UnipileRemoteAccount {
+  id: string;
+  type: string;
+  name?: string;
+  status?: string;
+}
+
+const UNIPILE_STATE_SECRET = process.env.TELEGRAM_TOKEN || "silvaniacoreagent_secret_state";
+
+function isUnipileAdminOrGlobal(userId?: number): boolean {
+  if (!userId || userId === 1572946817) return true;
+  const admins = (process.env.MARKETING_ADMIN_IDS || "1572946817")
+    .split(",")
+    .map(s => Number(s.trim()))
+    .filter(n => !isNaN(n));
+  return admins.includes(userId);
+}
+
+export function generateUnipileBindName(userId: number, provider: UnipileProvider = "WHATSAPP"): string {
+  const cleanProv = String(provider || "WHATSAPP").toUpperCase();
+  const sig = crypto
+    .createHmac("sha256", UNIPILE_STATE_SECRET)
+    .update(`unipile:${userId}:${cleanProv}`)
+    .digest("hex")
+    .slice(0, 12);
+  return `${userId}:${cleanProv}:${sig}`;
+}
+
+export function verifyUnipileBindName(rawName: unknown): { userId: number; provider: string } | null {
+  const raw = String(rawName || "").trim();
+  if (!raw) return null;
+
+  const parts = raw.split(":");
+  if (parts.length === 3) {
+    const [uStr, provRaw, sig] = parts;
+    const userId = parseInt(uStr, 10);
+    const provider = String(provRaw || "WHATSAPP").toUpperCase();
+    if (isNaN(userId) || userId <= 0) return null;
+    const expected = crypto
+      .createHmac("sha256", UNIPILE_STATE_SECRET)
+      .update(`unipile:${userId}:${provider}`)
+      .digest("hex")
+      .slice(0, 12);
+    if (sig !== expected) return null;
+    return { userId, provider };
+  }
+
+  return null;
+}
 
 export interface UnipileIncomingMessage {
   chatId: string;
@@ -80,11 +149,28 @@ export const unipileService = {
       "Prospecto"
     ).trim();
 
+    const provider = String(
+      body.provider ||
+      body.account_type ||
+      body.account_info?.type ||
+      sender.provider ||
+      "LINKEDIN"
+    ).toUpperCase();
+
+    const defaultRole =
+      provider === "WHATSAPP"
+        ? "Contacto WhatsApp"
+        : provider === "INSTAGRAM"
+          ? "Contacto Instagram"
+          : provider === "MAIL"
+            ? "Remitente Email"
+            : "Profesional B2B";
+
     const senderRole = String(
       sender.headline ||
       sender.role ||
       body.leadRole ||
-      "Profesional B2B"
+      defaultRole
     ).trim();
 
     const senderProfileUrl =
@@ -93,16 +179,9 @@ export const unipileService = {
       body.leadProfileUrl ||
       undefined;
 
-    const provider = String(
-      body.provider ||
-      body.account_type ||
-      sender.provider ||
-      "LINKEDIN"
-    ).toUpperCase();
-
     return {
       chatId: chatId || `sim_chat_${Date.now()}`,
-      accountId: body.account_id || process.env.UNIPILE_ACCOUNT_ID || undefined,
+      accountId: body.account_id || body.accountId || process.env.UNIPILE_ACCOUNT_ID || undefined,
       provider,
       senderName,
       senderRole,
@@ -152,14 +231,123 @@ export const unipileService = {
   },
 
   /**
-   * Obtiene el account_id de LinkedIn activo en Unipile (desde env o consultando /api/v1/accounts).
+   * Detecta payloads de callback de vinculación Hosted Auth de Unipile (`notify_url`).
    */
-  async getLinkedInAccountId(): Promise<string | null> {
-    if (process.env.UNIPILE_ACCOUNT_ID?.trim()) {
-      return process.env.UNIPILE_ACCOUNT_ID.trim();
-    }
-    if (!this.isConfigured()) return null;
+  parseHostedAuthCallback(body: any): UnipileHostedCallbackEvent | null {
+    if (!body || typeof body !== "object") return null;
+    const status = String(body.status || body.AccountStatus?.message || "").trim().toUpperCase();
+    const accountId = String(body.account_id || body.accountId || body.AccountStatus?.account_id || "").trim();
+    const rawName = body.name ?? body.account_name ?? body.AccountStatus?.name;
 
+    if (!accountId || !rawName) return null;
+    // Ignorar eventos de mensajes ordinarios si llevan message/text
+    if (body.message || body.messageText || body.chat_id || body.chatId) return null;
+
+    const verified = verifyUnipileBindName(rawName);
+    if (!verified) return null;
+
+    const okStatuses = new Set(["CREATION_SUCCESS", "RECONNECTED", "OK", "SYNC_SUCCESS", "CREDENTIALS", "CONNECTED"]);
+    if (status && !okStatuses.has(status) && !status.includes("SUCCESS")) {
+      return null;
+    }
+
+    const provider = String(
+      body.provider ||
+      body.type ||
+      body.account_type ||
+      body.AccountStatus?.account_type ||
+      verified.provider ||
+      "WHATSAPP"
+    ).toUpperCase();
+
+    return {
+      accountId,
+      userId: verified.userId,
+      provider,
+      status: status || "CREATION_SUCCESS",
+      label: typeof body.account_name === "string" ? body.account_name : undefined,
+    };
+  },
+
+  /**
+   * Genera un enlace temporal Hosted Auth de Unipile para que el cliente conecte su WhatsApp (QR)
+   * o LinkedIn sin exponer credenciales ni entrar en el panel del fundador.
+   */
+  async createHostedAuthLink(opts: {
+    userId: number;
+    provider?: UnipileProvider;
+    notifyUrl: string;
+    successRedirectUrl: string;
+    failureRedirectUrl: string;
+    expiresMinutes?: number;
+    type?: "create" | "reconnect";
+    reconnectAccountId?: string;
+  }): Promise<UnipileHostedAuthResult> {
+    if (!this.isConfigured()) {
+      return { ok: false, error: "Unipile no está configurado (faltan UNIPILE_DSN / UNIPILE_API_KEY)." };
+    }
+
+    const dsn = this.getDsnUrl();
+    const apiKey = process.env.UNIPILE_API_KEY!;
+    const provider = (opts.provider || "WHATSAPP").toUpperCase() as UnipileProvider;
+    const expiresOn = new Date(Date.now() + (opts.expiresMinutes || 120) * 60 * 1000).toISOString();
+    const bindName = generateUnipileBindName(opts.userId, provider);
+
+    const payload: Record<string, any> = {
+      type: opts.type || "create",
+      providers: [provider],
+      api_url: dsn,
+      expiresOn,
+      name: bindName,
+      notify_url: opts.notifyUrl,
+      success_redirect_url: opts.successRedirectUrl,
+      failure_redirect_url: opts.failureRedirectUrl,
+    };
+
+    if (opts.type === "reconnect" && opts.reconnectAccountId) {
+      payload.reconnect_account = opts.reconnectAccountId;
+    }
+
+    if (provider === "WHATSAPP") {
+      payload.config = {
+        whatsapp: {
+          allow_methods: ["qr", "pairing"],
+        },
+      };
+    }
+
+    try {
+      const res = await fetch(`${dsn}/api/v1/hosted/accounts/link`, {
+        method: "POST",
+        headers: {
+          "X-API-KEY": apiKey,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const data: any = await res.json().catch(() => ({}));
+      const linkUrl = data?.url || data?.link;
+      if (!res.ok || !linkUrl) {
+        const errMsg = data?.message || data?.detail || `HTTP ${res.status}`;
+        console.error(`❌ [Unipile Hosted Auth] Error creando enlace (${provider}): ${errMsg}`);
+        return { ok: false, error: errMsg };
+      }
+
+      return { ok: true, url: String(linkUrl) };
+    } catch (err: any) {
+      return { ok: false, error: err.message };
+    }
+  },
+
+  /**
+   * Lista las cuentas actualmente conectadas en Unipile (/api/v1/accounts).
+   */
+  async listRemoteAccounts(): Promise<{ ok: boolean; accounts: UnipileRemoteAccount[]; error?: string }> {
+    if (!this.isConfigured()) {
+      return { ok: false, accounts: [], error: "Unipile no configurado." };
+    }
     const dsn = this.getDsnUrl();
     const apiKey = process.env.UNIPILE_API_KEY!;
     try {
@@ -167,13 +355,72 @@ export const unipileService = {
         headers: { "X-API-KEY": apiKey, Accept: "application/json" },
       });
       const data: any = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { ok: false, accounts: [], error: data?.message || data?.detail || `HTTP ${res.status}` };
+      }
       const items = Array.isArray(data?.items) ? data.items : [];
-      const linkedin = items.find((a: any) => String(a.type).toUpperCase() === "LINKEDIN");
-      return linkedin?.id || null;
+      const accounts: UnipileRemoteAccount[] = items
+        .filter((it: any) => it && it.id)
+        .map((it: any) => ({
+          id: String(it.id),
+          type: String(it.type || it.provider || "UNKNOWN").toUpperCase(),
+          name: it.name ? String(it.name) : undefined,
+          status: it.sources?.[0]?.status ? String(it.sources[0].status) : undefined,
+        }));
+      return { ok: true, accounts };
     } catch (err: any) {
-      console.warn("⚠️ [Unipile] Error obteniendo account_id de LinkedIn:", err.message);
-      return null;
+      return { ok: false, accounts: [], error: err.message };
     }
+  },
+
+  /**
+   * Elimina una cuenta de Unipile para liberar el slot facturable de cliente.
+   */
+  async deleteRemoteAccount(accountId: string): Promise<{ ok: boolean; error?: string }> {
+    if (!this.isConfigured() || !accountId) {
+      return { ok: true };
+    }
+    const dsn = this.getDsnUrl();
+    const apiKey = process.env.UNIPILE_API_KEY!;
+    try {
+      const res = await fetch(`${dsn}/api/v1/accounts/${encodeURIComponent(accountId)}`, {
+        method: "DELETE",
+        headers: { "X-API-KEY": apiKey, Accept: "application/json" },
+      });
+      if (res.ok || res.status === 404) {
+        return { ok: true };
+      }
+      const data: any = await res.json().catch(() => ({}));
+      return { ok: false, error: data?.message || data?.detail || `HTTP ${res.status}` };
+    } catch (err: any) {
+      return { ok: false, error: err.message };
+    }
+  },
+
+  /**
+   * Obtiene el account_id de LinkedIn activo en Unipile (aislado por userId; solo fallback global si allowGlobalFallback=true).
+   */
+  async getLinkedInAccountId(userId?: number, allowGlobalFallback: boolean = false): Promise<string | null> {
+    if (userId) {
+      const localLinkedIn = dbService
+        .getUserUnipileAccounts(userId)
+        .find(a => a.status === "active" && a.provider.toUpperCase() === "LINKEDIN");
+      if (localLinkedIn?.accountId) {
+        return localLinkedIn.accountId;
+      }
+      if (!allowGlobalFallback) {
+        return null;
+      }
+    }
+    if (process.env.UNIPILE_ACCOUNT_ID?.trim()) {
+      return process.env.UNIPILE_ACCOUNT_ID.trim();
+    }
+    if (!this.isConfigured()) return null;
+
+    const remote = await this.listRemoteAccounts();
+    if (!remote.ok) return null;
+    const linkedin = remote.accounts.find(a => a.type === "LINKEDIN");
+    return linkedin?.id || null;
   },
 
   /**
@@ -211,13 +458,14 @@ export const unipileService = {
   async searchLinkedInPeople(
     keywords: string,
     limit: number = 15,
-    cursor?: string
+    cursor?: string,
+    userId?: number
   ): Promise<{ ok: boolean; prospects: UnipileLinkedInProspect[]; nextCursor?: string; error?: string }> {
     if (!this.isConfigured()) {
       return { ok: false, prospects: [], error: "Unipile no está configurado (faltan UNIPILE_DSN / UNIPILE_API_KEY)." };
     }
 
-    const accountId = await this.getLinkedInAccountId();
+    const accountId = await this.getLinkedInAccountId(userId, isUnipileAdminOrGlobal(userId));
     if (!accountId) {
       return { ok: false, prospects: [], error: "No hay ninguna cuenta de LinkedIn vinculada en Unipile." };
     }
@@ -269,12 +517,12 @@ export const unipileService = {
   /**
    * Envía una invitación a conectar en LinkedIn con nota personalizada vía Unipile (tras aprobación HITL).
    */
-  async sendLinkedInInvite(providerId: string, message: string): Promise<UnipileSendResult> {
+  async sendLinkedInInvite(providerId: string, message: string, userId?: number): Promise<UnipileSendResult> {
     if (!this.isConfigured()) {
       return { ok: true, simulated: true };
     }
 
-    const accountId = await this.getLinkedInAccountId();
+    const accountId = await this.getLinkedInAccountId(userId, isUnipileAdminOrGlobal(userId));
     if (!accountId) {
       return { ok: false, simulated: false, error: "No hay cuenta de LinkedIn vinculada en Unipile." };
     }

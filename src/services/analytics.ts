@@ -21,6 +21,8 @@ export const ANALYTICS_EVENTS = {
   MODULE_EVA: "module_eva",
   MODULE_SETTER: "module_setter",
   UNIPILE_LEAD_INBOUND: "unipile_lead_inbound",
+  UNIPILE_ACCOUNT_LINKED: "unipile_account_linked",
+  UNIPILE_ACCOUNT_UNLINKED: "unipile_account_unlinked",
   CHECKOUT_STARTED: "checkout_started",
   CHECKOUT_COMPLETED: "checkout_completed",
   SUBSCRIPTION_CANCELED: "subscription_canceled",
@@ -135,8 +137,12 @@ export function formatTelegramMetricsReport(range: AnalyticsRangeKey, dashboardU
   }
   text += `\n`;
 
+  const activeUnipile = dbService.countActiveUnipileAccounts();
+  const maxUnipile = Math.max(1, parseInt(process.env.UNIPILE_MAX_ACCOUNTS || "10", 10) || 10);
+
   text += `💳 **Cuentas, Módulos y Negocio:**\n`;
   text += `• Cuentas Google conectadas (total real): \`${snap.linkedGoogleEmails}\` (${snap.activeGoogleTokens} tokens)\n`;
+  text += `• Plazas Unipile (WhatsApp/LinkedIn): \`${activeUnipile}/${maxUnipile}\`\n`;
   text += `• Suscripciones: Activas \`${snap.subscriptions.active}\` · Trial \`${snap.subscriptions.trialing}\` · Canceladas \`${snap.subscriptions.canceled}\`\n`;
   text += `• Checkout iniciados / pagados: \`${s.checkoutStarted}\` / \`${s.checkoutCompleted}\`\n`;
   text += `• Uso módulos (Marketing / Setter / Eva): \`${s.moduleMarketing}\` / \`${s.moduleSetter}\` / \`${s.moduleEva}\`\n`;

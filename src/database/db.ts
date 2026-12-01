@@ -6,6 +6,16 @@ import path from "path";
 
 export type AnalyticsRangeKey = "today" | "7d" | "30d" | "all";
 
+export interface UnipileAccountRow {
+  accountId: string;
+  userId: number;
+  provider: string;
+  label: string | null;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 const dbDir = path.dirname(config.db.path);
 if (!fs.existsSync(dbDir)) {
   fs.mkdirSync(dbDir, { recursive: true });
@@ -165,6 +175,25 @@ const migrations: { [version: number]: () => void } = {
       db.exec("CREATE INDEX IF NOT EXISTS idx_analytics_actor ON analytics_events(actorId)");
     } catch (e: any) {
       console.warn("⚠️ Error creando tabla analytics_events:", e.message);
+    }
+  },
+  8: () => {
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS unipile_accounts (
+          accountId TEXT PRIMARY KEY,
+          userId INTEGER NOT NULL,
+          provider TEXT NOT NULL DEFAULT 'WHATSAPP',
+          label TEXT,
+          status TEXT NOT NULL DEFAULT 'active',
+          createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+          updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      db.exec("CREATE INDEX IF NOT EXISTS idx_unipile_accounts_user ON unipile_accounts(userId)");
+      db.exec("CREATE INDEX IF NOT EXISTS idx_unipile_accounts_status ON unipile_accounts(status, provider)");
+    } catch (e: any) {
+      console.warn("⚠️ Error creando tabla unipile_accounts:", e.message);
     }
   }
 };
@@ -989,6 +1018,84 @@ export const dbService = {
       metadata: string | null;
       createdAt: string;
     }[];
+  },
+
+  upsertUnipileAccount: (
+    accountId: string,
+    userId: number,
+    provider: string = "WHATSAPP",
+    label?: string | null,
+    status: string = "active"
+  ): void => {
+    const stmt = db.prepare(`
+      INSERT INTO unipile_accounts (accountId, userId, provider, label, status, updatedAt)
+      VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(accountId) DO UPDATE SET
+        userId = excluded.userId,
+        provider = excluded.provider,
+        label = COALESCE(excluded.label, unipile_accounts.label),
+        status = excluded.status,
+        updatedAt = CURRENT_TIMESTAMP
+    `);
+    stmt.run(accountId, userId, String(provider || "WHATSAPP").toUpperCase(), label || null, status);
+  },
+
+  getUserIdByUnipileAccount: (accountId: string): number | null => {
+    if (!accountId) return null;
+    try {
+      const row = db
+        .prepare("SELECT userId FROM unipile_accounts WHERE accountId = ? AND status = 'active'")
+        .get(accountId) as { userId: number } | undefined;
+      return row ? Number(row.userId) : null;
+    } catch {
+      return null;
+    }
+  },
+
+  getUserUnipileAccounts: (userId: number): UnipileAccountRow[] => {
+    try {
+      return db
+        .prepare(
+          "SELECT accountId, userId, provider, label, status, datetime(createdAt, 'localtime') as createdAt, datetime(updatedAt, 'localtime') as updatedAt FROM unipile_accounts WHERE userId = ? ORDER BY updatedAt DESC"
+        )
+        .all(userId) as UnipileAccountRow[];
+    } catch {
+      return [];
+    }
+  },
+
+  getAllUnipileAccounts: (): UnipileAccountRow[] => {
+    try {
+      return db
+        .prepare(
+          "SELECT accountId, userId, provider, label, status, datetime(createdAt, 'localtime') as createdAt, datetime(updatedAt, 'localtime') as updatedAt FROM unipile_accounts ORDER BY updatedAt DESC"
+        )
+        .all() as UnipileAccountRow[];
+    } catch {
+      return [];
+    }
+  },
+
+  countActiveUnipileAccounts: (): number => {
+    try {
+      const row = db
+        .prepare("SELECT COUNT(*) as cnt FROM unipile_accounts WHERE status = 'active'")
+        .get() as { cnt: number } | undefined;
+      return Number(row?.cnt) || 0;
+    } catch {
+      return 0;
+    }
+  },
+
+  unlinkUnipileAccount: (accountId: string, userId?: number): boolean => {
+    try {
+      const res = userId !== undefined
+        ? db.prepare("DELETE FROM unipile_accounts WHERE accountId = ? AND userId = ?").run(accountId, userId)
+        : db.prepare("DELETE FROM unipile_accounts WHERE accountId = ?").run(accountId);
+      return res.changes > 0;
+    } catch {
+      return false;
+    }
   },
 
   close: (): void => {

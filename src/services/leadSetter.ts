@@ -474,30 +474,34 @@ export const leadSetter = {
     personaKey?: string,
     slots?: { primaryLabel: string; secondaryLabel: string },
     threadHistory?: Array<{ sender: "me" | "lead"; text: string }>,
-    setterProfile?: SetterBusinessProfile
+    setterProfile?: SetterBusinessProfile,
+    channel: string = "LINKEDIN"
   ): Promise<string> {
     const slot1 = slots?.primaryLabel || "mañana a las 10:30";
     const slot2 = slots?.secondaryLabel || "pasado mañana a las 16:30";
+    const upperChannel = String(channel || "LINKEDIN").toUpperCase();
+    const isWhatsApp = upperChannel === "WHATSAPP";
+    const channelNameEs = isWhatsApp ? "WhatsApp" : upperChannel === "INSTAGRAM" ? "Instagram DM" : "LinkedIn";
 
     const historyText = threadHistory && threadHistory.length > 0
       ? threadHistory.map((m) => `${m.sender === "me" ? "Nosotros" : leadName}: "${m.text}"`).join("\n")
       : "(Primer mensaje / sin historial previo)";
 
     const leadTurns = (threadHistory || []).filter((m) => m.sender === "lead").length;
-    const explicitCallRequest = /reuni[oó]n|llamada|call|meet|demo|hueco|agendar|verlo|cu[aá]ndo hablamos|ens[eé]ñame|probarlo|presupuesto|informaci[oó]n|precio/i.test(messageText);
-    const isMatureThread = leadTurns >= 3 && /interesa|funciona|tiempo|probar|servicio|presupuesto|equipo/i.test(messageText);
+    const explicitCallRequest = /reuni[oó]n|llamada|call|meet|demo|hueco|agendar|agenda|cita|hora|reservar|verlo|cu[aá]ndo|ens[eé]ñame|probarlo|presupuesto|informaci[oó]n|precio|cu[aá]nto\s+cuesta/i.test(messageText);
+    const isMatureThread = leadTurns >= 3 && /interesa|funciona|tiempo|probar|servicio|presupuesto|equipo|cita/i.test(messageText);
     const canOfferCalendar = explicitCallRequest || isMatureThread;
 
     const hasCustomBiz = Boolean(setterProfile?.configured);
     const identityLine = hasCustomBiz
-      ? `${setterProfile!.senderName || "el responsable"} (${setterProfile!.roleTitle || "Dirección"} de ${setterProfile!.companyName || "nuestra empresa"})`
-      : "el remitente comercial";
+      ? `${setterProfile!.senderName || "el equipo"} (${setterProfile!.roleTitle || "Atención"} de ${setterProfile!.companyName || "nuestro negocio"})`
+      : (isWhatsApp ? "el equipo de atención de nuestro negocio" : "el remitente comercial");
     const offerContext = hasCustomBiz
       ? `\nCONTEXTO DEL NEGOCIO QUE REPRESENTAS (silvania/setter/):\n` +
         `- Empresa: ${setterProfile!.companyName || "-"}\n` +
         `- Qué ofrecemos: ${setterProfile!.offerSummary || setterProfile!.valuePropShort || "-"}\n` +
         `- Precios/Prueba: ${setterProfile!.pricingRule || "Consultar sin compromiso"}\n` +
-        `- Objetivo de cierre: ${setterProfile!.goalCta || "Llamada o reunión breve"}\n` +
+        `- Objetivo de cierre: ${setterProfile!.goalCta || (isWhatsApp ? "Agendar cita o resolver duda" : "Llamada o reunión breve")}\n` +
         `- Tono deseado: ${setterProfile!.tone || "Cercano, profesional y humano"}\n` +
         (setterProfile!.objectionNoTime ? `- Si dice no tengo tiempo: ${setterProfile!.objectionNoTime}\n` : "") +
         (setterProfile!.objectionPrice ? `- Si pregunta precio: ${setterProfile!.objectionPrice}\n` : "") +
@@ -505,25 +509,30 @@ export const leadSetter = {
       : "";
 
     try {
+      const channelRule = isWhatsApp
+        ? `1. Longitud y estilo WhatsApp: 1 a 3 frases directas, naturales y cálidas (como escribe una clínica o negocio atento por WhatsApp).\n` +
+          `2. ATENCIÓN REAL: Responde directamente a la duda del cliente usando solo el contexto configurado de la empresa (nunca inventes horarios, precios ni diagnósticos médicos).\n`
+        : `1. Longitud: 2 a 3 frases cortas, tono humano real, cercano y natural (cero tono robótico o spam).\n` +
+          `2. DETECCIÓN PEER / NETWORKING: Si es otro fundador, CEO o profesional contándonos su propio producto/proyecto, haciendo networking o respondiendo cordialmente SIN pedir una llamada/demo, RESPONDE DIRECTAMENTE AL CONTENIDO de lo que nos cuenta. PROHIBIDO soltar pitch genérico ni mencionar huecos.\n`;
+
       const prompt =
-        `Eres ${identityLine} respondiendo un mensaje real en LinkedIn.\n` +
+        `Eres ${identityLine} respondiendo un mensaje real en ${channelNameEs}.\n` +
         `${offerContext}\n` +
         `DATOS DEL CONTACTO:\n` +
         `- Nombre: ${leadName}\n` +
-        `- Cargo/Bio: ${leadRole}\n\n` +
+        `- Contexto/Rol: ${leadRole}\n\n` +
         `ÚLTIMOS MENSAJES DEL HILO:\n${historyText}\n\n` +
         `ÚLTIMO MENSAJE RECIBIDO:\n"${messageText}"\n\n` +
         `REGLAS ESTRICTAS DE RESPUESTA:\n` +
-        `1. Longitud: 2 a 3 frases cortas, tono humano real, cercano y natural (cero tono robótico o spam).\n` +
-        `2. DETECCIÓN PEER / NETWORKING: Si es otro fundador, CEO o profesional contándonos su propio producto/proyecto, haciendo networking o respondiendo cordialmente SIN pedir una llamada/demo, RESPONDE DIRECTAMENTE AL CONTENIDO de lo que nos cuenta. PROHIBIDO soltar pitch genérico ni mencionar huecos.\n` +
+        channelRule +
         (canOfferCalendar
-          ? `3. El contacto pide llamada/info/demo o el hilo ya está maduro: propón amablemente avanzar hacia "${setterProfile?.goalCta || "una breve llamada de 10-15 min"}" usando nuestros huecos reales (${slot1} o ${slot2}).\n`
-          : `3. NO ofrezcas huecos de calendario ni pidas videollamada todavía porque aún no ha pedido call ni el hilo está maduro para cerrar.\n`) +
+          ? `3. El contacto pide cita/llamada/info/presupuesto o el hilo ya está maduro: propón amablemente avanzar hacia "${setterProfile?.goalCta || (isWhatsApp ? "reservar cita" : "una breve llamada de 10-15 min")}" usando nuestros huecos reales (${slot1} o ${slot2}).\n`
+          : `3. NO presiones ni metas huecos de calendario todavía si no ha pedido cita, precio ni info de reserva.\n`) +
         `4. Nunca inventes precios ni datos que no estén en el contexto del negocio.\n` +
         `5. Devuelve EXCLUSIVAMENTE el texto de la respuesta, sin comillas ni explicaciones.`;
 
       const response = await llmService.chatSimple([
-        { role: "system", content: "Respondes mensajes reales de LinkedIn con naturalidad, empatía y fidelidad al negocio configurado." },
+        { role: "system", content: `Respondes mensajes reales de ${channelNameEs} con naturalidad, empatía y fidelidad al negocio configurado.` },
         { role: "user", content: prompt }
       ]);
 
@@ -567,7 +576,8 @@ export const leadSetter = {
       opts.personaKey,
       slots,
       threadHistory,
-      setterProfile
+      setterProfile,
+      opts.channel || "LINKEDIN"
     );
 
     const pending: PendingLeadReply = {
@@ -615,10 +625,16 @@ export const leadSetter = {
       `"${reply.suggestedReply}"\n\n` +
       (reply.proposedSlotLabel ? `📅 *Hueco Calendar listo:* ${reply.proposedSlotLabel}` : "");
 
-    await bot.api.sendMessage(chatId, message, {
-      parse_mode: "Markdown",
-      reply_markup: keyboard
-    });
+    try {
+      await bot.api.sendMessage(chatId, message, {
+        parse_mode: "Markdown",
+        reply_markup: keyboard
+      });
+    } catch {
+      await bot.api.sendMessage(chatId, message.replace(/[*_`]/g, ""), {
+        reply_markup: keyboard
+      });
+    }
   },
 
   /**
@@ -794,7 +810,7 @@ export const leadSetter = {
         return true;
       }
 
-      const res = await unipileService.sendLinkedInInvite(item.providerId, item.note);
+      const res = await unipileService.sendLinkedInInvite(item.providerId, item.note, item.chatId);
       if (res.ok) {
         item.status = "sent";
         this.incrementDailyCount(item.chatId, 1);
@@ -883,13 +899,15 @@ export const leadSetter = {
         reply.status = "approved";
         const badge = sendRes.simulated ? "🧪 Simulado" : "📤 Enviado en vivo";
         const kb = new InlineKeyboard().text("📅 Agendar Cita en Calendar", `setter_meet_${reply.id}`);
-        await bot.api.sendMessage(
-          chatId,
+        const safeMsg =
           `🤖 *[MODO AUTÓNOMO] Respuesta enviada a ${reply.leadName}* (${reply.channel || "LINKEDIN"} · ${badge})\n\n` +
           `💬 *Mensaje del lead:* "${reply.messageText}"\n\n` +
-          `✅ *Respuesta enviada:* "${reply.suggestedReply}"`,
-          { parse_mode: "Markdown", reply_markup: kb }
-        );
+          `✅ *Respuesta enviada:* "${reply.suggestedReply}"`;
+        try {
+          await bot.api.sendMessage(chatId, safeMsg, { parse_mode: "Markdown", reply_markup: kb });
+        } catch {
+          await bot.api.sendMessage(chatId, safeMsg.replace(/[*_`]/g, ""), { reply_markup: kb });
+        }
         return;
       }
     }
@@ -948,7 +966,7 @@ export const leadSetter = {
 
     // Hasta 2 páginas para garantizar suficientes perfiles nuevos no repetidos y bien filtrados
     for (let page = 0; page < 2; page++) {
-      const searchRes = await unipileService.searchLinkedInPeople(searchQuery, 20, cursor);
+      const searchRes = await unipileService.searchLinkedInPeople(searchQuery, 20, cursor, chatId);
       if (!searchRes.ok) {
         lastError = searchRes.error;
         break;

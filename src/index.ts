@@ -224,6 +224,8 @@ try {
     { command: "auth", description: "Vincular o renovar Google" },
     { command: "help", description: "Lista de comandos disponibles" },
     { command: "metricas", description: "Métricas de uso y crecimiento (solo admins)" },
+    { command: "whatsapp", description: "Conectar o gestionar tu WhatsApp IA (QR)" },
+    { command: "setter", description: "Configurar y operar tu Setter IA (WhatsApp/LinkedIn)" },
     { command: "perfil", description: "Configurar perfil de negocio" },
     { command: "voz", description: "Cambiar voz (Álvaro / Lucía)" },
     { command: "clear", description: "Resetear memoria de conversación" },
@@ -740,10 +742,87 @@ app.post("/api/setter/incoming-message", express.json(), async (req: any, res: a
   }
 });
 
-// Webhook Unipile (LinkedIn / Instagram / WhatsApp / Email): ingesta automática -> HITL Telegram -> Envío + Google Calendar
+// Páginas de resultado tras vinculación Hosted Auth de Unipile (WhatsApp / LinkedIn)
+app.get("/unipile/connected", (_req: any, res: any) => {
+  res.send(`<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Canal Conectado — Silvania AI</title></head>
+  <body style="font-family: -apple-system, sans-serif; text-align: center; padding: 50px; background: #0b0f19; color: #f3f4f6; margin: 0; height: 100vh; display: flex; justify-content: center; align-items: center;">
+    <div style="background: rgba(17, 24, 39, 0.85); padding: 40px; border-radius: 20px; border: 1px solid rgba(16,185,129,0.3); max-width: 520px;">
+      <h1 style="color: #10b981; margin-bottom: 16px;">✅ ¡Canal Conectado a Silvania!</h1>
+      <p style="color: #cbd5e1; font-size: 1.05rem; margin-bottom: 16px;">Tu cuenta se ha vinculado correctamente de forma segura.</p>
+      <p style="color: #94a3b8; font-size: 0.95rem;">Ya puedes cerrar esta ventana y volver a Telegram para usar <strong>/setter config</strong> y elegir modo <strong>/setter modo</strong>.</p>
+    </div>
+  </body></html>`);
+});
+
+app.get("/unipile/error", (_req: any, res: any) => {
+  res.send(`<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Error de Conexión — Silvania AI</title></head>
+  <body style="font-family: -apple-system, sans-serif; text-align: center; padding: 50px; background: #0b0f19; color: #f3f4f6; margin: 0; height: 100vh; display: flex; justify-content: center; align-items: center;">
+    <div style="background: rgba(17, 24, 39, 0.85); padding: 40px; border-radius: 20px; border: 1px solid rgba(239,68,68,0.3); max-width: 520px;">
+      <h1 style="color: #f87171; margin-bottom: 16px;">⚠️ No se completó la vinculación</h1>
+      <p style="color: #cbd5e1; font-size: 1rem;">Vuelve a Telegram y solicita un nuevo enlace ejecutando <strong>/whatsapp</strong>.</p>
+    </div>
+  </body></html>`);
+});
+
+// Webhook Unipile (LinkedIn / Instagram / WhatsApp / Email):
+// 1) Callback de vinculación Hosted Auth (`notify_url`) -> registra accountId -> userId en SQLite
+// 2) Mensajes entrantes -> enrutado multi-cliente por `account_id` -> HITL/Auto en Telegram -> Envío + Google Calendar
 app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
   try {
     const { unipileService } = await import("./services/unipileService.js");
+
+    // 1. Callback de alta / reconexión Hosted Auth (QR WhatsApp o LinkedIn)
+    const hostedEv = unipileService.parseHostedAuthCallback(req.body);
+    if (hostedEv) {
+      dbService.upsertUnipileAccount(
+        hostedEv.accountId,
+        hostedEv.userId,
+        hostedEv.provider,
+        hostedEv.label || `${hostedEv.provider} (${hostedEv.userId})`,
+        "active"
+      );
+      trackEvent(ANALYTICS_EVENTS.UNIPILE_ACCOUNT_LINKED, "modules", hostedEv.userId, {
+        provider: hostedEv.provider,
+        accountId: hostedEv.accountId,
+        status: hostedEv.status
+      });
+
+      const maxSlots = Math.max(1, parseInt(process.env.UNIPILE_MAX_ACCOUNTS || "10", 10) || 10);
+      const activeCount = dbService.countActiveUnipileAccounts();
+
+      await safeSendMessage(
+        bot,
+        hostedEv.userId,
+        `✅ **¡${hostedEv.provider} vinculado correctamente con Silvania!**\n\n` +
+        `🔑 **ID de canal:** \`${hostedEv.accountId}\`\n` +
+        `🤖 Los mensajes entrantes llegarán aquí a Telegram para que los apruebes en 1 clic (o en modo autónomo).\n\n` +
+        `👉 **Siguientes pasos recomendados:**\n` +
+        `1. Configura tu negocio/clínica con \`/setter config\`\n` +
+        `2. Elige modo HITL o Autónomo con \`/setter modo\``
+      ).catch(() => {});
+
+      const primaryAdmin = config.marketing?.adminIds?.[0] || 1572946817;
+      if (hostedEv.userId !== primaryAdmin) {
+        await safeSendMessage(
+          bot,
+          primaryAdmin,
+          `🆕 **Nueva cuenta Unipile vinculada**\n` +
+          `👤 Usuario TG: \`${hostedEv.userId}\`\n` +
+          `📡 Canal: \`${hostedEv.provider}\` (\`${hostedEv.accountId}\`)\n` +
+          `📊 Cupo Unipile usado: **${activeCount} / ${maxSlots}**`
+        ).catch(() => {});
+      }
+
+      return res.json({
+        success: true,
+        event: "account_linked",
+        userId: hostedEv.userId,
+        provider: hostedEv.provider,
+        accountId: hostedEv.accountId
+      });
+    }
+
+    // 2. Webhook de mensaje entrante (WhatsApp, LinkedIn, Instagram, Email)
     const parsed = unipileService.parseWebhookPayload(req.body);
     if (!parsed) {
       return res.json({ ignored: true, reason: "non_message_or_empty" });
@@ -752,23 +831,45 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
       return res.json({ ignored: true, reason: "self_echo" });
     }
 
-    const adminId = Number(req.query.userId) || config.marketing?.adminIds?.[0] || 1572946817;
+    const mappedUserId = parsed.accountId ? dbService.getUserIdByUnipileAccount(parsed.accountId) : null;
+    const queryUserId = req.query.userId ? Number(req.query.userId) : 0;
+    const fallbackAdmin = config.marketing?.adminIds?.[0] || 1572946817;
+    const targetUserId = mappedUserId || (queryUserId > 0 ? queryUserId : fallbackAdmin);
+
+    // Auto-registrar cuentas vinculadas manualmente desde el panel de Unipile cuando llegan con ?userId= admin
+    if (!mappedUserId && parsed.accountId && isMetricsAdminUser(targetUserId)) {
+      dbService.upsertUnipileAccount(
+        parsed.accountId,
+        targetUserId,
+        parsed.provider,
+        `${parsed.provider} Fundador`,
+        "active"
+      );
+    }
+
     const { leadSetter } = await import("./services/leadSetter.js");
     const pending = await leadSetter.createPendingLeadReply({
       leadName: parsed.senderName,
-      leadRole: parsed.senderRole || "Profesional B2B",
+      leadRole: parsed.senderRole || (parsed.provider === "WHATSAPP" ? "Contacto WhatsApp" : "Profesional B2B"),
       leadProfileUrl: parsed.senderProfileUrl,
       messageText: parsed.messageText,
-      chatId: adminId,
+      chatId: targetUserId,
       unipileChatId: parsed.chatId,
       channel: parsed.provider,
     });
-    await leadSetter.processIncomingLeadMessage(bot, adminId, pending);
-    trackEvent(ANALYTICS_EVENTS.UNIPILE_LEAD_INBOUND, "modules", adminId, {
+    await leadSetter.processIncomingLeadMessage(bot, targetUserId, pending);
+    trackEvent(ANALYTICS_EVENTS.UNIPILE_LEAD_INBOUND, "modules", targetUserId, {
       channel: parsed.provider,
+      accountId: parsed.accountId || "",
       leadName: String(parsed.senderName || "").slice(0, 60)
     });
-    return res.json({ success: true, pendingId: pending.id, channel: parsed.provider, mode: leadSetter.getSetterMode(adminId) });
+    return res.json({
+      success: true,
+      pendingId: pending.id,
+      userId: targetUserId,
+      channel: parsed.provider,
+      mode: leadSetter.getSetterMode(targetUserId)
+    });
   } catch (err: any) {
     console.error("❌ Error en webhook /api/unipile/webhook:", err);
     return res.status(500).json({ error: err.message });
@@ -3089,18 +3190,197 @@ bot.hears(/^\/(?:campa[ñn]a|campaign)(?:@\w+)?(?:\s+([\s\S]+))?$/i, async (ctx)
   }
 });
 
-bot.command(["setter", "prospecting", "leads"], async (ctx) => {
-  const userId = ctx.from!.id;
-  const adminIds = config.marketing?.adminIds || [1572946817];
+// Comando /whatsapp y /conectar_whatsapp: enlace QR Hosted Auth (multi-cliente) + gestión de cupo de 10 cuentas Unipile
+async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
+  const userId = ctx.from?.id || 0;
+  const isAdmin = isMetricsAdminUser(userId);
+  const rawArgs = String(rawArgsInput || "").trim();
+  const parts = rawArgs ? rawArgs.split(/\s+/) : [];
+  const sub = (parts[0] || "").toLowerCase();
+  const maxSlots = Math.max(1, parseInt(process.env.UNIPILE_MAX_ACCOUNTS || "10", 10) || 10);
 
-  if (!adminIds.includes(userId)) {
-    return ctx.reply("❌ No tienes permisos para acceder a Silvania LeadSetter.");
+  const { unipileService } = await import("./services/unipileService.js");
+
+  // 1. Listar cuentas vinculadas y estado del cupo (admins ven todas; clientes solo sus propias cuentas)
+  if (sub === "listar" || sub === "list" || sub === "estado" || sub === "status" || sub === "canales") {
+    const accounts = isAdmin ? dbService.getAllUnipileAccounts() : dbService.getUserUnipileAccounts(userId);
+    const activeTotal = dbService.countActiveUnipileAccounts();
+    let msg = `📱 **Canales Unipile Conectados** (${isAdmin ? `Cupo global: ${activeTotal}/${maxSlots}` : "Tus canales"})\n\n`;
+    if (accounts.length === 0) {
+      msg += `_Aún no hay cuentas registradas en la base de datos local._\n`;
+    } else {
+      for (const acc of accounts) {
+        msg += `• **${acc.provider}** · ID \`${acc.accountId}\` · Usuario TG: \`${acc.userId}\` (${acc.status})\n`;
+      }
+    }
+    if (isAdmin) {
+      msg += `\n🛠️ **Comandos Admin:**\n` +
+        `• \`/whatsapp sync\` — Ver cuentas activas reales en tu panel de Unipile\n` +
+        `• \`/whatsapp vincular [accountId] [userId] [WHATSAPP|LINKEDIN]\` — Asignar manualmente\n` +
+        `• \`/whatsapp desvincular [accountId]\` — Liberar plaza en Unipile y BD\n` +
+        `• \`/whatsapp linkedin\` — Generar enlace Hosted Auth para tu LinkedIn`;
+    }
+    return await safeReply(ctx, msg);
   }
 
+  // 2. Sincronizar / inspeccionar cuentas reales en Unipile (/api/v1/accounts) [solo admin]
+  if (sub === "sync" || sub === "remoto") {
+    if (!isAdmin) return await ctx.reply("Comando solo para administradores.");
+    const remote = await unipileService.listRemoteAccounts();
+    if (!remote.ok) {
+      return await ctx.reply(`❌ No pude consultar Unipile: ${remote.error || "Error"}`);
+    }
+    if (remote.accounts.length === 0) {
+      return await ctx.reply("📭 No hay ninguna cuenta conectada todavía en tu panel de Unipile.");
+    }
+    let out = `🌐 **Cuentas reales detectadas en Unipile (${remote.accounts.length}/${maxSlots}):**\n\n`;
+    for (const r of remote.accounts) {
+      const owner = dbService.getUserIdByUnipileAccount(r.id);
+      if (!owner && sub === "sync") {
+        // Si estaba conectada en Unipile sin dueño en BD y el nombre coincide o se quiere listar:
+        const verified = unipileService.parseHostedAuthCallback({ account_id: r.id, name: r.name, status: "CREATION_SUCCESS", type: r.type });
+        if (verified) {
+          dbService.upsertUnipileAccount(r.id, verified.userId, r.type, r.name || null, "active");
+        }
+      }
+      const mappedNow = dbService.getUserIdByUnipileAccount(r.id);
+      out += `• **${r.type}** · ID \`${r.id}\` · Nombre: _${r.name || "-"}_ → ${mappedNow ? `TG \`${mappedNow}\`` : `⚠️ Sin asignar (\`/whatsapp vincular ${r.id} ${userId} ${r.type}\`)`}\n`;
+    }
+    return await safeReply(ctx, out);
+  }
+
+  // 3. Asignar manualmente un accountId de Unipile a un cliente [solo admin]
+  if (sub === "vincular" || sub === "asignar" || sub === "bind") {
+    if (!isAdmin) return await ctx.reply("Comando solo para administradores.");
+    const accId = (parts[1] || "").trim();
+    const targetTg = Number(parts[2] || userId);
+    const prov = String(parts[3] || "WHATSAPP").toUpperCase();
+    if (!accId || isNaN(targetTg) || targetTg <= 0) {
+      return await safeReply(ctx, "Uso: `/whatsapp vincular [accountId] [telegramUserId] [WHATSAPP|LINKEDIN]`");
+    }
+    dbService.upsertUnipileAccount(accId, targetTg, prov, `${prov} (${targetTg})`, "active");
+    trackEvent(ANALYTICS_EVENTS.UNIPILE_ACCOUNT_LINKED, "modules", targetTg, { provider: prov, accountId: accId, manual: true });
+    return await safeReply(ctx, `✅ Cuenta \`${accId}\` (${prov}) asignada al usuario de Telegram \`${targetTg}\`.`);
+  }
+
+  // 4. Desvincular y liberar plaza facturable en Unipile
+  if (sub === "desvincular" || sub === "unlink" || sub === "borrar") {
+    const accId = (parts[1] || "").trim();
+    if (!accId) {
+      return await safeReply(ctx, "Uso: `/whatsapp desvincular [accountId]`");
+    }
+    const owner = dbService.getUserIdByUnipileAccount(accId);
+    if (!isAdmin && owner !== userId) {
+      return await ctx.reply("⛔ No tienes permiso para desvincular esa cuenta.");
+    }
+    const delRemote = await unipileService.deleteRemoteAccount(accId);
+    const removedLocal = dbService.unlinkUnipileAccount(accId, isAdmin ? undefined : userId);
+    trackEvent(ANALYTICS_EVENTS.UNIPILE_ACCOUNT_UNLINKED, "modules", owner || userId, { accountId: accId });
+    return await safeReply(
+      ctx,
+      `🧹 **Desvinculación completada** (\`${accId}\`)\n• BD local: ${removedLocal ? "Eliminada" : "No estaba"}\n• Unipile remoto: ${delRemote.ok ? "Slot liberado" : `Aviso (${delRemote.error})`}`
+    );
+  }
+
+  // 5. Enlace QR / Hosted Auth para conectar WhatsApp (o LinkedIn para admin)
+  const provider = (sub === "linkedin" && isAdmin) ? "LINKEDIN" : "WHATSAPP";
+  if (!isAdmin) {
+    const billing = await dbService.checkUserBillingStatus(userId);
+    if (billing.isBlocked) {
+      const checkoutUrl = `${PUBLIC_URL || `http://localhost:${PORT}`}/checkout?userId=${userId}`;
+      return await safeReply(ctx, `⚠️ Necesitas un plan o piloto activo para conectar tu WhatsApp.\n👉 [Activar Plan](${checkoutUrl})`);
+    }
+  }
+
+  const userAccounts = dbService.getUserUnipileAccounts(userId);
+  const existingProviderAcc = userAccounts.find(a => a.status === "active" && a.provider.toUpperCase() === provider);
+  const activeCount = dbService.countActiveUnipileAccounts();
+
+  if (!existingProviderAcc && activeCount >= maxSlots && !isAdmin) {
+    return await ctx.reply(
+      `⚠️ Todas las plazas piloto disponibles (${activeCount}/${maxSlots}) están ocupadas ahora mismo. Escribe a soporte para habilitar tu plaza.`
+    );
+  }
+
+  if (!unipileService.isConfigured()) {
+    return await safeReply(
+      ctx,
+      `⚠️ Unipile aún no tiene configuradas \`UNIPILE_DSN\` y \`UNIPILE_API_KEY\` en Railway.\n` +
+      `En cuanto añadas ambas variables, este comando generará el enlace QR seguro para conectar tu ${provider}.`
+    );
+  }
+
+  const baseUrl = PUBLIC_URL || `http://localhost:${PORT}`;
+  const linkRes = await unipileService.createHostedAuthLink({
+    userId,
+    provider,
+    notifyUrl: `${baseUrl}/api/unipile/webhook`,
+    successRedirectUrl: `${baseUrl}/unipile/connected`,
+    failureRedirectUrl: `${baseUrl}/unipile/error`,
+    expiresMinutes: 120,
+    type: existingProviderAcc ? "reconnect" : "create",
+    reconnectAccountId: existingProviderAcc?.accountId,
+  });
+
+  if (!linkRes.ok || !linkRes.url) {
+    return await ctx.reply(`❌ No se pudo generar el enlace de vinculación (${provider}): ${linkRes.error || "Error"}`);
+  }
+
+  const kb = new InlineKeyboard().url(
+    provider === "WHATSAPP" ? "📱 Conectar WhatsApp (Escanear QR)" : "💼 Conectar LinkedIn Seguro",
+    linkRes.url
+  );
+  await ctx.reply(
+    `🔗 *Enlace Seguro de Conexión (${provider})*\n\n` +
+    (provider === "WHATSAPP"
+      ? `Pulsa el botón de abajo para abrir el asistente y **escanear el código QR con tu WhatsApp** (caduca en 2 horas).\n`
+      : `Pulsa el botón para autorizar tu cuenta de LinkedIn en Unipile (caduca en 2 horas).\n`) +
+    `\n🛡️ Tu sesión se vinculará automáticamente a tu Telegram y responderás con tu propio negocio (\`/setter config\`).`,
+    { parse_mode: "Markdown", reply_markup: kb }
+  );
+}
+
+bot.command(["whatsapp", "conectar_whatsapp"], async (ctx) => {
+  const rawArgs = ctx.match ? ctx.match.toString().trim() : "";
+  await handleWhatsAppCommand(ctx, rawArgs);
+});
+
+bot.command(["setter", "prospecting", "leads"], async (ctx) => {
+  const userId = ctx.from!.id;
+  const isAdmin = isMetricsAdminUser(userId);
   const rawArgs = ctx.match ? ctx.match.toString().trim() : "";
   const parts = rawArgs.split(/\s+/);
   const subCmd = parts[0]?.toLowerCase() || "";
+
+  // Atajos cómodos dentro de /setter para gestionar WhatsApp/canales multi-cliente
+  if (subCmd === "whatsapp" || subCmd === "canales" || subCmd === "conectar") {
+    return await handleWhatsAppCommand(ctx, parts.slice(1).join(" "));
+  }
+
   trackEvent(ANALYTICS_EVENTS.MODULE_SETTER, "modules", userId, { subCmd: subCmd || "status" });
+
+  // Si no hay argumentos ni cuenta configurada, mostrar guía rápida clara
+  if (!rawArgs) {
+    const accounts = dbService.getUserUnipileAccounts(userId);
+    const waConnected = accounts.some(a => a.status === "active" && a.provider.toUpperCase() === "WHATSAPP");
+    const mode = (await import("./services/leadSetter.js")).leadSetter.getSetterMode(userId);
+    const kb = new InlineKeyboard()
+      .text("✨ Configurar Mi Negocio", "setter_onb_start")
+      .row()
+      .text(mode === "auto" ? "🤖 Autónomo Total ✅" : "🤖 Modo Autónomo", "setter_mode_auto")
+      .text(mode === "hitl" ? "🛡️ Asistido HITL ✅" : "🛡️ Modo HITL", "setter_mode_hitl");
+    return await safeReply(
+      ctx,
+      `🎯 **Silvania Setter IA (${waConnected ? "WhatsApp conectado ✅" : "Pendiente conectar canal"})**\n\n` +
+      `• \`/whatsapp\` — Conectar tu WhatsApp mediante código QR o ver estado\n` +
+      `• \`/setter config\` — Configurar empresa, servicios, precios y objeciones\n` +
+      `• \`/setter modo\` — Cambiar entre **Aprobación en 1 clic (HITL)** y **Autónomo**\n` +
+      `• \`/setter test\` — Simular un mensaje entrante para probar las respuestas\n` +
+      (isAdmin ? `• \`/setter buscar [sector ciudad]\` — Prospección B2B en LinkedIn (admin)\n` : ""),
+    ).then(async () => {
+      await ctx.reply("⚙️ *Accesos rápidos del Setter IA:*", { parse_mode: "Markdown", reply_markup: kb });
+    });
+  }
 
   const { leadSetter } = await import("./services/leadSetter.js");
 
@@ -3227,8 +3507,12 @@ bot.command(["setter", "prospecting", "leads"], async (ctx) => {
     );
   }
 
-  // 2B. Búsqueda en vivo de prospectos en LinkedIn vía Unipile + Invitaciones HITL
+  // 2B. Búsqueda en vivo de prospectos en LinkedIn vía Unipile + Invitaciones HITL (admin o usuario con su propio LinkedIn vinculado)
   if (subCmd === "buscar" || subCmd === "busca" || subCmd === "buscame" || subCmd === "search" || subCmd === "leads") {
+    const hasOwnLi = dbService.getUserUnipileAccounts(userId).some(a => a.status === "active" && a.provider.toUpperCase() === "LINKEDIN");
+    if (!isAdmin && !hasOwnLi) {
+      return ctx.reply("⛔ La búsqueda activa en LinkedIn requiere tener tu propia cuenta de LinkedIn vinculada o permisos de administrador. Para WhatsApp de clientes usa /whatsapp y /setter config.");
+    }
     const query = parts.slice(1).join(" ").trim();
     if (!query) {
       return ctx.reply("⚠️ Uso: `/setter buscar [sector y ciudad]`\nEjemplo: `/setter buscar agente inmobiliario Madrid`", { parse_mode: "Markdown" });
