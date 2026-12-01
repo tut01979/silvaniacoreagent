@@ -235,9 +235,23 @@ export const unipileService = {
 
     const dsn = this.getDsnUrl();
     const apiKey = process.env.UNIPILE_API_KEY!;
+    const endpoint = `${dsn}/api/v1/chats/${encodeURIComponent(chatId)}/messages`;
 
-    try {
-      const res = await fetch(`${dsn}/api/v1/chats/${encodeURIComponent(chatId)}/messages`, {
+    const postMultipart = async () => {
+      const form = new FormData();
+      form.append("text", text);
+      return await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "X-API-KEY": apiKey,
+          Accept: "application/json",
+        },
+        body: form,
+      });
+    };
+
+    const postJson = async () => {
+      return await fetch(endpoint, {
         method: "POST",
         headers: {
           "X-API-KEY": apiKey,
@@ -246,10 +260,26 @@ export const unipileService = {
         },
         body: JSON.stringify({ text }),
       });
+    };
+
+    try {
+      // Unipile POST /api/v1/chats/{chat_id}/messages documenta multipart/form-data
+      let res = await postMultipart();
+
+      // Reintento breve si hay 502/503/504 transitorio
+      if (!res.ok && [502, 503, 504].includes(res.status)) {
+        await new Promise((r) => setTimeout(r, 1000));
+        res = await postMultipart();
+      }
+
+      // Fallback a application/json si la versión de Unipile rechazara multipart (400/415)
+      if (!res.ok && [400, 415].includes(res.status)) {
+        res = await postJson();
+      }
 
       const data: any = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const errMsg = data?.message || data?.detail || `HTTP ${res.status}`;
+        const { errMsg } = parseUnipileError(res.status, data);
         console.error(`❌ [Unipile] Error enviando mensaje a ${chatId}: ${errMsg}`);
         return { ok: false, simulated: false, error: errMsg, providerResponse: data };
       }

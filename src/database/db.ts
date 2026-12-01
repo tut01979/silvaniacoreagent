@@ -1098,6 +1098,27 @@ export const dbService = {
     }
   },
 
+  setSetterMode: (userId: number, mode: "hitl" | "auto"): void => {
+    try {
+      db.prepare(
+        "INSERT INTO drive_folders (userId, path, folderId) VALUES (?, 'setter:MODE', ?) ON CONFLICT(userId, path) DO UPDATE SET folderId = excluded.folderId"
+      ).run(userId, mode);
+    } catch (e: any) {
+      console.warn("⚠️ Error guardando setterMode en DB:", e.message);
+    }
+  },
+
+  getSetterMode: (userId: number): "hitl" | "auto" => {
+    try {
+      const row = db
+        .prepare("SELECT folderId FROM drive_folders WHERE userId = ? AND path = 'setter:MODE'")
+        .get(userId) as { folderId: string } | undefined;
+      return row?.folderId === "auto" ? "auto" : "hitl";
+    } catch {
+      return "hitl";
+    }
+  },
+
   close: (): void => {
     stmtCache.clear();
     try {

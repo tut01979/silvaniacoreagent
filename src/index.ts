@@ -3306,7 +3306,8 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
         }
       }
       const mappedNow = dbService.getUserIdByUnipileAccount(r.id);
-      out += `• **${r.type}** · ID \`${r.id}\` · Nombre: _${r.name || "-"}_ → ${mappedNow ? `TG \`${mappedNow}\`` : `⚠️ Sin asignar (\`/whatsapp vincular ${r.id} ${userId} ${r.type}\`)`}\n`;
+      const stTag = r.status ? ` [${r.status}]` : "";
+      out += `• **${r.type}**${stTag} · ID \`${r.id}\` · Nombre: _${r.name || "-"}_ → ${mappedNow ? `TG \`${mappedNow}\`` : `⚠️ Sin asignar (\`/whatsapp vincular ${r.id} ${userId} ${r.type}\`)`}\n`;
     }
     return await safeReply(ctx, out);
   }

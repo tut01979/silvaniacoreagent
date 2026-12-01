@@ -3,6 +3,7 @@ import { llmService } from "./llm.js";
 import { calendarCreate, calendarList } from "../tools/calendar.js";
 import { unipileService } from "./unipileService.js";
 import { agentProfilesService, SetterBusinessProfile } from "./agentProfiles.js";
+import { dbService } from "../database/db.js";
 
 export interface ProspectingPersona {
   key: string;
@@ -163,11 +164,16 @@ function getTodayKey(): string {
 
 export const leadSetter = {
   getSetterMode(userId: number): SetterMode {
-    return setterModeTracker.get(userId) || "hitl";
+    const cached = setterModeTracker.get(userId);
+    if (cached) return cached;
+    const stored = dbService.getSetterMode(userId);
+    setterModeTracker.set(userId, stored);
+    return stored;
   },
 
   setSetterMode(userId: number, mode: SetterMode): void {
     setterModeTracker.set(userId, mode);
+    dbService.setSetterMode(userId, mode);
   },
 
   /**
@@ -604,7 +610,7 @@ export const leadSetter = {
   /**
    * Envía la alerta interactiva HITL a Telegram con botones de aprobación, envío por Unipile y agenda en Calendar
    */
-  async sendApprovalAlert(bot: any, chatId: number, reply: PendingLeadReply): Promise<void> {
+  async sendApprovalAlert(bot: any, chatId: number, reply: PendingLeadReply, autoFailureReason?: string): Promise<void> {
     const hasUnipile = Boolean(reply.unipileChatId);
     const channelBadge = hasUnipile
       ? (unipileService.isConfigured() ? `Unipile · ${reply.channel || "LINKEDIN"}` : `Simulador Unipile · ${reply.channel || "LINKEDIN"}`)
@@ -617,7 +623,12 @@ export const leadSetter = {
       .text("✏️ Modificar", `setter_edit_${reply.id}`)
       .text("❌ Descartar", `setter_disc_${reply.id}`);
 
+    const autoWarning = autoFailureReason
+      ? `⚠️ *Modo Autónomo activo, pero Unipile falló al enviar automáticamente:* \`${autoFailureReason}\`\n_(Te la dejo en espera HITL para reintentar.)_\n\n`
+      : "";
+
     const message =
+      `${autoWarning}` +
       `🔔 *Nuevo mensaje de ${reply.leadName}* (${reply.leadRole})\n` +
       `📡 *Canal:* ${channelBadge}\n` +
       `💬 "${reply.messageText}"\n\n` +
@@ -893,6 +904,7 @@ export const leadSetter = {
    */
   async processIncomingLeadMessage(bot: any, chatId: number, reply: PendingLeadReply): Promise<void> {
     const mode = this.getSetterMode(chatId);
+    let autoFailureReason = "";
     if (mode === "auto" && reply.unipileChatId) {
       const sendRes = await unipileService.sendMessage(reply.unipileChatId, reply.suggestedReply);
       if (sendRes.ok) {
@@ -910,8 +922,9 @@ export const leadSetter = {
         }
         return;
       }
+      autoFailureReason = sendRes.error || "Error enviando por Unipile";
     }
-    await this.sendApprovalAlert(bot, chatId, reply);
+    await this.sendApprovalAlert(bot, chatId, reply, autoFailureReason);
   },
 
   /**
