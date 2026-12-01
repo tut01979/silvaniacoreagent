@@ -936,16 +936,24 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
       `3. Sé breve en los pasos 1 y 2 (2 frases cálidas). En el Paso 3-4 sé clara, concisa (máximo 900 caracteres en total) y fácil de escuchar en voz alta con la voz de Lucía (sin asteriscos ni markdown).\n` +
       `4. Si el visitante pide directamente agendar una cita/demo/prueba, pasa directo a ofrecerle los dos huecos libres (${slots.primaryLabel} o ${slots.secondaryLabel}).`;
 
-    const formattedHistory = Array.isArray(history)
+    const rawHistory = Array.isArray(history)
       ? history
           .filter((m: any) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
           .slice(-8)
-          .map((m: any) => ({ role: m.role as "user" | "assistant", content: m.content }))
+          .map((m: any) => ({ role: m.role as "user" | "assistant", content: m.content.trim() }))
       : [];
 
+    // El widget.js empuja el turno actual en history antes del POST: evitar duplicar el último mensaje de usuario.
+    const lastHist = rawHistory[rawHistory.length - 1];
+    const formattedHistory =
+      lastHist && lastHist.role === "user" && lastHist.content === userMessage
+        ? rawHistory.slice(0, -1)
+        : rawHistory;
+
+    const initialGreeting = { role: "assistant" as const, content: "¡Hola! Soy Silvania. ¿Con quién tengo el gusto?" };
     const messages = [
       { role: "system" as const, content: systemPrompt },
-      ...formattedHistory,
+      ...(formattedHistory.length === 0 ? [initialGreeting] : formattedHistory),
       { role: "user" as const, content: userMessage },
     ];
 
@@ -958,7 +966,15 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
     }
 
     if (!replyText) {
-      replyText = `¡Mucho gusto! En Silvania hemos creado un ecosistema inteligente para ayudar a microempresarios y autónomos a ahorrar tiempo en tareas rutinarias. Estamos en fase de validación a cambio de feedback y testimonio; tengo dos huecos disponibles esta semana: ${slots.primaryLabel} o ${slots.secondaryLabel}.`;
+      const userTurnsBefore = formattedHistory.filter((m) => m.role === "user").length;
+      const directSlotRequest = /\b(cita|reuni[oó]n|demo|agendar|agenda|reservar|hueco|horario|llamar|llamada)\b/i.test(userMessage);
+      if (directSlotRequest || userTurnsBefore >= 2) {
+        replyText = `En Silvania hemos creado un ecosistema inteligente para ayudar a microempresarios y autónomos a ahorrar tiempo en tareas rutinarias. Estamos en fase de validación privada con acceso gratuito a cambio de feedback y testimonio. ¿Qué te parece? Tengo dos huecos disponibles para esta semana con nuestro fundador: ${slots.primaryLabel} o ${slots.secondaryLabel}. ¿Cuál te viene mejor?`;
+      } else if (userTurnsBefore === 0) {
+        replyText = `¡Mucho gusto! Cuéntame un poco, ¿a qué te dedicas?`;
+      } else {
+        replyText = `Qué interesante. Y cuéntame un poco más, ¿cuál es el desafío que enfrentas día a día y que te quita más tiempo?`;
+      }
     }
 
     const normUser = userMessage.toLowerCase();
@@ -3368,8 +3384,25 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
     reconnectAccountId: existingProviderAcc?.accountId,
   });
 
-  if (!linkRes.ok || !linkRes.url) {
-    return await ctx.reply(`❌ No se pudo generar el enlace de vinculación (${provider}): ${linkRes.error || "Error"}`);
+  if (!linkRes.ok) {
+    const { formatUnipileLinkErrorForUser } = await import("./services/unipileService.js");
+    return await safeReply(ctx, formatUnipileLinkErrorForUser(linkRes, provider, unipileService.getDsnUrl()));
+  }
+
+  if (linkRes.qrCodeString && !linkRes.url) {
+    if (linkRes.accountId) {
+      dbService.upsertUnipileAccount(linkRes.accountId, userId, provider, `${provider} (${userId})`, "pending");
+    }
+    return await safeReply(
+      ctx,
+      `📱 **Código QR directo generado (${provider})**\n\n` +
+      `Cadena QR: \`${linkRes.qrCodeString}\`\n` +
+      `_(Se intentará generar imagen Hosted Auth en cuanto el asistente web de Unipile esté operativo.)_`
+    );
+  }
+
+  if (!linkRes.url) {
+    return await ctx.reply(`❌ No se pudo generar el enlace de vinculación (${provider}): respuesta sin URL.`);
   }
 
   const kb = new InlineKeyboard().url(
@@ -3386,7 +3419,7 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
   );
 }
 
-bot.command(["whatsapp", "conectar_whatsapp"], async (ctx) => {
+bot.command(["whatsapp", "whatsap", "conectar_whatsapp"], async (ctx) => {
   const rawArgs = ctx.match ? ctx.match.toString().trim() : "";
   await handleWhatsAppCommand(ctx, rawArgs);
 });
@@ -4089,6 +4122,11 @@ bot.on("message:text", async (ctx) => {
   }
   if (/^\/(?:help|ayuda)(?:@[a-z0-9_]+)?$/i.test(trimmedCmd)) {
     await handleHelpCommand(ctx);
+    return;
+  }
+  const whatsappFallback = trimmedCmd.match(/^\/(?:whatsap{1,2}|conectar_whatsapp)(?:@[a-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
+  if (whatsappFallback) {
+    await handleWhatsAppCommand(ctx, whatsappFallback[1] || "");
     return;
   }
 

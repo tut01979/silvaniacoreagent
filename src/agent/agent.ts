@@ -894,7 +894,7 @@ Las soluciones verticales (ej. taller mecánico, asesoría, inmobiliaria, perfil
 Siempre que el usuario solicite una acción que involucre Google Workspace (Sheets, Drive, Gmail, Calendar), OCR, prospección o cualquier otra herramienta, debes:
 
 1. **Detectar la necesidad de herramientas** y activar el modo de ejecución de herramientas.
-2. **Usar el modelo de herramientas** (como Gemini 2.5 Flash) para estas operaciones, en lugar del modelo de conversación.
+2. **Usar el modelo de herramientas** configurado para estas operaciones, en lugar del modelo de conversación.
 3. **Nunca simular respuestas ni inventar tool calls**.
 4. **Forzar la ejecución de herramientas** incluso si el router clasifica la consulta como “conversación simple” cuando se trata de una operación que requiere herramientas.
 5. **Manejar errores reales** y devolver mensajes claros si una herramienta falla, solicitando ID, enlace o datos adicionales si es necesario.
@@ -906,7 +906,7 @@ Siempre que el usuario solicite una acción que involucre Google Workspace (Shee
 
 **Memoria e Historial:** \`memory_get_summary\`, \`memory_update_summary\`, \`memory_list_history\`, \`memory_read_day\`, \`memory_search_by_topic\`, \`memory_list_folder\`
 
-**Internet & Sistema:** \`web_search\`, \`read_url\`, \`execute_command\`, \`analyze_image\`, \`google_workspace\`, \`search_skills\`, \`get_skill\`, \`install_skill\`, \`create_skill\`, \`load_skills\`, \`generate_authorization_link\`
+**Internet, Canales & Sistema:** \`web_search\`, \`read_url\`, \`unipile_whatsapp_qr\`, \`execute_command\`, \`analyze_image\`, \`google_workspace\`, \`search_skills\`, \`get_skill\`, \`install_skill\`, \`create_skill\`, \`load_skills\`, \`generate_authorization_link\`
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ${skillsSummary}
@@ -946,9 +946,9 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
 
     const coreProfileStr = agentProfilesService.getCoreAgentProfilePromptBlock(userId);
 
-    // Ruteo de modelos: google/gemini-2.5-flash por defecto, gpt-4o-mini en cortesías ultra-simples.
+    // Ruteo de modelos: modelo activo por defecto (normalizado desde config), gpt-4o-mini en cortesías ultra-simples.
     const isCourtesy = isUltraSimpleCourtesy(userMessage);
-    const targetModel = isCourtesy ? "openai/gpt-4o-mini" : "google/gemini-2.5-flash";
+    const targetModel = isCourtesy ? "openai/gpt-4o-mini" : config.llm.openRouterModel;
     console.log(`🤖 [Agent] Ruteo de modelo para "${userMessage}": ${targetModel}`);
 
     let history: any[] = [
@@ -961,8 +961,8 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
       // Usar chat sin herramientas si la consulta no menciona palabras clave de herramientas, búsqueda, navegación o memoria
       let requiresTools = /crea|crear|agendar|apunta|apuntar|anota|anotar|lista|listar|busca|buscar|envia|envía|envias|envías|lee|leer|open|genera|generar|sube|subir|mueve|mover|borra|borrar|investiga|investigar|resume|resumir|transcribe|transcribir|factura|presupuesto|presupuestos|proforma|proformas|cotizacion|cotizaciones|plantilla|rectifica|rectificar|modifica|modificar|cambia|cambiar|actualiza|actualizar|edita|editar|corrige|corregir|añade|añadir|anade|anadir|agrega|agregar|quita|quitar|rellena|rellenar|evento|correo|email|gmail|mensaje|recibido|bandeja|drive|carpeta|archivo|subir|descargar|mkdir|calendar|calendario|cita|reunion|reunión|agenda|programar|youtube|video|transcripcion|transcripción|sheets|excel|hoja|celda|fila|columna|campos|web_search|read_url|noticia|noticias|memoria|historial|resumen|recordar|recuerdas|ayer|hablamos|primera|conversacion|conversación|dijiste|dije|skill|skills|habilidad|habilidades|entra|entrar|visita|visitar|accede|acceder|mira|mirar|consulta|consultar|url|urls|web|sitio|pagina|página|portal|internet|link|enlace|silvania|sylvania|https?:\/\/|[a-zA-Z0-9-]+\.(ai|com|es|org|net|io|co|dev|app)\b/i.test(userMessage);
 
-      // Anti-fast-path regex para garantizar acceso a herramientas en investigación, enlaces y operaciones de Google
-      const antiFastPathRegex = /factura|facturas|invoice|iva|investig|protocolo|empresa|paleplast|maps|correo|gmail|drive|list|enlace|intent|ejecut|autoriz|gmail_list|drive_list|read_url|web_search/i;
+      // Anti-fast-path regex para garantizar acceso a herramientas en investigación, enlaces, QR Unipile y operaciones de Google
+      const antiFastPathRegex = /factura|facturas|invoice|iva|investig|protocolo|empresa|paleplast|maps|correo|gmail|drive|list|enlace|intent|ejecut|autoriz|gmail_list|drive_list|read_url|web_search|whatsapp|unipile|vincular|conectar|\bqr\b/i;
       if (antiFastPathRegex.test(userMessage)) {
         requiresTools = true;
       }

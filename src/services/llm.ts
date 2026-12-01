@@ -1,7 +1,7 @@
 import Groq from "groq-sdk";
 import OpenAI from "openai";
 import fs from "fs";
-import { config } from "../config/config.js";
+import { config, resolveActiveModel } from "../config/config.js";
 import { isBetaUser } from "./authHelper.js";
 
 const groq = new Groq({ apiKey: config.llm.groqKey });
@@ -9,6 +9,68 @@ const openRouter = new OpenAI({
   baseURL: "https://openrouter.ai/api/v1",
   apiKey: config.llm.openRouterKey,
 });
+
+const OPENROUTER_CHAT_FALLBACKS = [
+  "google/gemini-3.5-flash-lite",
+  "openai/gpt-4o-mini",
+  "google/gemini-2.5-flash-lite",
+  "google/gemini-3.8-flash",
+  "meta-llama/llama-3.3-70b-instruct",
+];
+
+const OPENROUTER_VISION_FALLBACKS = [
+  "google/gemini-3.5-flash-lite",
+  "openai/gpt-4o-mini",
+  "google/gemini-2.5-flash-lite",
+  "meta-llama/llama-4-scout",
+];
+
+const GROQ_ACTIVE_MODELS = [
+  "openai/gpt-oss-120b",
+  "qwen/qwen3.8-27b",
+  "openai/gpt-oss-20b",
+];
+
+function stripThinkingTags(text: string): string {
+  return String(text || "")
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .trim();
+}
+
+function buildUniqueModels(candidates: Array<string | undefined>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const resolved = resolveActiveModel(raw, raw);
+    if (resolved && !seen.has(resolved)) {
+      seen.add(resolved);
+      out.push(resolved);
+    }
+  }
+  return out;
+}
+
+function prepareGroqMessages(messages: any[], maxMessages?: number): any[] {
+  const clean = messages.map((m) => {
+    if (typeof m === "object" && m !== null) {
+      const copy = { ...m };
+      delete (copy as any).refusal;
+      if (copy.role === "tool" && typeof copy.content === "string" && copy.content.length > 2500) {
+        copy.content = copy.content.substring(0, 2500) + "\n...[contenido truncado para optimizar tokens]";
+      }
+      return copy;
+    }
+    return m;
+  });
+
+  if (maxMessages && clean.length > maxMessages) {
+    const sys = clean[0]?.role === "system" ? [clean[0]] : [];
+    const tail = clean.slice(-(maxMessages - sys.length));
+    return [...sys, ...tail];
+  }
+  return clean;
+}
 
 export const llmService = {
   async transcribe(filePath: string) {
@@ -25,85 +87,100 @@ export const llmService = {
   },
 
   async analyzeImage(messages: any[], imagePath: string) {
-    try {
-      const imageBuffer = fs.readFileSync(imagePath);
-      const base64Image = imageBuffer.toString("base64");
-      
-      const ext = imagePath.split('.').pop()?.toLowerCase();
-      let mimeType = "image/jpeg";
-      if (ext === "png") mimeType = "image/png";
-      else if (ext === "webp") mimeType = "image/webp";
-      else if (ext === "gif") mimeType = "image/gif";
+    const imageBuffer = fs.readFileSync(imagePath);
+    const base64Image = imageBuffer.toString("base64");
+    const ext = imagePath.split(".").pop()?.toLowerCase();
+    let mimeType = "image/jpeg";
+    if (ext === "png") mimeType = "image/png";
+    else if (ext === "webp") mimeType = "image/webp";
+    else if (ext === "gif") mimeType = "image/gif";
 
-      console.log(`🤖 Analizando imagen con Vision (${mimeType})...`);
-      const response = await openRouter.chat.completions.create({
-        messages: [
-          ...messages,
+    const payloadMessages: any[] = [
+      ...messages,
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "¿Qué ves en esta imagen? Describe el contenido de forma detallada para poder generar un nombre de archivo profesional y descriptivo." },
           {
-            role: "user",
-            content: [
-              { type: "text", text: "¿Qué ves en esta imagen? Describe el contenido de forma detallada para poder generar un nombre de archivo profesional y descriptivo." },
-              {
-                type: "image_url",
-                image_url: {
-                  url: `data:${mimeType};base64,${base64Image}`,
-                },
-              },
-            ],
-          } as any,
+            type: "image_url",
+            image_url: { url: `data:${mimeType};base64,${base64Image}` },
+          },
         ],
-        model: "google/gemini-2.5-flash",
-      });
-      return response.choices[0].message;
-    } catch (error: any) {
-      console.warn("⚠️ Vision con OpenRouter falló:", error.message);
-      try {
-        const ext = imagePath.split('.').pop()?.toLowerCase();
-        let mimeType = "image/jpeg";
-        if (ext === "png") mimeType = "image/png";
-        else if (ext === "webp") mimeType = "image/webp";
-        else if (ext === "gif") mimeType = "image/gif";
+      },
+    ];
 
-        // Fallback a Groq Llama-3.2 Vision si está disponible o simplemente una descripción genérica
-        const response = await groq.chat.completions.create({
-          messages: [
-            ...messages,
-            {
-              role: "user",
-              content: [
-                { type: "text", text: "Describe esta imagen brevemente." },
-                {
-                  type: "image_url",
-                  image_url: { url: `data:${mimeType};base64,${fs.readFileSync(imagePath).toString("base64")}` }
-                } as any
-              ],
-            } as any
-          ],
-          model: "llama-3.2-11b-vision-preview",
+    const visionModels = buildUniqueModels([config.llm.openRouterVisionModel, ...OPENROUTER_VISION_FALLBACKS]);
+    for (const vModel of visionModels) {
+      try {
+        console.log(`🤖 Analizando imagen con Vision (${mimeType}, ${vModel})...`);
+        const response = await openRouter.chat.completions.create({
+          messages: payloadMessages,
+          model: vModel,
         });
         return response.choices[0].message;
-      } catch (fallbackError) {
-        console.error("❌ Todos los modelos de visión fallaron");
-        return { role: "assistant", content: "Lo siento, no puedo ver la imagen ahora mismo." };
+      } catch (error: any) {
+        console.warn(`⚠️ Vision (${vModel}) falló:`, error.message);
       }
     }
+
+    console.error("❌ Todos los modelos de visión fallaron");
+    return { role: "assistant", content: "Lo siento, no puedo ver la imagen ahora mismo." };
   },
 
   async chatSimple(messages: any[], model?: string) {
-    try {
-      const response = await openRouter.chat.completions.create({
-        messages,
-        model: model || "google/gemini-2.5-flash",
-      });
-      return response.choices[0].message;
-    } catch (error: any) {
-      console.error("❌ Error en llmService.chatSimple:", error.message);
-      throw error;
+    const openRouterModels = buildUniqueModels([
+      model || config.llm.openRouterModel,
+      ...OPENROUTER_CHAT_FALLBACKS,
+    ]);
+    let lastError: any = null;
+
+    if (config.llm.openRouterKey) {
+      for (const target of openRouterModels) {
+        try {
+          const response = await openRouter.chat.completions.create({
+            messages,
+            model: target,
+          });
+          const msg = response.choices[0].message;
+          if (msg?.content) {
+            msg.content = stripThinkingTags(msg.content);
+          }
+          return msg;
+        } catch (error: any) {
+          lastError = error;
+          console.warn(`⚠️ [LLM chatSimple] OpenRouter (${target}) falló:`, error.message);
+        }
+      }
     }
+
+    if (config.llm.groqKey) {
+      const groqMessages = prepareGroqMessages(messages);
+      for (const groqModel of GROQ_ACTIVE_MODELS) {
+        try {
+          const response = await groq.chat.completions.create({
+            messages: groqMessages as any,
+            model: groqModel,
+            temperature: 0.4,
+          });
+          const msg: any = response.choices[0].message;
+          delete msg.refusal;
+          if (msg?.content) {
+            msg.content = stripThinkingTags(msg.content);
+          }
+          return msg;
+        } catch (groqErr: any) {
+          lastError = groqErr;
+          console.warn(`⚠️ [LLM chatSimple] Groq (${groqModel}) falló:`, groqErr.message);
+        }
+      }
+    }
+
+    console.error("❌ Error en llmService.chatSimple (todos los modelos fallaron):", lastError?.message || "Sin proveedores");
+    throw lastError || new Error("No hay modelos LLM disponibles");
   },
 
   async chat(messages: any[], model?: string, userId?: number) {
-    const targetModel = model || "google/gemini-2.5-flash";
+    const targetModel = resolveActiveModel(model, config.llm.openRouterModel);
     const adminId = config.telegram.allowedUsers[0] || 1572946817;
     const isAdmin = userId === adminId;
     const userIsBeta = isBetaUser(userId);
@@ -819,6 +896,19 @@ export const llmService = {
             required: ["folderNameOrId"]
           }
         }
+      },
+      {
+        type: "function",
+        function: {
+          name: "unipile_whatsapp_qr",
+          description: "Genera un enlace seguro o código QR de Unipile (Hosted Auth) para que el usuario vincule su cuenta de WhatsApp (o LinkedIn si es admin) a Silvania CoreAgent.",
+          parameters: {
+            type: "object",
+            properties: {
+              provider: { type: "string", enum: ["WHATSAPP", "LINKEDIN"], description: "Plataforma a vincular (por defecto WHATSAPP)." }
+            }
+          }
+        }
       }
 
     ];
@@ -901,166 +991,146 @@ export const llmService = {
       });
     }
 
-    try {
-      console.log(`🤖 [LLM] Usando OpenRouter (${targetModel})...`);
-      const response = await openRouter.chat.completions.create({
-        messages,
-        model: targetModel,
-        temperature: 0.5,
-        tools,
-      });
-      return response.choices[0].message;
-    } catch (error: any) {
-      console.warn("⚠️ OpenRouter principal falló:", error.message);
-      try {
-        console.log(`🤖 [LLM] Intentando fallback con meta-llama/llama-3.3-70b-instruct en OpenRouter...`);
-        const response = await openRouter.chat.completions.create({
-          messages,
-          model: "meta-llama/llama-3.3-70b-instruct",
-          temperature: 0.5,
-          tools,
-        });
-        return response.choices[0].message;
-      } catch (openRouterFallbackError: any) {
-        console.warn("⚠️ OpenRouter fallback secundario falló:", openRouterFallbackError.message);
+    const openRouterModels = buildUniqueModels([targetModel, ...OPENROUTER_CHAT_FALLBACKS]);
+    let lastError: any = null;
+
+    if (config.llm.openRouterKey) {
+      for (const orModel of openRouterModels) {
         try {
-          const cleanMessages = messages.map(m => {
-            if (typeof m === "object" && m !== null) {
-              const copy = { ...m };
-              delete (copy as any).refusal;
-              if (copy.role === "tool" && typeof copy.content === "string" && copy.content.length > 2500) {
-                copy.content = copy.content.substring(0, 2500) + "\n...[contenido truncado para optimizar tokens]";
-              }
-              return copy;
-            }
-            return m;
+          console.log(`🤖 [LLM] Usando OpenRouter (${orModel})...`);
+          const response = await openRouter.chat.completions.create({
+            messages,
+            model: orModel,
+            temperature: 0.5,
+            tools,
           });
+          return response.choices[0].message;
+        } catch (error: any) {
+          lastError = error;
+          console.warn(`⚠️ OpenRouter (${orModel}) falló:`, error.message);
+        }
+      }
+    }
 
-          let groqMessages = cleanMessages;
-          if (cleanMessages.length > 10) {
-            const sys = cleanMessages[0]?.role === "system" ? [cleanMessages[0]] : [];
-            const tail = cleanMessages.slice(-8);
-            groqMessages = [...sys, ...tail];
-          }
-
+    if (config.llm.groqKey) {
+      const groqMessages = prepareGroqMessages(messages, 10);
+      for (const groqModel of GROQ_ACTIVE_MODELS) {
+        try {
+          console.log(`🤖 [LLM] Intentando Groq (${groqModel})...`);
           const response = await groq.chat.completions.create({
             messages: groqMessages as any,
-            model: "llama-3.3-70b-versatile",
+            model: groqModel,
             temperature: 0.5,
             tools,
           });
           const msg = response.choices[0].message;
           delete (msg as any).refusal;
-          return msg;
-        } catch (fallbackError: any) {
-          console.warn("⚠️ Groq llama-3.3-70b-versatile falló, intentando llama-3.1-8b-instant:", fallbackError.message);
-          try {
-            const response = await groq.chat.completions.create({
-              messages: messages.slice(-6) as any,
-              model: "llama-3.1-8b-instant",
-              temperature: 0.5,
-              tools,
-            });
-            const msg = response.choices[0].message;
-            delete (msg as any).refusal;
-            return msg;
-          } catch (errFinal: any) {
-            console.error("❌ Todos los modelos de LLM fallaron:", errFinal.message);
-            throw errFinal;
+          if (msg?.content) {
+            msg.content = stripThinkingTags(msg.content);
           }
+          return msg;
+        } catch (groqErr: any) {
+          lastError = groqErr;
+          console.warn(`⚠️ Groq (${groqModel}) falló:`, groqErr.message);
         }
       }
     }
+
+    console.error("❌ Todos los modelos de LLM fallaron:", lastError?.message || "Sin proveedores");
+    throw lastError || new Error("No hay modelos LLM disponibles");
   },
 
   async chatWithoutTools(messages: any[], model?: string): Promise<string> {
-    const targetModel = model || "google/gemini-2.5-flash";
-    try {
-      console.log(`🤖 [LLM] Chat sin herramientas usando OpenRouter (${targetModel})...`);
-      const response = await openRouter.chat.completions.create({
-        messages,
-        model: targetModel,
-        temperature: 0.3,
-      });
-      return response.choices[0].message.content || "";
-    } catch (error: any) {
-      console.warn("⚠️ OpenRouter principal sin herramientas falló:", error.message);
-      try {
-        const groqRes = await groq.chat.completions.create({
-          messages: messages as any,
-          model: "llama-3.3-70b-versatile",
-          temperature: 0.3,
-        });
-        return groqRes.choices[0].message.content || "";
-      } catch (groqErr1: any) {
-        console.warn("⚠️ Groq llama-3.3-70b-versatile falló, probando llama-3.1-8b-instant:", groqErr1.message);
+    const openRouterModels = buildUniqueModels([
+      model || config.llm.openRouterModel,
+      ...OPENROUTER_CHAT_FALLBACKS,
+    ]);
+    let lastError: any = null;
+
+    if (config.llm.openRouterKey) {
+      for (const orModel of openRouterModels) {
         try {
-          const groqRes2 = await groq.chat.completions.create({
-            messages: messages as any,
-            model: "llama-3.1-8b-instant",
+          console.log(`🤖 [LLM] Chat sin herramientas usando OpenRouter (${orModel})...`);
+          const response = await openRouter.chat.completions.create({
+            messages,
+            model: orModel,
             temperature: 0.3,
           });
-          return groqRes2.choices[0].message.content || "";
-        } catch (err3: any) {
-          console.error("❌ Todos los fallbacks de chat sin herramientas fallaron:", err3.message);
-          throw err3;
+          return stripThinkingTags(response.choices[0].message.content || "");
+        } catch (error: any) {
+          lastError = error;
+          console.warn(`⚠️ OpenRouter sin herramientas (${orModel}) falló:`, error.message);
         }
       }
     }
+
+    if (config.llm.groqKey) {
+      const groqMessages = prepareGroqMessages(messages, 12);
+      for (const groqModel of GROQ_ACTIVE_MODELS) {
+        try {
+          console.log(`🤖 [LLM] Chat sin herramientas usando Groq (${groqModel})...`);
+          const groqRes = await groq.chat.completions.create({
+            messages: groqMessages as any,
+            model: groqModel,
+            temperature: 0.3,
+          });
+          return stripThinkingTags(groqRes.choices[0].message.content || "");
+        } catch (groqErr: any) {
+          lastError = groqErr;
+          console.warn(`⚠️ Groq sin herramientas (${groqModel}) falló:`, groqErr.message);
+        }
+      }
+    }
+
+    console.error("❌ Todos los fallbacks de chat sin herramientas fallaron:", lastError?.message || "Sin proveedores");
+    throw lastError || new Error("No hay modelos LLM disponibles");
   },
 
   async chatEva(messages: any[]): Promise<string> {
-    // 1. Modelo Principal: openai/gpt-4o-mini
-    try {
-      console.log(`🤖 [Eva LLM] Usando modelo principal openai/gpt-4o-mini en OpenRouter...`);
-      const response = await openRouter.chat.completions.create({
-        messages,
-        model: "openai/gpt-4o-mini",
-        temperature: 0.4,
-      });
-      return response.choices[0]?.message?.content || "";
-    } catch (err1: any) {
-      console.warn("⚠️ [Eva LLM] GPT-4o Mini falló, probando google/gemini-2.0-flash:", err1.message);
-      
-      // 2. Fallback 1: google/gemini-2.0-flash
-      try {
-        console.log(`🤖 [Eva LLM] Usando fallback google/gemini-2.0-flash en OpenRouter...`);
-        const response = await openRouter.chat.completions.create({
-          messages,
-          model: "google/gemini-2.0-flash",
-          temperature: 0.4,
-        });
-        return response.choices[0]?.message?.content || "";
-      } catch (err2: any) {
-        console.warn("⚠️ [Eva LLM] Gemini 2.0 Flash falló, probando google/gemini-2.5-flash:", err2.message);
+    const evaOpenRouterModels = buildUniqueModels([
+      "openai/gpt-4o-mini",
+      "google/gemini-3.5-flash-lite",
+      "google/gemini-2.5-flash-lite",
+      "meta-llama/llama-3.3-70b-instruct",
+    ]);
+    let lastError: any = null;
 
-        // 3. Fallback 2: google/gemini-2.5-flash
+    if (config.llm.openRouterKey) {
+      for (const evaModel of evaOpenRouterModels) {
         try {
-          console.log(`🤖 [Eva LLM] Usando fallback google/gemini-2.5-flash en OpenRouter...`);
+          console.log(`🤖 [Eva LLM] Usando OpenRouter (${evaModel})...`);
           const response = await openRouter.chat.completions.create({
             messages,
-            model: "google/gemini-2.5-flash",
+            model: evaModel,
             temperature: 0.4,
           });
-          return response.choices[0]?.message?.content || "";
-        } catch (err3: any) {
-          console.warn("⚠️ [Eva LLM] Gemini 2.5 Flash falló, cambiando a Llama 3.3 70B Instruct:", err3.message);
-          
-          // 4. Fallback 3: meta-llama/llama-3.3-70b-instruct
-          try {
-            console.log(`🤖 [Eva LLM] Usando fallback meta-llama/llama-3.3-70b-instruct en OpenRouter...`);
-            const response = await openRouter.chat.completions.create({
-              messages,
-              model: "meta-llama/llama-3.3-70b-instruct",
-              temperature: 0.4,
-            });
-            return response.choices[0]?.message?.content || "";
-          } catch (err4: any) {
-            console.error("❌ [Eva LLM] Todos los modelos de Eva fallaron:", err4.message);
-            throw err4;
-          }
+          return stripThinkingTags(response.choices[0]?.message?.content || "");
+        } catch (err: any) {
+          lastError = err;
+          console.warn(`⚠️ [Eva LLM] OpenRouter (${evaModel}) falló:`, err.message);
         }
       }
     }
+
+    if (config.llm.groqKey) {
+      const groqMessages = prepareGroqMessages(messages, 12);
+      for (const groqModel of GROQ_ACTIVE_MODELS) {
+        try {
+          console.log(`🤖 [Eva LLM] Usando Groq (${groqModel})...`);
+          const response = await groq.chat.completions.create({
+            messages: groqMessages as any,
+            model: groqModel,
+            temperature: 0.4,
+          });
+          return stripThinkingTags(response.choices[0]?.message?.content || "");
+        } catch (err: any) {
+          lastError = err;
+          console.warn(`⚠️ [Eva LLM] Groq (${groqModel}) falló:`, err.message);
+        }
+      }
+    }
+
+    console.error("❌ [Eva LLM] Todos los modelos de Eva fallaron:", lastError?.message || "Sin proveedores");
+    throw lastError || new Error("No hay modelos LLM disponibles para Eva");
   }
 };

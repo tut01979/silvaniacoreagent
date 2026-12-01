@@ -88,7 +88,7 @@ export async function analyzeDocument({ file_id, prompt, userId }: { file_id: st
     }
     try { if (fs.existsSync(downloadPath)) fs.unlinkSync(downloadPath); } catch {}
 
-    console.log(`🤖 [Document Analyzer] Enviando contenido del documento a Gemini-2.5-Flash...`);
+    console.log(`🤖 [Document Analyzer] Enviando contenido del documento a ${config.llm.openRouterVisionModel}...`);
     const analysisPrompt = prompt || "Analiza el siguiente documento y resume su contenido de forma detallada.";
     
     const systemInstruction = "Eres un analista de documentos élite de Silvania. Tu tarea es analizar detalladamente el contenido de texto provisto y responder a las preguntas o generar un resumen profesional según el prompt.";
@@ -98,10 +98,9 @@ export async function analyzeDocument({ file_id, prompt, userId }: { file_id: st
       { role: "user", content: `${analysisPrompt}\n\n--- CONTENIDO DEL DOCUMENTO ---\n${textContent.substring(0, 15000)}` }
     ];
 
-    // Llamar a OpenRouter forzando el modelo google/gemini-2.5-flash
     const response = await llmService.chatWithoutTools(messages, config.llm.openRouterVisionModel);
     
-    return `📄 **Análisis de Documento "${name}" (ID: ${file_id}) por Gemini 2.5:**\n\n${response}`;
+    return `📄 **Análisis de Documento "${name}" (ID: ${file_id}):**\n\n${response}`;
   } catch (error: any) {
     try {
       const files = fs.readdirSync(path.join(process.cwd(), "temp"));

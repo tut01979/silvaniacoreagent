@@ -1,6 +1,6 @@
 import OpenAI from "openai";
 import Groq from "groq-sdk";
-import { config } from "../../config/config.js";
+import { config, resolveActiveModel } from "../../config/config.js";
 import { SocialPost, VideoScript, SocialPlatform } from "../types.js";
 
 const openRouter = new OpenAI({
@@ -13,6 +13,73 @@ const groq = new Groq({ apiKey: config.llm.groqKey });
 export interface ScriptResult<T> {
   data: T;
   llmModel: string;
+}
+
+const SCRIPT_OPENROUTER_FALLBACKS = [
+  "google/gemini-3.5-flash-lite",
+  "openai/gpt-4o-mini",
+  "google/gemini-2.5-flash-lite",
+];
+
+const SCRIPT_GROQ_MODELS = [
+  "openai/gpt-oss-120b",
+  "qwen/qwen3.8-27b",
+  "openai/gpt-oss-20b",
+];
+
+async function requestScriptJsonWithFallback<T>(
+  prompt: string,
+  temperature: number,
+  label: string
+): Promise<{ parsed: T; llmModel: string }> {
+  const preferred = resolveActiveModel(config.llm.openRouterModel, "google/gemini-3.5-flash-lite");
+  const orModels = Array.from(new Set([preferred, ...SCRIPT_OPENROUTER_FALLBACKS]));
+  let lastErr: any = null;
+
+  if (config.llm.openRouterKey) {
+    for (const model of orModels) {
+      try {
+        const completion = await openRouter.chat.completions.create({
+          model,
+          messages: [{ role: "user", content: prompt }],
+          response_format: { type: "json_object" },
+          temperature,
+        });
+        const raw = (completion.choices[0].message?.content || "{}")
+          .replace(/<think>[\s\S]*?<\/think>/gi, "")
+          .replace(/^```json\s*/i, "")
+          .replace(/```$/i, "")
+          .trim();
+        return { parsed: JSON.parse(raw || "{}") as T, llmModel: model };
+      } catch (err: any) {
+        lastErr = err;
+        console.warn(`⚠️ OpenRouter (${model}) falló en ${label}:`, err.message);
+      }
+    }
+  }
+
+  if (config.llm.groqKey) {
+    for (const gm of SCRIPT_GROQ_MODELS) {
+      try {
+        const groqCompletion = await groq.chat.completions.create({
+          model: gm,
+          messages: [{ role: "user", content: prompt + "\n\nResponde SOLO con JSON válido." }],
+          temperature,
+        });
+        const raw = (groqCompletion.choices[0].message?.content || "{}")
+          .replace(/<think>[\s\S]*?<\/think>/gi, "")
+          .replace(/^```json\s*/i, "")
+          .replace(/```$/i, "")
+          .trim();
+        return { parsed: JSON.parse(raw || "{}") as T, llmModel: gm };
+      } catch (groqErr: any) {
+        lastErr = groqErr;
+        console.warn(`⚠️ Groq (${gm}) falló en ${label}:`, groqErr.message);
+      }
+    }
+  }
+
+  throw lastErr || new Error(`Sin proveedores LLM disponibles para ${label}`);
 }
 
 const ECOSISTEMA_KNOWLEDGE = `
@@ -128,41 +195,13 @@ Responde ÚNICAMENTE con un JSON válido con esta estructura:
   "callToAction": "¿Qué enfoque estás usando tú? Te leo en respuestas."
 }`;
 
-    const preferredModel = config.llm.openRouterModel || "google/gemini-2.5-flash";
-
     try {
-      const completion = await openRouter.chat.completions.create({
-        model: preferredModel,
-        messages: [{ role: "user", content: prompt }],
-        response_format: { type: "json_object" },
-        temperature: 0.65,
-      });
-
-      const raw = completion.choices[0].message?.content || "{}";
-      const post = JSON.parse(raw) as SocialPost;
+      const { parsed: post, llmModel } = await requestScriptJsonWithFallback<SocialPost>(prompt, 0.65, "SocialPost");
       post.platform = platform;
       post.copy = ensureOfficialLinks(post.copy || "", platform === "x");
-      return { data: post, llmModel: preferredModel };
+      return { data: post, llmModel };
     } catch (err: any) {
-      console.warn("⚠️ Falló OpenRouter en SocialPost, usando Groq fallback:", err.message);
-      const groqModels = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
-      for (const gm of groqModels) {
-        try {
-          const groqCompletion = await groq.chat.completions.create({
-            model: gm,
-            messages: [{ role: "user", content: prompt + "\n\nResponde SOLO con JSON válido." }],
-            temperature: 0.65,
-          });
-          const raw = groqCompletion.choices[0].message?.content || "{}";
-          const cleanJson = raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
-          const post = JSON.parse(cleanJson) as SocialPost;
-          post.platform = platform;
-          post.copy = ensureOfficialLinks(post.copy || "", platform === "x");
-          return { data: post, llmModel: gm };
-        } catch (groqErr: any) {
-          console.warn(`⚠️ Groq (${gm}) falló en SocialPost:`, groqErr.message);
-        }
-      }
+      console.warn("⚠️ Todos los LLM fallaron en SocialPost, usando copy mínimo:", err.message);
 
       // Edge copy mínimo determinista si OpenRouter (ej. 402 sin créditos) y Groq fallan
       const fallbackPost: SocialPost = {
@@ -319,40 +358,12 @@ Responde ÚNICAMENTE con un JSON:
   ]
 }`;
 
-    const preferredModel = config.llm.openRouterModel || "google/gemini-2.5-flash";
-
-    try {
-      const completion = await openRouter.chat.completions.create({
-        model: preferredModel,
-        messages: [{ role: "user", content: prompt }],
-        response_format: { type: "json_object" },
-        temperature: 0.65,
-      });
-
-      const raw = completion.choices[0].message?.content || "{}";
-      const script = JSON.parse(raw) as VideoScript;
-      if (script.scenes && script.scenes.length > targetScenes) {
-        script.scenes = script.scenes.slice(0, targetScenes);
-      }
-      script.totalEstimatedDurationSeconds = durationSeconds;
-      return { data: ensureClosingCta(script, topic), llmModel: preferredModel };
-    } catch (err: any) {
-      console.warn("⚠️ Falló OpenRouter en YouTubeScript, usando Groq:", err.message);
-      const groqCompletion = await groq.chat.completions.create({
-        model: "llama-3.3-70b-versatile",
-        messages: [{ role: "user", content: prompt + "\n\nResponde SOLO con JSON válido." }],
-        temperature: 0.65,
-      });
-
-      const raw = groqCompletion.choices[0].message?.content || "{}";
-      const cleanJson = raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
-      const script = JSON.parse(cleanJson) as VideoScript;
-      if (script.scenes && script.scenes.length > targetScenes) {
-        script.scenes = script.scenes.slice(0, targetScenes);
-      }
-      script.totalEstimatedDurationSeconds = durationSeconds;
-      return { data: ensureClosingCta(script, topic), llmModel: "llama-3.3-70b-versatile" };
+    const { parsed: script, llmModel } = await requestScriptJsonWithFallback<VideoScript>(prompt, 0.65, "YouTubeScript");
+    if (script.scenes && script.scenes.length > targetScenes) {
+      script.scenes = script.scenes.slice(0, targetScenes);
     }
+    script.totalEstimatedDurationSeconds = durationSeconds;
+    return { data: ensureClosingCta(script, topic), llmModel };
   },
 
   /**
@@ -399,38 +410,11 @@ Responde ÚNICAMENTE con un JSON válido con esta estructura:
   ]
 }`;
 
-    const preferredModel = config.llm.openRouterModel || "google/gemini-2.5-flash";
-
-    try {
-      const completion = await openRouter.chat.completions.create({
-        model: preferredModel,
-        messages: [{ role: "user", content: prompt }],
-        response_format: { type: "json_object" },
-        temperature: 0.65,
-      });
-
-      const raw = completion.choices[0].message?.content || "{}";
-      const script = JSON.parse(raw) as VideoScript;
-      if (script.scenes && script.scenes.length > 4) {
-        script.scenes = script.scenes.slice(0, 4);
-      }
-      return { data: ensureClosingCta(script, topic), llmModel: preferredModel };
-    } catch (err: any) {
-      console.warn("⚠️ Falló OpenRouter en TikTokScript, usando Groq:", err.message);
-      const groqCompletion = await groq.chat.completions.create({
-        model: "llama-3.3-70b-versatile",
-        messages: [{ role: "user", content: prompt + "\n\nResponde SOLO con JSON válido." }],
-        temperature: 0.65,
-      });
-
-      const raw = groqCompletion.choices[0].message?.content || "{}";
-      const cleanJson = raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
-      const script = JSON.parse(cleanJson) as VideoScript;
-      if (script.scenes && script.scenes.length > 4) {
-        script.scenes = script.scenes.slice(0, 4);
-      }
-      return { data: ensureClosingCta(script, topic), llmModel: "llama-3.3-70b-versatile" };
+    const { parsed: script, llmModel } = await requestScriptJsonWithFallback<VideoScript>(prompt, 0.65, "TikTokScript");
+    if (script.scenes && script.scenes.length > 4) {
+      script.scenes = script.scenes.slice(0, 4);
     }
+    return { data: ensureClosingCta(script, topic), llmModel };
   },
 
   /**
@@ -476,40 +460,12 @@ Responde ÚNICAMENTE con un JSON válido con esta estructura:
   ]
 }`;
 
-    const preferredModel = config.llm.openRouterModel || "google/gemini-2.5-flash";
-
-    try {
-      const completion = await openRouter.chat.completions.create({
-        model: preferredModel,
-        messages: [{ role: "user", content: prompt }],
-        response_format: { type: "json_object" },
-        temperature: 0.6,
-      });
-
-      const raw = completion.choices[0].message?.content || "{}";
-      const script = JSON.parse(raw) as VideoScript;
-      if (script.scenes && script.scenes.length > 3) {
-        script.scenes = script.scenes.slice(0, 3);
-      }
-      script.totalEstimatedDurationSeconds = 30;
-      return { data: ensureClosingCta(script, topic), llmModel: preferredModel };
-    } catch (err: any) {
-      console.warn("⚠️ Falló OpenRouter en WhatsAppVideoScript, usando Groq:", err.message);
-      const groqCompletion = await groq.chat.completions.create({
-        model: "llama-3.3-70b-versatile",
-        messages: [{ role: "user", content: prompt + "\n\nResponde SOLO con JSON válido." }],
-        temperature: 0.6,
-      });
-
-      const raw = groqCompletion.choices[0].message?.content || "{}";
-      const cleanJson = raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
-      const script = JSON.parse(cleanJson) as VideoScript;
-      if (script.scenes && script.scenes.length > 3) {
-        script.scenes = script.scenes.slice(0, 3);
-      }
-      script.totalEstimatedDurationSeconds = 30;
-      return { data: ensureClosingCta(script, topic), llmModel: "llama-3.3-70b-versatile" };
+    const { parsed: script, llmModel } = await requestScriptJsonWithFallback<VideoScript>(prompt, 0.6, "WhatsAppVideoScript");
+    if (script.scenes && script.scenes.length > 3) {
+      script.scenes = script.scenes.slice(0, 3);
     }
+    script.totalEstimatedDurationSeconds = 30;
+    return { data: ensureClosingCta(script, topic), llmModel };
   },
 };
 

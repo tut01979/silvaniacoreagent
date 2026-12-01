@@ -596,6 +596,72 @@ export const tools = {
     } catch (err: any) {
       return `❌ Error al listar la carpeta: ${err.message}`;
     }
+  },
+
+  unipile_whatsapp_qr: async ({ provider, userId }: { provider?: string; userId?: number }) => {
+    const uId = userId || userContextStore.getStore()?.userId;
+    if (!uId) return "❌ Error: Usuario no identificado.";
+
+    const admins = config.marketing?.adminIds || [1572946817];
+    const isAdmin = admins.includes(uId);
+    const cleanProvider = String(provider || "WHATSAPP").toUpperCase() === "LINKEDIN" && isAdmin
+      ? "LINKEDIN"
+      : "WHATSAPP";
+
+    const { unipileService, formatUnipileLinkErrorForUser } = await import("../services/unipileService.js");
+    if (!unipileService.isConfigured()) {
+      return "⚠️ Unipile aún no tiene configuradas `UNIPILE_DSN` y `UNIPILE_API_KEY` en el servidor.";
+    }
+
+    const baseUrl = (process.env.PUBLIC_URL || "").trim().replace(/\/+$/, "") || `https://silvania.ai`;
+    if (!isAdmin) {
+      const billing = await dbService.checkUserBillingStatus(uId);
+      if (billing.isBlocked) {
+        return `⚠️ Necesitas un plan o piloto activo para conectar tu WhatsApp.\n👉 [Activar Plan](${baseUrl}/checkout?userId=${uId})`;
+      }
+    }
+
+    const maxSlots = Math.max(1, parseInt(process.env.UNIPILE_MAX_ACCOUNTS || "10", 10) || 10);
+    const userAccounts = dbService.getUserUnipileAccounts(uId);
+    const existingProviderAcc = userAccounts.find(
+      (a) => a.status === "active" && a.provider.toUpperCase() === cleanProvider
+    );
+    const activeCount = dbService.countActiveUnipileAccounts();
+    if (!existingProviderAcc && activeCount >= maxSlots && !isAdmin) {
+      return `⚠️ Todas las plazas piloto disponibles (${activeCount}/${maxSlots}) están ocupadas ahora mismo.`;
+    }
+
+    const linkRes = await unipileService.createHostedAuthLink({
+      userId: uId,
+      provider: cleanProvider,
+      notifyUrl: `${baseUrl}/api/unipile/webhook`,
+      successRedirectUrl: `${baseUrl}/unipile/connected`,
+      failureRedirectUrl: `${baseUrl}/unipile/error`,
+      expiresMinutes: 120,
+      type: existingProviderAcc ? "reconnect" : "create",
+      reconnectAccountId: existingProviderAcc?.accountId,
+    });
+
+    if (linkRes.ok && linkRes.url) {
+      return (
+        `🔗 **Enlace Seguro de Conexión (${cleanProvider})**\n\n` +
+        `👉 [📱 Conectar ${cleanProvider} (Escanear QR)](${linkRes.url})\n\n` +
+        `🛡️ Caduca en 2 horas. Al completar el escaneo, la sesión quedará vinculada automáticamente.`
+      );
+    }
+
+    if (linkRes.ok && linkRes.qrCodeString) {
+      if (linkRes.accountId) {
+        dbService.upsertUnipileAccount(linkRes.accountId, uId, cleanProvider, `${cleanProvider} (${uId})`, "pending");
+      }
+      return (
+        `📱 **Código QR directo generado (${cleanProvider})**\n` +
+        `Cadena QR: \`${linkRes.qrCodeString}\`\n` +
+        `Nota: usa \`/whatsapp\` para abrir el asistente visual de escaneo.`
+      );
+    }
+
+    return formatUnipileLinkErrorForUser(linkRes, cleanProvider, unipileService.getDsnUrl());
   }
 };
 

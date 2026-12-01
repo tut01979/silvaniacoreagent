@@ -12,7 +12,11 @@ export type UnipileProvider = "WHATSAPP" | "LINKEDIN" | "INSTAGRAM" | "MAIL";
 export interface UnipileHostedAuthResult {
   ok: boolean;
   url?: string;
+  qrCodeString?: string;
+  accountId?: string;
   error?: string;
+  errorType?: string;
+  httpStatus?: number;
 }
 
 export interface UnipileHostedCallbackEvent {
@@ -98,6 +102,34 @@ export interface UnipileLinkedInProspect {
   location: string;
   profileUrl: string;
   networkDistance: string;
+}
+
+function parseUnipileError(status: number, data: any): { errMsg: string; errorType?: string } {
+  const detail = String(data?.title || data?.message || data?.detail || "").trim();
+  const errorType = data?.type ? String(data.type).trim() : undefined;
+  const errMsg = `HTTP ${status}${detail ? ` — ${detail}` : ""}${errorType ? ` (${errorType})` : ""}`;
+  return { errMsg, errorType };
+}
+
+export function formatUnipileLinkErrorForUser(
+  res: { error?: string; errorType?: string; httpStatus?: number },
+  provider: string = "WHATSAPP",
+  dsnUrl: string = ""
+): string {
+  const host = (dsnUrl || process.env.UNIPILE_DSN || "").replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  if (res.errorType === "errors/no_client_session" || res.httpStatus === 503) {
+    return (
+      `❌ **No se pudo generar el enlace/QR de ${provider}**\n` +
+      `• Error de Unipile: \`${res.error || "HTTP 503 — No client session"}\`\n` +
+      (host ? `• DSN configurado: \`${host}\`\n\n` : "\n") +
+      `🔎 **Causa probable:** El nodo/sesión de Unipile en ese DSN no está activo o ha cambiado tras finalizar el trial / activar la suscripción.\n\n` +
+      `👉 **Cómo resolverlo (1 minuto):**\n` +
+      `1. Entra en [Dashboard de Unipile](https://dashboard.unipile.com) y verifica tu suscripción/instancia activa.\n` +
+      `2. Si te asignaron un nuevo **DSN** o **Access Token**, actualiza \`UNIPILE_DSN\` y \`UNIPILE_API_KEY\` en Railway.\n` +
+      `3. En cuanto el DSN responda activo, vuelve a ejecutar \`/whatsapp\`.`
+    );
+  }
+  return `❌ No se pudo generar el enlace de vinculación (${provider}): ${res.error || "Error"}`;
 }
 
 export const unipileService = {
@@ -317,25 +349,70 @@ export const unipileService = {
     }
 
     try {
-      const res = await fetch(`${dsn}/api/v1/hosted/accounts/link`, {
-        method: "POST",
-        headers: {
-          "X-API-KEY": apiKey,
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify(payload),
-      });
+      const postHostedLink = async (bodyPayload: Record<string, any>) => {
+        const res = await fetch(`${dsn}/api/v1/hosted/accounts/link`, {
+          method: "POST",
+          headers: {
+            "X-API-KEY": apiKey,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify(bodyPayload),
+        });
+        const data: any = await res.json().catch(() => ({}));
+        const linkUrl = data?.url || data?.link;
+        return { res, data, linkUrl };
+      };
 
-      const data: any = await res.json().catch(() => ({}));
-      const linkUrl = data?.url || data?.link;
-      if (!res.ok || !linkUrl) {
-        const errMsg = data?.message || data?.detail || `HTTP ${res.status}`;
-        console.error(`❌ [Unipile Hosted Auth] Error creando enlace (${provider}): ${errMsg}`);
-        return { ok: false, error: errMsg };
+      let attempt = await postHostedLink(payload);
+
+      // Reintento breve ante error transitorio 502/503/504 del gateway Unipile
+      if (!attempt.res.ok && [502, 503, 504].includes(attempt.res.status)) {
+        await new Promise((r) => setTimeout(r, 1200));
+        attempt = await postHostedLink(payload);
       }
 
-      return { ok: true, url: String(linkUrl) };
+      // Si Unipile rechaza config.whatsapp (400/422), reintentar sin bloque config
+      if (!attempt.res.ok && [400, 422].includes(attempt.res.status) && payload.config) {
+        const { config: _dropped, ...cleanPayload } = payload;
+        attempt = await postHostedLink(cleanPayload);
+      }
+
+      if (attempt.res.ok && attempt.linkUrl) {
+        return { ok: true, url: String(attempt.linkUrl) };
+      }
+
+      const { errMsg, errorType } = parseUnipileError(attempt.res.status, attempt.data);
+      console.error(`❌ [Unipile Hosted Auth] Error creando enlace (${provider}): ${errMsg}`);
+
+      // Fallback a checkpoint QR directo (/api/v1/accounts) si Hosted Auth falló y el DSN sí tiene sesión de cliente
+      if (provider === "WHATSAPP" && errorType !== "errors/no_client_session" && attempt.res.status !== 503) {
+        try {
+          const directRes = await fetch(`${dsn}/api/v1/accounts`, {
+            method: "POST",
+            headers: {
+              "X-API-KEY": apiKey,
+              "Content-Type": "application/json",
+              Accept: "application/json",
+            },
+            body: JSON.stringify({ provider: "WHATSAPP" }),
+          });
+          const directData: any = await directRes.json().catch(() => ({}));
+          const qrString =
+            directData?.qrCodeString ||
+            directData?.checkpoint?.qrCodeString ||
+            directData?.checkpoint?.qrcode;
+          if ((directRes.ok || directRes.status === 202) && qrString) {
+            return {
+              ok: true,
+              qrCodeString: String(qrString),
+              accountId: directData?.account_id ? String(directData.account_id) : undefined,
+            };
+          }
+        } catch {}
+      }
+
+      return { ok: false, error: errMsg, errorType, httpStatus: attempt.res.status };
     } catch (err: any) {
       return { ok: false, error: err.message };
     }
@@ -356,7 +433,8 @@ export const unipileService = {
       });
       const data: any = await res.json().catch(() => ({}));
       if (!res.ok) {
-        return { ok: false, accounts: [], error: data?.message || data?.detail || `HTTP ${res.status}` };
+        const { errMsg } = parseUnipileError(res.status, data);
+        return { ok: false, accounts: [], error: errMsg };
       }
       const items = Array.isArray(data?.items) ? data.items : [];
       const accounts: UnipileRemoteAccount[] = items

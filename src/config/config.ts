@@ -1,5 +1,21 @@
 import "dotenv/config";
 
+const DEPRECATED_LLM_MODEL_MAP: Record<string, string> = {
+  "google/gemini-2.5-flash": "google/gemini-3.5-flash-lite",
+  "google/gemini-2.0-flash": "google/gemini-3.5-flash-lite",
+  "google/gemini-2.0-flash-001": "google/gemini-3.5-flash-lite",
+  "google/gemini-flash-1.5": "google/gemini-3.5-flash-lite",
+  "llama-3.3-70b-versatile": "openai/gpt-oss-120b",
+  "llama-3.1-8b-instant": "qwen/qwen3.8-27b",
+  "llama-3.2-11b-vision-preview": "meta-llama/llama-4-scout",
+};
+
+export function resolveActiveModel(requested?: string, fallback: string = "google/gemini-3.5-flash-lite"): string {
+  const clean = String(requested || "").trim();
+  if (!clean) return fallback;
+  return DEPRECATED_LLM_MODEL_MAP[clean] || clean;
+}
+
 export const config = {
   telegram: {
     token: process.env.TELEGRAM_BOT_TOKEN || "",
@@ -8,8 +24,8 @@ export const config = {
   llm: {
     groqKey: process.env.GROQ_API_KEY || "",
     openRouterKey: process.env.OPENROUTER_API_KEY || "",
-    openRouterModel: process.env.OPENROUTER_MODEL || "google/gemini-2.5-flash",
-    openRouterVisionModel: process.env.OPENROUTER_VISION_MODEL || "google/gemini-2.5-flash",
+    openRouterModel: resolveActiveModel(process.env.OPENROUTER_MODEL, "google/gemini-3.5-flash-lite"),
+    openRouterVisionModel: resolveActiveModel(process.env.OPENROUTER_VISION_MODEL, "google/gemini-3.5-flash-lite"),
   },
   voice: {
     elevenLabsKey: process.env.ELEVENLABS_API_KEY || "",
