@@ -11,6 +11,8 @@ import { agentProfilesService, SetterBusinessProfile } from "./agentProfiles.js"
 import { dbService } from "../database/db.js";
 import { appendLeadRow, computeMadridSlotIsoRange } from "./leadsSheet.js";
 import { SILVANIA_PRODUCT_GUIDE } from "../config/silvaniaProductGuide.js";
+import { resolvePilotWidgetProfile } from "../config/pilotWidgets.js";
+import { whatsappVoiceService } from "./whatsappVoice.js";
 import { ANALYTICS_EVENTS, trackEvent } from "./analytics.js";
 import { config } from "../config/config.js";
 
@@ -59,6 +61,8 @@ export interface PendingLeadReply {
   createdAt: number;
   chatId: number;
   unipileChatId?: string;
+  accountId?: string;
+  inboundWasAudio?: boolean;
   channel?: string;
   proposedSlotStart?: string;
   proposedSlotLabel?: string;
@@ -896,59 +900,77 @@ export const leadSetter = {
         : "";
 
     try {
-      let channelRule = "";
-      if (isWhatsApp && isSilvania) {
-        const chosenInfo = extra?.chosenSlot
-          ? `- El contacto ya mostró interés por el hueco: "${extra.chosenSlot.label}".`
-          : "- Aún no ha elegido hueco de cita.";
-        const emailInfo = extra?.leadEmail
-          ? `- Email facilitado: ${extra.leadEmail}.`
-          : "- Aún NO ha dado su correo electrónico.";
+      let messagesForLlm: Array<{ role: "system" | "user" | "assistant"; content: string }>;
 
-        channelRule =
-          `GUION CONSULTIVO PASO A PASO EN WHATSAPP (SIGUE EL HISTORIAL SIN SALTAR PASOS NI REPETIR PREGUNTAS YA RESPONDIDAS):\n` +
-          `- PASO 1 (Primer contacto / aún no sabes su nombre real): Preséntate así con calidez: "¡Hola! Soy Silvania (o Nia), el asistente de Silvania.ai. ¿Con quién tengo el gusto?" Si empezó preguntando qué es Silvania, su origen, filosofía o roadmap, respóndele primero de forma clara y breve con la Guía oficial de producto y termina preguntando: "Por cierto, ¿con quién tengo el gusto?"\n` +
-          `- PASO 2 (Ya conoces su nombre pero aún NO sabes a qué se dedica): Responde: "Encantado, [Nombre]. Cuéntame un poco, ¿a qué te dedicas?"\n` +
-          `- PASO 3 (Ya te contó a qué se dedica pero aún NO ha explicado su reto o problema): Empatiza brevemente con su trabajo concreto y pregunta: "¿Y cuáles son los retos y desafíos que enfrentas día a día en tu labor, qué es lo que te quita más tiempo y te da más dolores de cabeza?"\n` +
-          `- PASO 4 (Ya contó su dolor/reto, o pide ver demo/huecos): Conecta su dolor real con cómo le ayuda CoreAgent/Setter hoy (con total honestidad y sin prometer Eva o Marketing Studio como disponibles hoy), explícale que estamos en acceso anticipado a cambio de feedback y propón los 2 huecos reales: "${slot1}" o "${slot2}".\n` +
-          `- PASO 5 (Si ya eligió un hueco pero aún no ha dado email): NO des la cita por cerrada ni inventes ningún enlace. Pídele su correo electrónico para enviarle la invitación oficial de Google Calendar con el enlace real de Google Meet.\n` +
-          `ESTADO DETECTADO DEL CIERRE:\n${chosenInfo}\n${emailInfo}\n` +
-          `REGLAS DE CONVERSACIÓN:\n` +
-          `1. Estilo WhatsApp: 1 a 3 frases naturales, cercanas, cero humo, en español.\n` +
-          `2. PROHIBIDO inventar enlaces (ej. meet.google.com/abc-defg-hij) o escribir "aquí tienes el enlace: Enlace de Google Meet". Si no hay reserva confirmada aún, pide su correo electrónico.\n`;
-      } else if (isWhatsApp) {
-        channelRule =
-          `1. Longitud y estilo WhatsApp: 1 a 3 frases directas, naturales y cálidas.\n` +
-          `2. ATENCIÓN REAL: Responde directamente a la duda del cliente usando solo el contexto configurado de la empresa (nunca inventes horarios, precios, enlaces ni diagnósticos).\n` +
-          (canOfferCalendar
-            ? `3. El contacto pide cita/info o el hilo ya está maduro: propón avanzar hacia "${setterProfile?.goalCta || "reservar cita"}" con huecos reales (${slot1} o ${slot2}) y pide su email antes de confirmar Meet.\n`
-            : `3. NO presiones con huecos de calendario todavía si aún no ha pedido cita ni explicado su necesidad.\n`);
+      if (isWhatsApp && isSilvania) {
+        // Reutiliza exactamente el mismo cerebro conversacional del widget Silvania (Lucía / chat + voz)
+        const silvaniaWidget = resolvePilotWidgetProfile("silvania", 0);
+        const widgetPrompt = silvaniaWidget.buildSystemPrompt(
+          {
+            primaryStart: slots?.primaryStart || "",
+            primaryLabel: slot1,
+            secondaryStart: slots?.secondaryStart || "",
+            secondaryLabel: slot2,
+          },
+          "whatsapp"
+        );
+        const stateLines =
+          `\nESTADO DETECTADO EN EL HILO DE WHATSAPP:\n` +
+          `- Nombre detectado: ${extra?.hasHumanName ? leadName : "aún no confirmado"}\n` +
+          `- Hueco de interés: ${extra?.chosenSlot ? `"${extra.chosenSlot.label}"` : "ninguno todavía"}\n` +
+          `- Email facilitado: ${extra?.leadEmail || "ninguno todavía"}\n` +
+          `- GUÍA OFICIAL RESUMIDA:\n${SILVANIA_PRODUCT_GUIDE}\n` +
+          `- IMPORTANTE VOZ: Tu respuesta se enviará en texto Y nota de voz (Lucía). Usa 1 a 3 frases claras, naturales, cero asteriscos/Markdown/tablas y menos de 550 caracteres.`;
+
+        const formattedHist = priorHistory.map((m) => ({
+          role: (m.sender === "me" ? "assistant" : "user") as "assistant" | "user",
+          content: m.text,
+        }));
+        messagesForLlm = [
+          { role: "system", content: `${widgetPrompt}\n${stateLines}` },
+          ...(formattedHist.length === 0
+            ? [{ role: "assistant" as const, content: silvaniaWidget.initialGreeting }]
+            : formattedHist),
+          { role: "user", content: messageText },
+        ];
       } else {
-        channelRule =
-          `1. Longitud: 2 a 3 frases cortas, tono humano real, cercano y natural (cero tono robótico o spam).\n` +
-          `2. DETECCIÓN PEER / NETWORKING: Si es otro fundador, CEO o profesional contándonos su propio producto/proyecto, haciendo networking o respondiendo cordialmente SIN pedir una llamada/demo, RESPONDE DIRECTAMENTE AL CONTENIDO de lo que nos cuenta. PROHIBIDO soltar pitch genérico ni mencionar huecos.\n` +
-          (canOfferCalendar
-            ? `3. El contacto pide cita/llamada/info o el hilo ya está maduro: propón amablemente avanzar hacia "${setterProfile?.goalCta || "una breve llamada de 10-15 min"}" usando nuestros huecos reales (${slot1} o ${slot2}).\n`
-            : `3. NO presiones ni metas huecos de calendario todavía si no ha pedido cita, precio ni info de reserva.\n`);
+        let channelRule = "";
+        if (isWhatsApp) {
+          channelRule =
+            `1. Longitud y estilo WhatsApp: 1 a 3 frases directas, naturales y cálidas (pensadas también para nota de voz, sin asteriscos ni tablas).\n` +
+            `2. ATENCIÓN REAL: Responde directamente a la duda del cliente usando solo el contexto configurado de la empresa (nunca inventes horarios, precios, enlaces ni diagnósticos).\n` +
+            (canOfferCalendar
+              ? `3. El contacto pide cita/info o el hilo ya está maduro: propón avanzar hacia "${setterProfile?.goalCta || "reservar cita"}" con huecos reales (${slot1} o ${slot2}) y pide su email antes de confirmar Meet.\n`
+              : `3. NO presiones con huecos de calendario todavía si aún no ha pedido cita ni explicado su necesidad.\n`);
+        } else {
+          channelRule =
+            `1. Longitud: 2 a 3 frases cortas, tono humano real, cercano y natural (cero tono robótico o spam).\n` +
+            `2. DETECCIÓN PEER / NETWORKING: Si es otro fundador, CEO o profesional contándonos su propio producto/proyecto, haciendo networking o respondiendo cordialmente SIN pedir una llamada/demo, RESPONDE DIRECTAMENTE AL CONTENIDO de lo que nos cuenta. PROHIBIDO soltar pitch genérico ni mencionar huecos.\n` +
+            (canOfferCalendar
+              ? `3. El contacto pide cita/llamada/info o el hilo ya está maduro: propón amablemente avanzar hacia "${setterProfile?.goalCta || "una breve llamada de 10-15 min"}" usando nuestros huecos reales (${slot1} o ${slot2}).\n`
+              : `3. NO presiones ni metas huecos de calendario todavía si no ha pedido cita, precio ni info de reserva.\n`);
+        }
+
+        const prompt =
+          `Eres ${identityLine} respondiendo un mensaje real en ${channelNameEs}.\n` +
+          `${offerContext}\n` +
+          `DATOS DEL CONTACTO:\n` +
+          `- Nombre en perfil: ${leadName}${extra?.hasHumanName ? "" : " (aún no confirmado en la conversación)"}\n` +
+          `- Contexto/Rol: ${leadRole}\n\n` +
+          `HISTORIAL PREVIO DE LA CONVERSACIÓN:\n${historyText}\n\n` +
+          `ÚLTIMO MENSAJE RECIBIDO AHORA:\n"${messageText}"\n\n` +
+          `REGLAS ESTRICTAS DE RESPUESTA:\n` +
+          channelRule +
+          `4. Nunca inventes precios, capacidades no disponibles ni enlaces Meet/Calendar.\n` +
+          `5. Devuelve EXCLUSIVAMENTE el texto de la respuesta al usuario, sin comillas ni notas internas.`;
+
+        messagesForLlm = [
+          { role: "system", content: `Eres ${identityLine}. Respondes mensajes reales en ${channelNameEs} con naturalidad, precisión sobre el producto y cero enlaces inventados.` },
+          { role: "user", content: prompt }
+        ];
       }
 
-      const prompt =
-        `Eres ${identityLine} respondiendo un mensaje real en ${channelNameEs}.\n` +
-        `${offerContext}\n` +
-        `DATOS DEL CONTACTO:\n` +
-        `- Nombre en perfil: ${leadName}${extra?.hasHumanName ? "" : " (aún no confirmado en la conversación)"}\n` +
-        `- Contexto/Rol: ${leadRole}\n\n` +
-        `HISTORIAL PREVIO DE LA CONVERSACIÓN:\n${historyText}\n\n` +
-        `ÚLTIMO MENSAJE RECIBIDO AHORA:\n"${messageText}"\n\n` +
-        `REGLAS ESTRICTAS DE RESPUESTA:\n` +
-        channelRule +
-        `4. Nunca inventes precios, capacidades no disponibles ni enlaces Meet/Calendar.\n` +
-        `5. Devuelve EXCLUSIVAMENTE el texto de la respuesta al usuario, sin comillas ni notas internas.`;
-
-      const response = await llmService.chatSimple([
-        { role: "system", content: `Eres ${identityLine}. Respondes mensajes reales en ${channelNameEs} con naturalidad, precisión sobre el producto y cero enlaces inventados.` },
-        { role: "user", content: prompt }
-      ]);
+      const response = await llmService.chatSimple(messagesForLlm);
 
       const rawText = response?.content ? String(response.content).trim() : "";
       if (rawText) {
@@ -993,6 +1015,8 @@ export const leadSetter = {
     chatId: number;
     customSuggestedReply?: string;
     unipileChatId?: string;
+    accountId?: string;
+    inboundWasAudio?: boolean;
     channel?: string;
   }): Promise<PendingLeadReply> {
     const id = `lr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
@@ -1056,6 +1080,8 @@ export const leadSetter = {
       createdAt: Date.now(),
       chatId: opts.chatId,
       unipileChatId: opts.unipileChatId,
+      accountId: opts.accountId,
+      inboundWasAudio: opts.inboundWasAudio,
       channel: opts.channel,
       proposedSlotStart: slots.primaryStart,
       proposedSlotLabel: slots.primaryLabel,
@@ -1082,9 +1108,14 @@ export const leadSetter = {
       ? (unipileService.isConfigured() ? `Unipile · ${reply.channel || "LINKEDIN"}` : `Simulador Unipile · ${reply.channel || "LINKEDIN"}`)
       : "LinkedIn Manual";
 
+    const isWa = (reply.channel || "").toUpperCase() === "WHATSAPP";
     const keyboard = new InlineKeyboard()
-      .text(hasUnipile ? "✅ Aprobar y Enviar" : "✅ Aprobar Respuesta", `setter_app_${reply.id}`)
-      .text("📅 Enviar + Agendar Cita", `setter_appmeet_${reply.id}`)
+      .text(hasUnipile ? (isWa ? "✅ Aprobar (Texto + Voz)" : "✅ Aprobar y Enviar") : "✅ Aprobar Respuesta", `setter_app_${reply.id}`)
+      .text("📅 Enviar + Agendar Cita", `setter_appmeet_${reply.id}`);
+    if (hasUnipile && isWa) {
+      keyboard.row().text("📝 Enviar Solo Texto", `setter_app_txt_${reply.id}`);
+    }
+    keyboard
       .row()
       .text("✏️ Modificar", `setter_edit_${reply.id}`)
       .text("❌ Descartar", `setter_disc_${reply.id}`);
@@ -1099,11 +1130,12 @@ export const leadSetter = {
         ? `📅 *Hueco Calendar listo:* ${reply.selectedSlotLabel || reply.proposedSlotLabel}`
         : "";
 
+    const msgLinePrefix = reply.inboundWasAudio ? `🎙️ *Nota de voz (transcrita):*` : `💬`;
     const message =
       `${autoWarning}` +
       `🔔 *Nuevo mensaje de ${reply.leadName}* (${reply.leadRole})\n` +
       `📡 *Canal:* ${channelBadge}\n` +
-      `💬 "${reply.messageText}"\n\n` +
+      `${msgLinePrefix} "${reply.messageText}"\n\n` +
       `🤖 *Respuesta sugerida por Setter IA:*\n` +
       `"${reply.suggestedReply}"\n\n` +
       slotPreview;
@@ -1129,10 +1161,14 @@ export const leadSetter = {
 
     await ctx.answerCallbackQuery().catch(() => {});
 
-    // Aprobar y Enviar (o Enviar + Agendar Cita en 1 clic)
+    // Aprobar y Enviar (Texto + Voz WhatsApp, Solo Texto WhatsApp, o Enviar + Agendar Cita en 1 clic)
     if (data.startsWith("setter_app_") || data.startsWith("setter_appmeet_")) {
       const alsoSchedule = data.startsWith("setter_appmeet_");
-      const id = data.replace("setter_appmeet_", "").replace("setter_app_", "");
+      const forceTextOnly = data.startsWith("setter_app_txt_");
+      const id = data
+        .replace("setter_appmeet_", "")
+        .replace("setter_app_txt_", "")
+        .replace("setter_app_", "");
       const item = pendingReplies.get(id);
 
       if (!item) {
@@ -1171,13 +1207,38 @@ export const leadSetter = {
 
       let sendStatusLine = `💬 *Texto Listo:* (Copia y pega en LinkedIn):\n\`\`\`text\n${textToSend}\n\`\`\``;
       if (item.unipileChatId) {
-        const sendRes = await unipileService.sendMessage(item.unipileChatId, textToSend);
-        if (sendRes.ok && !sendRes.simulated) {
-          sendStatusLine = `🚀 *Enviado automáticamente vía Unipile (${item.channel || "LINKEDIN"})*\n_"${textToSend}"_`;
-        } else if (sendRes.ok && sendRes.simulated) {
-          sendStatusLine = `🧪 *Simulador Unipile OK* (conecta \`UNIPILE_DSN\` + \`UNIPILE_API_KEY\` en Railway para envío real):\n\`\`\`text\n${textToSend}\n\`\`\``;
+        const isWa = (item.channel || "").toUpperCase() === "WHATSAPP";
+        if (isWa) {
+          const waRes = await whatsappVoiceService.sendReplyWithOptionalVoice({
+            chatId: item.unipileChatId,
+            text: textToSend,
+            channel: item.channel,
+            accountId: item.accountId,
+            inboundWasAudio: item.inboundWasAudio,
+            skipVoice: forceTextOnly,
+            voiceName: "Lucia",
+          });
+          if (waRes.textSent && !waRes.simulatedText) {
+            const voiceSuffix = waRes.voiceSent
+              ? `\n🔊 _Nota de voz enviada (${waRes.simulatedVoice ? "simulada" : "Lucía"})._`
+              : waRes.voiceAttempted
+                ? `\n📝 _Solo texto enviado (sin audio: ${waRes.voiceError || "TTS no disponible"})._`
+                : "";
+            sendStatusLine = `🚀 *Enviado automáticamente vía Unipile (WHATSAPP)*\n_"${textToSend}"_${voiceSuffix}`;
+          } else if (waRes.textSent && waRes.simulatedText) {
+            sendStatusLine = `🧪 *Simulador Unipile OK* (${waRes.voiceSent ? "Texto + Nota de voz simulada" : "Texto simulado"}):\n\`\`\`text\n${textToSend}\n\`\`\``;
+          } else {
+            sendStatusLine = `⚠️ *No se pudo enviar por Unipile (${waRes.textError}):*\n\`\`\`text\n${textToSend}\n\`\`\``;
+          }
         } else {
-          sendStatusLine = `⚠️ *No se pudo enviar por Unipile (${sendRes.error}):*\n\`\`\`text\n${textToSend}\n\`\`\``;
+          const sendRes = await unipileService.sendMessage(item.unipileChatId, textToSend, item.accountId);
+          if (sendRes.ok && !sendRes.simulated) {
+            sendStatusLine = `🚀 *Enviado automáticamente vía Unipile (${item.channel || "LINKEDIN"})*\n_"${textToSend}"_`;
+          } else if (sendRes.ok && sendRes.simulated) {
+            sendStatusLine = `🧪 *Simulador Unipile OK* (conecta \`UNIPILE_DSN\` + \`UNIPILE_API_KEY\` en Railway para envío real):\n\`\`\`text\n${textToSend}\n\`\`\``;
+          } else {
+            sendStatusLine = `⚠️ *No se pudo enviar por Unipile (${sendRes.error}):*\n\`\`\`text\n${textToSend}\n\`\`\``;
+          }
         }
       }
 
@@ -1398,32 +1459,76 @@ export const leadSetter = {
         reply.suggestedReply = buildBookedConfirmationReply(first === "Contacto" ? "qué tal" : first, bookRes);
       }
 
-      const sendRes = await unipileService.sendMessage(reply.unipileChatId, reply.suggestedReply);
-      if (sendRes.ok) {
-        reply.status = "approved";
-        const badge = sendRes.simulated ? "🧪 Simulado" : "📤 Enviado en vivo";
-        const kb = reply.bookedRecord?.ok
-          ? undefined
-          : new InlineKeyboard().text("📅 Agendar Cita en Calendar", `setter_meet_${reply.id}`);
-        const safeMsg =
-          `🤖 *[MODO AUTÓNOMO] Respuesta enviada a ${reply.leadName}* (${reply.channel || "LINKEDIN"} · ${badge})\n\n` +
-          `💬 *Mensaje del lead:* "${reply.messageText}"\n\n` +
-          `✅ *Respuesta enviada:* "${reply.suggestedReply}"`;
-        try {
-          await bot.api.sendMessage(chatId, safeMsg, {
-            parse_mode: "Markdown",
-            link_preview_options: { is_disabled: true },
-            ...(kb ? { reply_markup: kb } : {}),
-          });
-        } catch {
-          await bot.api.sendMessage(chatId, safeMsg.replace(/[*_`]/g, ""), {
-            link_preview_options: { is_disabled: true },
-            ...(kb ? { reply_markup: kb } : {}),
-          }).catch(() => {});
+      const isWa = (reply.channel || "").toUpperCase() === "WHATSAPP";
+      if (isWa) {
+        const waRes = await whatsappVoiceService.sendReplyWithOptionalVoice({
+          chatId: reply.unipileChatId,
+          text: reply.suggestedReply,
+          channel: reply.channel,
+          accountId: reply.accountId,
+          inboundWasAudio: reply.inboundWasAudio,
+          voiceName: "Lucia",
+        });
+        if (waRes.textSent) {
+          reply.status = "approved";
+          const badge = waRes.simulatedText ? "🧪 Simulado" : "📤 Enviado en vivo";
+          const audioStatus = waRes.voiceSent
+            ? `\n🔊 *Audio:* Nota de voz Lucía enviada${waRes.simulatedVoice ? " (simulado)" : ""}`
+            : waRes.voiceAttempted
+              ? `\n📝 *Audio:* Solo texto enviado (falló audio: ${waRes.voiceError || "TTS"})`
+              : "";
+          const kb = reply.bookedRecord?.ok
+            ? undefined
+            : new InlineKeyboard().text("📅 Agendar Cita en Calendar", `setter_meet_${reply.id}`);
+          const inboundPrefix = reply.inboundWasAudio ? "🎙️ *Audio del lead (transcrito):*" : "💬 *Mensaje del lead:*";
+          const safeMsg =
+            `🤖 *[MODO AUTÓNOMO] Respuesta enviada a ${reply.leadName}* (WHATSAPP · ${badge})\n\n` +
+            `${inboundPrefix} "${reply.messageText}"\n\n` +
+            `✅ *Respuesta enviada:* "${reply.suggestedReply}"` +
+            `${audioStatus}`;
+          try {
+            await bot.api.sendMessage(chatId, safeMsg, {
+              parse_mode: "Markdown",
+              link_preview_options: { is_disabled: true },
+              ...(kb ? { reply_markup: kb } : {}),
+            });
+          } catch {
+            await bot.api.sendMessage(chatId, safeMsg.replace(/[*_`]/g, ""), {
+              link_preview_options: { is_disabled: true },
+              ...(kb ? { reply_markup: kb } : {}),
+            }).catch(() => {});
+          }
+          return;
         }
-        return;
+        autoFailureReason = waRes.textError || "Error enviando por Unipile";
+      } else {
+        const sendRes = await unipileService.sendMessage(reply.unipileChatId, reply.suggestedReply, reply.accountId);
+        if (sendRes.ok) {
+          reply.status = "approved";
+          const badge = sendRes.simulated ? "🧪 Simulado" : "📤 Enviado en vivo";
+          const kb = reply.bookedRecord?.ok
+            ? undefined
+            : new InlineKeyboard().text("📅 Agendar Cita en Calendar", `setter_meet_${reply.id}`);
+          const safeMsg =
+            `🤖 *[MODO AUTÓNOMO] Respuesta enviada a ${reply.leadName}* (${reply.channel || "LINKEDIN"} · ${badge})\n\n` +
+            `💬 *Mensaje del lead:* "${reply.messageText}"\n\n` +
+            `✅ *Respuesta enviada:* "${reply.suggestedReply}"`;
+          try {
+            await bot.api.sendMessage(chatId, safeMsg, {
+              parse_mode: "Markdown",
+              link_preview_options: { is_disabled: true },
+              ...(kb ? { reply_markup: kb } : {}),
+            });
+          } catch {
+            await bot.api.sendMessage(chatId, safeMsg.replace(/[*_`]/g, ""), {
+              link_preview_options: { is_disabled: true },
+              ...(kb ? { reply_markup: kb } : {}),
+            }).catch(() => {});
+          }
+          return;
+        }
+        autoFailureReason = sendRes.error || "Error enviando por Unipile";
       }
-      autoFailureReason = sendRes.error || "Error enviando por Unipile";
     }
     await this.sendApprovalAlert(bot, chatId, reply, autoFailureReason);
   },

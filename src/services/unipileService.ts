@@ -5,6 +5,8 @@
  * Si UNIPILE_DSN o UNIPILE_API_KEY aún no están configurados, opera en modo simulador seguro.
  */
 import crypto from "crypto";
+import fs from "fs";
+import path from "path";
 import { dbService } from "../database/db.js";
 
 export type UnipileProvider = "WHATSAPP" | "LINKEDIN" | "INSTAGRAM" | "MAIL";
@@ -77,8 +79,18 @@ export function verifyUnipileBindName(rawName: unknown): { userId: number; provi
   return null;
 }
 
+export interface UnipileAudioAttachment {
+  id?: string;
+  type?: string;
+  mimeType?: string;
+  fileSize?: number;
+  durationSeconds?: number;
+  url?: string;
+}
+
 export interface UnipileIncomingMessage {
   chatId: string;
+  messageId?: string;
   accountId?: string;
   provider: string;
   senderName: string;
@@ -86,6 +98,8 @@ export interface UnipileIncomingMessage {
   senderProfileUrl?: string;
   messageText: string;
   isSelf: boolean;
+  isVoiceMessage?: boolean;
+  audioAttachment?: UnipileAudioAttachment;
 }
 
 export interface UnipileSendResult {
@@ -163,6 +177,7 @@ export const unipileService = {
     );
 
     const chatId = String(body.chat_id || body.chatId || body.conversation_id || "").trim();
+    const messageId = String(body.message_id || body.message?.id || body.id || "").trim() || undefined;
     const messageText = String(
       body.message?.text ||
       (typeof body.message === "string" ? body.message : "") ||
@@ -171,7 +186,36 @@ export const unipileService = {
       ""
     ).trim();
 
-    if (!messageText) return null;
+    const rawAttachments: any[] = [];
+    if (Array.isArray(body.attachments)) rawAttachments.push(...body.attachments);
+    if (Array.isArray(body.message?.attachments)) rawAttachments.push(...body.message.attachments);
+    if (body.attachment && typeof body.attachment === "object") rawAttachments.push(body.attachment);
+    if (body.message?.attachment && typeof body.message.attachment === "object") rawAttachments.push(body.message.attachment);
+
+    let audioAttachment: UnipileAudioAttachment | undefined;
+    for (const att of rawAttachments) {
+      if (!att || typeof att !== "object") continue;
+      const attType = String(att.type || "").trim().toLowerCase();
+      const mime = String(att.mimetype || att.mime_type || att.content_type || "").trim().toLowerCase();
+      const isVoiceFlag = Boolean(att.voice_note === true || att.ptt === true || body.voice_note === true);
+      if (/audio|voice|ptt/.test(attType) || mime.startsWith("audio/") || isVoiceFlag) {
+        const rawDur = att.duration ?? att.duration_seconds ?? att.seconds ?? body.duration ?? body.message?.duration;
+        const parsedDur = rawDur !== undefined && rawDur !== null ? Number(rawDur) : undefined;
+        const rawSize = att.file_size ?? att.size;
+        const parsedSize = rawSize !== undefined && rawSize !== null ? Number(rawSize) : undefined;
+        audioAttachment = {
+          id: String(att.id || att.attachment_id || "").trim() || undefined,
+          type: attType || "audio",
+          mimeType: mime || "audio/ogg",
+          fileSize: Number.isFinite(parsedSize) ? parsedSize : undefined,
+          durationSeconds: Number.isFinite(parsedDur) ? parsedDur : undefined,
+          url: String(att.url || att.download_url || att.data_url || "").trim() || undefined,
+        };
+        break;
+      }
+    }
+
+    if (!messageText && !audioAttachment) return null;
 
     const senderName = String(
       sender.attendee_name ||
@@ -181,12 +225,14 @@ export const unipileService = {
       "Prospecto"
     ).trim();
 
+    const inferredWhatsApp = /@s\.whatsapp\.net|@lid/i.test(chatId) || /whatsapp/i.test(String(body.account?.type || ""));
     const provider = String(
       body.provider ||
       body.account_type ||
       body.account_info?.type ||
+      body.account?.type ||
       sender.provider ||
-      "LINKEDIN"
+      (inferredWhatsApp ? "WHATSAPP" : "LINKEDIN")
     ).toUpperCase();
 
     const defaultRole =
@@ -213,6 +259,7 @@ export const unipileService = {
 
     return {
       chatId: chatId || `sim_chat_${Date.now()}`,
+      messageId,
       accountId: body.account_id || body.accountId || process.env.UNIPILE_ACCOUNT_ID || undefined,
       provider,
       senderName,
@@ -220,16 +267,94 @@ export const unipileService = {
       senderProfileUrl,
       messageText,
       isSelf,
+      isVoiceMessage: Boolean(audioAttachment),
+      audioAttachment,
     };
   },
 
   /**
-   * Envía un mensaje a un chat de Unipile tras aprobación HITL en Telegram.
-   * Si no hay credenciales aún, devuelve éxito simulado para pruebas locales/staging.
+   * Descarga el contenido binario de un adjunto de audio recibido en Unipile.
    */
-  async sendMessage(chatId: string, text: string): Promise<UnipileSendResult> {
+  async downloadMessageAttachment(opts: {
+    chatId: string;
+    messageId?: string;
+    attachmentId?: string;
+    accountId?: string;
+    directUrl?: string;
+  }): Promise<{ ok: boolean; buffer?: Buffer; mimeType?: string; error?: string }> {
+    const direct = String(opts.directUrl || "").trim();
+    if (direct.startsWith("data:")) {
+      const m = direct.match(/^data:([^;]+);base64,(.+)$/i);
+      if (m) {
+        return { ok: true, mimeType: m[1].toLowerCase(), buffer: Buffer.from(m[2], "base64") };
+      }
+    }
+
+    const dsn = this.getDsnUrl();
+    const apiKey = (process.env.UNIPILE_API_KEY || "").trim();
+    const candidateUrls: string[] = [];
+
+    if (direct.startsWith("http://") || direct.startsWith("https://")) {
+      candidateUrls.push(direct);
+    }
+
+    if (this.isConfigured()) {
+      const qAccount = opts.accountId ? `?account_id=${encodeURIComponent(opts.accountId)}` : "";
+      if (opts.chatId && opts.messageId && opts.attachmentId) {
+        candidateUrls.push(
+          `${dsn}/api/v1/chats/${encodeURIComponent(opts.chatId)}/messages/${encodeURIComponent(opts.messageId)}/attachments/${encodeURIComponent(opts.attachmentId)}${qAccount}`
+        );
+      }
+      if (opts.messageId && opts.attachmentId) {
+        candidateUrls.push(
+          `${dsn}/api/v1/messages/${encodeURIComponent(opts.messageId)}/attachments/${encodeURIComponent(opts.attachmentId)}${qAccount}`
+        );
+      }
+      if (opts.attachmentId) {
+        candidateUrls.push(
+          `${dsn}/api/v1/attachments/${encodeURIComponent(opts.attachmentId)}${qAccount}`
+        );
+      }
+    }
+
+    if (candidateUrls.length === 0) {
+      return { ok: false, error: "Sin URL o credenciales Unipile para descargar el adjunto." };
+    }
+
+    let lastErr = "No se pudo descargar el adjunto";
+    for (const url of candidateUrls) {
+      try {
+        const headers: Record<string, string> = {};
+        if (apiKey && (!direct || url.startsWith(dsn))) {
+          headers["X-API-KEY"] = apiKey;
+        }
+        const res = await fetch(url, { headers });
+        if (!res.ok) {
+          lastErr = `HTTP ${res.status}`;
+          continue;
+        }
+        const arr = await res.arrayBuffer();
+        const buf = Buffer.from(arr);
+        if (buf.length === 0) {
+          lastErr = "Adjunto vacío";
+          continue;
+        }
+        const contentType = res.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+        return { ok: true, buffer: buf, mimeType: contentType };
+      } catch (err: any) {
+        lastErr = err?.message || "Error de red descargando adjunto";
+      }
+    }
+
+    return { ok: false, error: lastErr };
+  },
+
+  /**
+   * Envía texto plano en WhatsApp / chat Unipile.
+   */
+  async sendWhatsAppText(chatId: string, text: string, accountId?: string): Promise<UnipileSendResult> {
     if (!this.isConfigured()) {
-      console.log(`🧪 [Unipile Simulator] Mensaje aprobado para chat ${chatId}: "${text.slice(0, 120)}..."`);
+      console.log(`🧪 [Unipile Simulator] Texto aprobado para chat ${chatId}: "${text.slice(0, 120)}..."`);
       return { ok: true, simulated: true };
     }
 
@@ -239,6 +364,7 @@ export const unipileService = {
 
     const postMultipart = async () => {
       const form = new FormData();
+      if (accountId) form.append("account_id", accountId);
       form.append("text", text);
       return await fetch(endpoint, {
         method: "POST",
@@ -258,7 +384,7 @@ export const unipileService = {
           "Content-Type": "application/json",
           Accept: "application/json",
         },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify(accountId ? { account_id: accountId, text } : { text }),
       });
     };
 
@@ -290,6 +416,89 @@ export const unipileService = {
       console.error(`❌ [Unipile] Excepción enviando mensaje:`, err.message);
       return { ok: false, simulated: false, error: err.message };
     }
+  },
+
+  /**
+   * Envía una nota de voz nativa en WhatsApp vía Unipile (`voice_message` + `voice_note=true`).
+   */
+  async sendWhatsAppVoiceNote(
+    chatId: string,
+    audioInput: Buffer | string,
+    opts?: { accountId?: string; mimeType?: string; filename?: string }
+  ): Promise<UnipileSendResult> {
+    let buffer: Buffer;
+    let filename = opts?.filename || "silvania-voz.mp3";
+    if (typeof audioInput === "string") {
+      if (!fs.existsSync(audioInput)) {
+        return { ok: false, simulated: false, error: "Archivo de audio temporal no encontrado." };
+      }
+      buffer = fs.readFileSync(audioInput);
+      if (!opts?.filename) filename = path.basename(audioInput);
+    } else {
+      buffer = audioInput;
+    }
+
+    if (!buffer || buffer.length === 0) {
+      return { ok: false, simulated: false, error: "Buffer de audio vacío." };
+    }
+
+    if (!this.isConfigured()) {
+      console.log(`🧪 [Unipile Simulator] Nota de voz lista para chat ${chatId} (${buffer.length} bytes)`);
+      return { ok: true, simulated: true };
+    }
+
+    const dsn = this.getDsnUrl();
+    const apiKey = process.env.UNIPILE_API_KEY!;
+    const endpoint = `${dsn}/api/v1/chats/${encodeURIComponent(chatId)}/messages`;
+    const mimeType = opts?.mimeType || (filename.endsWith(".ogg") ? "audio/ogg" : "audio/mpeg");
+
+    const sendMultipartVoice = async (fieldName: "voice_message" | "attachments") => {
+      const form = new FormData();
+      if (opts?.accountId) form.append("account_id", opts.accountId);
+      form.append("voice_note", "true");
+      form.append(fieldName, new Blob([new Uint8Array(buffer)], { type: mimeType }), filename);
+      return await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "X-API-KEY": apiKey,
+          Accept: "application/json",
+        },
+        body: form,
+      });
+    };
+
+    try {
+      let res = await sendMultipartVoice("voice_message");
+      if (!res.ok && [502, 503, 504].includes(res.status)) {
+        await new Promise((r) => setTimeout(r, 900));
+        res = await sendMultipartVoice("voice_message");
+      }
+      // Fallback si la versión de Unipile espera `attachments` con `voice_note=true`
+      if (!res.ok && [400, 422].includes(res.status)) {
+        res = await sendMultipartVoice("attachments");
+      }
+
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const { errMsg } = parseUnipileError(res.status, data);
+        console.error(`❌ [Unipile] Error enviando nota de voz a ${chatId}: ${errMsg}`);
+        return { ok: false, simulated: false, error: errMsg, providerResponse: data };
+      }
+
+      console.log(`✅ [Unipile] Nota de voz enviada al chat ${chatId} (${buffer.length} bytes)`);
+      return { ok: true, simulated: false, providerResponse: data };
+    } catch (err: any) {
+      console.error(`❌ [Unipile] Excepción enviando nota de voz:`, err.message);
+      return { ok: false, simulated: false, error: err.message };
+    }
+  },
+
+  /**
+   * Envía un mensaje de texto a un chat de Unipile tras aprobación HITL o modo autónomo.
+   * Si no hay credenciales aún, devuelve éxito simulado para pruebas locales/staging.
+   */
+  async sendMessage(chatId: string, text: string, accountId?: string): Promise<UnipileSendResult> {
+    return await this.sendWhatsAppText(chatId, text, accountId);
   },
 
   /**

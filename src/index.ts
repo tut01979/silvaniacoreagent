@@ -5,7 +5,7 @@ import { config } from "./config/config.js";
 import { runAgent } from "./agent/agent.js";
 import { dbService } from "./database/db.js";
 import { audioService } from "./services/audio.js";
-import { voiceService } from "./services/voice.js";
+import { voiceService, cleanTextForTTS, correctTranscription } from "./services/voice.js";
 import { llmService } from "./services/llm.js";
 import { fileManager } from "./services/fileManager.js";
 import express from "express";
@@ -824,7 +824,7 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
       });
     }
 
-    // 2. Webhook de mensaje entrante (WhatsApp, LinkedIn, Instagram, Email)
+    // 2. Webhook de mensaje entrante (WhatsApp, LinkedIn, Instagram, Email — texto o nota de voz)
     const parsed = unipileService.parseWebhookPayload(req.body);
     if (!parsed) {
       return res.json({ ignored: true, reason: "non_message_or_empty" });
@@ -849,20 +849,56 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
       );
     }
 
+    let effectiveText = parsed.messageText;
+    let inboundWasAudio = false;
+
+    if (parsed.isVoiceMessage && parsed.audioAttachment) {
+      inboundWasAudio = true;
+      const { whatsappVoiceService } = await import("./services/whatsappVoice.js");
+      const sttRes = await whatsappVoiceService.transcribeInboundAudio({
+        chatId: parsed.chatId,
+        messageId: parsed.messageId,
+        accountId: parsed.accountId,
+        audioAttachment: parsed.audioAttachment,
+      });
+
+      if (!sttRes.ok || !sttRes.text) {
+        const errReply = sttRes.userErrorMessage || "No he podido escuchar bien el audio, ¿me lo escribes o lo reenvías?";
+        await unipileService.sendWhatsAppText(parsed.chatId, errReply, parsed.accountId).catch(() => {});
+        await safeSendMessage(
+          bot,
+          targetUserId,
+          `⚠️ **Nota de voz en WhatsApp no transcrita** (${parsed.senderName})\nMotivo: \`${sttRes.reason || "stt_error"}\`\nSe envió aviso automático pidiendo que lo escriba o reenvíe.`
+        ).catch(() => {});
+        return res.json({
+          success: false,
+          reason: sttRes.reason || "stt_error",
+          channel: parsed.provider,
+        });
+      }
+
+      effectiveText = parsed.messageText
+        ? `${parsed.messageText}\n${sttRes.text}`
+        : sttRes.text;
+    }
+
     const { leadSetter } = await import("./services/leadSetter.js");
     const pending = await leadSetter.createPendingLeadReply({
       leadName: parsed.senderName,
       leadRole: parsed.senderRole || (parsed.provider === "WHATSAPP" ? "Contacto WhatsApp" : "Profesional B2B"),
       leadProfileUrl: parsed.senderProfileUrl,
-      messageText: parsed.messageText,
+      messageText: effectiveText,
       chatId: targetUserId,
       unipileChatId: parsed.chatId,
+      accountId: parsed.accountId,
+      inboundWasAudio,
       channel: parsed.provider,
     });
     await leadSetter.processIncomingLeadMessage(bot, targetUserId, pending);
     trackEvent(ANALYTICS_EVENTS.UNIPILE_LEAD_INBOUND, "modules", targetUserId, {
       channel: parsed.provider,
       accountId: parsed.accountId || "",
+      inboundWasAudio,
       leadName: String(parsed.senderName || "").slice(0, 60)
     });
     return res.json({
@@ -870,6 +906,7 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
       pendingId: pending.id,
       userId: targetUserId,
       channel: parsed.provider,
+      inboundWasAudio,
       mode: leadSetter.getSetterMode(targetUserId)
     });
   } catch (err: any) {
@@ -1905,62 +1942,7 @@ function isProspectionOrTableResponse(text: string): boolean {
   return hasTable || hasProspectionMarker || mdLinkCount >= 3 || hasSheetAndLong;
 }
 
-// Función para limpiar texto antes de enviarlo al motor de voz
-function cleanTextForTTS(text: string): string {
-  // 0. Reemplazar correos electrónicos e IDs antes de procesar otros caracteres
-  let clean = text.replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, " correo en pantalla ");
-  clean = clean.replace(/\b[a-fA-F0-9]{16}\b/g, " ID en pantalla ");
-  clean = clean.replace(/\b[a-zA-Z0-9_-]{24,}\b/g, " ID en pantalla ");
-
-  // 1. Reemplazar URLs con "abrir enlace"
-  clean = clean.replace(/\b(?:https?:\/\/|www\.)\S+/gi, " abrir enlace ");
-  
-  // 2. Quitar líneas separadoras largas (como ━━━━━━━━━━━━━)
-  clean = clean.replace(/[━─═─_-]{3,}/g, " ");
-
-  // 3. Quitar emojis, dingbats y símbolos unicode raros
-  clean = clean.replace(/[\u2700-\u27BF]|[\uE000-\uF8FF]|\uD83C[\uDC00-\uDFFF]|\uD83D[\uDC00-\uDFFF]|[\u2011-\u26FF]|\uD83E[\uDD10-\uDDFF]/g, " ");
-
-  // 4. Quitar caracteres especiales de markdown y puntuación tosca
-  clean = clean.replace(/[*_#`\[\]()\-<>|~+=]/g, " ");
-
-  // 5. Convertir formatos de hora
-  clean = clean.replace(/(\d{1,2}):(\d{2})/g, "$1 y $2");
-
-  // 6. Quitar saltos de línea y colapsar espacios múltiples
-  return clean
-    .replace(/\n/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-// Auto-corregir errores de transcripción fonética comunes de Whisper (STT) para Silvania AI
-function correctTranscription(text: string): string {
-  if (!text) return "";
-  let corrected = text;
-  
-  // Reemplazos insensibles a mayúsculas/minúsculas para Spania, Chilpania, chipania, Sylvania, etc.
-  corrected = corrected.replace(/\bsylvania\.ai\b/gi, "silvania.ai");
-  corrected = corrected.replace(/\bsilvania\s+ai\b/gi, "silvania.ai");
-  corrected = corrected.replace(/\bsylvania\s+ai\b/gi, "silvania.ai");
-  corrected = corrected.replace(/\bsylvania\b/gi, "silvania");
-  corrected = corrected.replace(/\bsilbania\b/gi, "silvania");
-  corrected = corrected.replace(/\bspania\b/gi, "silvania");
-  corrected = corrected.replace(/\bchilpania\b/gi, "silvania");
-  corrected = corrected.replace(/\bchipania\b/gi, "silvania");
-  corrected = corrected.replace(/chilpania\.com/gi, "silvania.ai");
-  corrected = corrected.replace(/spania\.ai/gi, "silvania.ai");
-  corrected = corrected.replace(/silvania\.a-i/gi, "silvania.ai");
-  corrected = corrected.replace(/silvania\.a\.i/gi, "silvania.ai");
-  corrected = corrected.replace(/spania for agents/gi, "silvania coreagent");
-  corrected = corrected.replace(/spania core/gi, "silvania core");
-
-  // Correcciones fonéticas frecuentes de Whisper en español para Google Drive
-  corrected = corrected.replace(/\b(en\s+el|al|del|el)\s+(drag|drai|dray|dry|trayo|tray|trai|trall|tralle)\b/gi, "$1 Drive");
-  corrected = corrected.replace(/\b(en\s+el)\s+trayecto\s+(carpeta|archivo|documento|familia|padre|esposa|hijo|madre|silvania)\b/gi, "$1 Drive $2");
-  
-  return corrected;
-}
+// cleanTextForTTS y correctTranscription se importan desde ./services/voice.js (compartidos con WhatsApp Voice)
 
 // Función para escapar caracteres especiales de Telegram Markdown (V1)
 function escapeMarkdown(text: string): string {

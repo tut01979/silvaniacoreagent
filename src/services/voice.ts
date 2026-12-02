@@ -25,6 +25,68 @@ function splitTextIntoChunks(text: string, maxLength: number = 2000): string[] {
   return chunks;
 }
 
+// Limpia texto y enlaces antes de enviarlo al motor TTS (compartido entre Telegram, Widget Web y WhatsApp)
+export function cleanTextForTTS(text: string): string {
+  if (!text) return "";
+  let clean = text.replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, " correo en pantalla ");
+  clean = clean.replace(/\b[a-fA-F0-9]{16}\b/g, " ID en pantalla ");
+  clean = clean.replace(/\b[a-zA-Z0-9_-]{24,}\b/g, " ID en pantalla ");
+  clean = clean.replace(/\b(?:https?:\/\/|www\.)\S+/gi, " abrir enlace ");
+  clean = clean.replace(/[━─═─_-]{3,}/g, " ");
+  clean = clean.replace(/[\u2700-\u27BF]|[\uE000-\uF8FF]|\uD83C[\uDC00-\uDFFF]|\uD83D[\uDC00-\uDFFF]|[\u2011-\u26FF]|\uD83E[\uDD10-\uDDFF]/g, " ");
+  clean = clean.replace(/[*_#`\[\]()\-<>|~+=]/g, " ");
+  clean = clean.replace(/(\d{1,2}):(\d{2})/g, "$1 y $2");
+  return clean
+    .replace(/\n/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// Auto-corregir errores de transcripción fonética comunes de Whisper (STT) para Silvania AI
+export function correctTranscription(text: string): string {
+  if (!text) return "";
+  let corrected = text;
+  corrected = corrected.replace(/\bsylvania\.ai\b/gi, "silvania.ai");
+  corrected = corrected.replace(/\bsilvania\s+ai\b/gi, "silvania.ai");
+  corrected = corrected.replace(/\bsylvania\s+ai\b/gi, "silvania.ai");
+  corrected = corrected.replace(/\bsylvania\b/gi, "silvania");
+  corrected = corrected.replace(/\bsilbania\b/gi, "silvania");
+  corrected = corrected.replace(/\bspania\b/gi, "silvania");
+  corrected = corrected.replace(/\bchilpania\b/gi, "silvania");
+  corrected = corrected.replace(/\bchipania\b/gi, "silvania");
+  corrected = corrected.replace(/chilpania\.com/gi, "silvania.ai");
+  corrected = corrected.replace(/spania\.ai/gi, "silvania.ai");
+  corrected = corrected.replace(/silvania\.a-i/gi, "silvania.ai");
+  corrected = corrected.replace(/silvania\.a\.i/gi, "silvania.ai");
+  corrected = corrected.replace(/spania for agents/gi, "silvania coreagent");
+  corrected = corrected.replace(/spania core/gi, "silvania core");
+  corrected = corrected.replace(/\b(en\s+el|al|del|el)\s+(drag|drai|dray|dry|trayo|tray|trai|trall|tralle)\b/gi, "$1 Drive");
+  corrected = corrected.replace(/\b(en\s+el)\s+trayecto\s+(carpeta|archivo|documento|familia|padre|esposa|hijo|madre|silvania)\b/gi, "$1 Drive $2");
+  return corrected;
+}
+
+// Prepara versión concisa apta para nota de voz si la respuesta escrita es muy extensa
+export function buildVoiceSpeechSummary(text: string, maxChars: number = 480): string {
+  const clean = cleanTextForTTS(text);
+  if (!clean) return "";
+  if (clean.length <= maxChars) return clean;
+
+  const sentences = clean.match(/[^.!?]+[.!?]+/g) || [clean];
+  let summary = "";
+  for (const s of sentences) {
+    const candidate = summary ? `${summary} ${s.trim()}` : s.trim();
+    if (candidate.length <= maxChars - 58) {
+      summary = candidate;
+    } else {
+      break;
+    }
+  }
+  if (!summary) {
+    summary = clean.slice(0, maxChars - 60).replace(/\s+\S*$/, "").trim() + ".";
+  }
+  return `${summary} Te dejo el detalle completo por escrito aquí mismo.`;
+}
+
 export const voiceService = {
   async textToSpeech(text: string, userId: number, voiceChoice?: string): Promise<string[]> {
     if (!fs.existsSync(config.tempDir)) fs.mkdirSync(config.tempDir, { recursive: true });
