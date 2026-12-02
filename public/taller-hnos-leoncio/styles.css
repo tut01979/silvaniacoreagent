@@ -314,98 +314,48 @@ svg {
   flex-shrink: 0;
 }
 
-/* Workshop Photo / Visual Slot */
+/* Workshop Photo / Visual Card (sin texto superpuesto encima de la imagen) */
 .workshop-frame {
-  position: relative;
   border-radius: 20px;
   overflow: hidden;
   border: 1px solid var(--border-strong);
   background: linear-gradient(145deg, #10192b 0%, #09101d 100%);
   box-shadow: 0 26px 60px rgba(0, 0, 0, 0.55);
-  aspect-ratio: 16 / 10;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  padding: 20px;
 }
 
-.workshop-frame img.workshop-photo {
-  position: absolute;
-  inset: 0;
+.workshop-photo-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  background: #0b1220;
+}
+
+.workshop-photo {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  z-index: 1;
-}
-
-.workshop-overlay {
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(circle at 75% 25%, rgba(56, 189, 248, 0.16), transparent 52%),
-    linear-gradient(180deg, rgba(7, 11, 20, 0.2) 0%, rgba(7, 11, 20, 0.88) 100%);
-  z-index: 2;
-  pointer-events: none;
-}
-
-.workshop-svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0.35;
-  z-index: 1;
-}
-
-.workshop-top-badge {
-  position: relative;
-  z-index: 3;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  align-self: flex-start;
-  background: rgba(7, 11, 20, 0.78);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 6px 12px;
-  font-size: 12px;
-  font-weight: 600;
-  color: #e2e8f0;
-}
-
-.workshop-placeholder-center {
-  position: relative;
-  z-index: 3;
-  text-align: center;
-  margin: auto 0;
-  padding: 14px;
-}
-
-.workshop-placeholder-center strong {
+  object-position: center 46%;
   display: block;
-  font-size: 16px;
-  color: #f8fafc;
-  letter-spacing: 0.02em;
 }
 
-.workshop-placeholder-center span {
-  display: block;
-  font-size: 12.5px;
-  color: var(--text-muted);
-  margin-top: 4px;
-}
-
-.workshop-bottom-bar {
-  position: relative;
-  z-index: 3;
+.workshop-meta-bar {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 8px 14px;
+  padding: 13px 18px;
   font-size: 12.5px;
   color: #cbd5e1;
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
-  padding-top: 12px;
+  background: rgba(11, 18, 32, 0.96);
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.workshop-meta-bar strong {
+  color: #fff;
 }
 
 /* Sections */
