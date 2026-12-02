@@ -118,6 +118,193 @@ function escapeSheetTabName(title: string): string {
   return `'${String(title || "Hoja 1").replace(/'/g, "''")}'`;
 }
 
+const LEAD_COL_WIDTHS = [175, 225, 120, 95, 150, 115, 245, 310, 260];
+const LEAD_BORDER_COLOR = { red: 203 / 255, green: 213 / 255, blue: 225 / 255 };
+const LEAD_BORDER = { style: "SOLID", width: 1, color: LEAD_BORDER_COLOR };
+
+export function buildLeadsSheetVisualStyleRequests(sheetId: number, totalRows: number): any[] {
+  const safeRows = Math.max(totalRows, 2);
+  const colCount = LEADS_SHEET_HEADERS.length; // 9 (A..I)
+
+  const requests: any[] = [
+    // Congelar cabecera fila 1
+    {
+      updateSheetProperties: {
+        properties: { sheetId, gridProperties: { frozenRowCount: 1 } },
+        fields: "gridProperties.frozenRowCount",
+      },
+    },
+    // Fila 1 (A1:I1): cabecera corporativa Silvania uniforme (#1a365d, blanco negrita centrado)
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: colCount },
+        cell: {
+          userEnteredFormat: {
+            backgroundColor: { red: 26 / 255, green: 54 / 255, blue: 93 / 255 },
+            horizontalAlignment: "CENTER",
+            verticalAlignment: "MIDDLE",
+            wrapStrategy: "WRAP",
+            textFormat: {
+              foregroundColor: { red: 1, green: 1, blue: 1 },
+              fontFamily: "Arial",
+              fontSize: 10,
+              bold: true,
+            },
+          },
+        },
+        fields: "userEnteredFormat(backgroundColor,horizontalAlignment,verticalAlignment,wrapStrategy,textFormat)",
+      },
+    },
+    {
+      updateDimensionProperties: {
+        range: { sheetId, dimension: "ROWS", startIndex: 0, endIndex: 1 },
+        properties: { pixelSize: 38 },
+        fields: "pixelSize",
+      },
+    },
+    // Datos A..G: alineación vertical, CLIP limpio, fuente uniforme Arial 10pt sin negrita
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: safeRows, startColumnIndex: 0, endColumnIndex: 7 },
+        cell: {
+          userEnteredFormat: {
+            horizontalAlignment: "LEFT",
+            verticalAlignment: "MIDDLE",
+            wrapStrategy: "CLIP",
+            textFormat: {
+              foregroundColor: { red: 30 / 255, green: 41 / 255, blue: 59 / 255 },
+              fontFamily: "Arial",
+              fontSize: 10,
+              bold: false,
+            },
+          },
+        },
+        fields: "userEnteredFormat(horizontalAlignment,verticalAlignment,wrapStrategy,textFormat)",
+      },
+    },
+    // Columnas H..I (URLs Calendar y Meet): misma fuente y CLIP pero conservando color azul de hipervínculo
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: safeRows, startColumnIndex: 7, endColumnIndex: colCount },
+        cell: {
+          userEnteredFormat: {
+            horizontalAlignment: "LEFT",
+            verticalAlignment: "MIDDLE",
+            wrapStrategy: "CLIP",
+            textFormat: {
+              fontFamily: "Arial",
+              fontSize: 10,
+              bold: false,
+            },
+          },
+        },
+        fields: "userEnteredFormat(horizontalAlignment,verticalAlignment,wrapStrategy,textFormat.fontFamily,textFormat.fontSize,textFormat.bold)",
+      },
+    },
+    // Columna C: Fecha Cita YYYY-MM-DD centrada
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: safeRows, startColumnIndex: 2, endColumnIndex: 3 },
+        cell: {
+          userEnteredFormat: {
+            horizontalAlignment: "CENTER",
+            numberFormat: { type: "DATE", pattern: "yyyy-mm-dd" },
+          },
+        },
+        fields: "userEnteredFormat(horizontalAlignment,numberFormat)",
+      },
+    },
+    // Columna D: Hora Cita HH:mm centrada
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: safeRows, startColumnIndex: 3, endColumnIndex: 4 },
+        cell: {
+          userEnteredFormat: {
+            horizontalAlignment: "CENTER",
+            numberFormat: { type: "TIME", pattern: "hh:mm" },
+          },
+        },
+        fields: "userEnteredFormat(horizontalAlignment,numberFormat)",
+      },
+    },
+    // Columnas E..F (Canal de Origen, Voz): centradas
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: safeRows, startColumnIndex: 4, endColumnIndex: 6 },
+        cell: { userEnteredFormat: { horizontalAlignment: "CENTER" } },
+        fields: "userEnteredFormat.horizontalAlignment",
+      },
+    },
+    // Altura uniforme para todas las filas de datos (evita filas gigantes con URLs envueltas)
+    {
+      updateDimensionProperties: {
+        range: { sheetId, dimension: "ROWS", startIndex: 1, endIndex: safeRows },
+        properties: { pixelSize: 34 },
+        fields: "pixelSize",
+      },
+    },
+    // Bordes limpios y homogéneos en toda la tabla A1:I{safeRows}
+    {
+      updateBorders: {
+        range: { sheetId, startRowIndex: 0, endRowIndex: safeRows, startColumnIndex: 0, endColumnIndex: colCount },
+        top: LEAD_BORDER,
+        bottom: LEAD_BORDER,
+        left: LEAD_BORDER,
+        right: LEAD_BORDER,
+        innerHorizontal: LEAD_BORDER,
+        innerVertical: LEAD_BORDER,
+      },
+    },
+  ];
+
+  // Cebra alterna limpia (#FFFFFF / #F7FAFC) en todas las filas de datos
+  for (let r = 1; r < safeRows; r++) {
+    const bg = r % 2 === 1
+      ? { red: 1, green: 1, blue: 1 }
+      : { red: 247 / 255, green: 250 / 255, blue: 252 / 255 };
+    requests.push({
+      repeatCell: {
+        range: { sheetId, startRowIndex: r, endRowIndex: r + 1, startColumnIndex: 0, endColumnIndex: colCount },
+        cell: { userEnteredFormat: { backgroundColor: bg } },
+        fields: "userEnteredFormat.backgroundColor",
+      },
+    });
+  }
+
+  // Anchos de columna proporcionados (A..I)
+  for (let c = 0; c < LEAD_COL_WIDTHS.length; c++) {
+    requests.push({
+      updateDimensionProperties: {
+        range: { sheetId, dimension: "COLUMNS", startIndex: c, endIndex: c + 1 },
+        properties: { pixelSize: LEAD_COL_WIDTHS[c] },
+        fields: "pixelSize",
+      },
+    });
+  }
+
+  return requests;
+}
+
+export async function applyLeadsSheetVisualStyle(
+  sheets: any,
+  spreadsheetId: string,
+  sheetId: number,
+  totalRows: number
+): Promise<void> {
+  if (!sheets?.spreadsheets?.batchUpdate || typeof sheets.spreadsheets.batchUpdate !== "function") {
+    return;
+  }
+  try {
+    const requests = buildLeadsSheetVisualStyleRequests(sheetId, totalRows);
+    await sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: { requests },
+    });
+  } catch (styleErr: any) {
+    console.warn("⚠️ [LeadsSheet] No se pudo aplicar formato visual homogéneo:", styleErr?.message || styleErr);
+  }
+}
+
 /**
  * Registra automáticamente una fila en la Sheet canónica "Leads y Citas Agendadas"
  * manteniendo idempotencia por eventId (columna G) y migración suave de columna I ("Link Meet").
@@ -171,12 +358,14 @@ export async function appendLeadRow(
       sheets = google.sheets({ version: "v4", auth });
     }
 
-    // 1. Obtener nombre real de la primera pestaña sin asumir "Hoja 1" o "Sheet1"
+    // 1. Obtener nombre e ID reales de la primera pestaña sin asumir "Hoja 1" o "Sheet1"
     const meta = await sheets.spreadsheets.get({
       spreadsheetId,
       fields: "spreadsheetId,properties.title,sheets(properties(sheetId,title))",
     });
-    const firstTabTitle = meta?.data?.sheets?.[0]?.properties?.title || "Hoja 1";
+    const firstSheetProps = meta?.data?.sheets?.[0]?.properties;
+    const firstTabTitle = firstSheetProps?.title || "Hoja 1";
+    const firstSheetId = Number(firstSheetProps?.sheetId ?? 0);
     const safeTab = escapeSheetTabName(firstTabTitle);
 
     // 2. Lectura actual A1:I (cabeceras + filas existentes para idempotencia y primera fila vacía)
@@ -234,12 +423,22 @@ export async function appendLeadRow(
       }
     }
 
+    const rawFecha = String(lead.fechaCita || "").trim();
+    const rawHora = String(lead.horaCita || "").trim();
+    const normFecha = /^\d{4}-\d{2}-\d{2}$/.test(rawFecha)
+      ? rawFecha
+      : extractMadridDateAndTime(rawFecha).fechaCita;
+    const normHoraMatch = rawHora.match(/^(\d{1,2}):(\d{2})/);
+    const normHora = normHoraMatch
+      ? `${normHoraMatch[1].padStart(2, "0")}:${normHoraMatch[2]}`
+      : extractMadridDateAndTime(rawFecha).horaCita;
+
     const targetRowNumber = Math.max(2, lastNonEmptyIdx + 2);
     const newRowValues = [
       String(lead.nombre || "").trim(),
       String(lead.email || "").trim(),
-      String(lead.fechaCita || "").trim(),
-      String(lead.horaCita || "").trim(),
+      normFecha,
+      normHora,
       String(lead.canalOrigen || "Widget Web").trim(),
       String(lead.voz || "").trim(),
       cleanEventId,
@@ -260,6 +459,9 @@ export async function appendLeadRow(
         data: batchData,
       },
     });
+
+    // 6. Mantener estructura visual homogénea (cabecera I1, bordes, zebra, anchos, alturas y formato YYYY-MM-DD / HH:mm)
+    await applyLeadsSheetVisualStyle(sheets, spreadsheetId, firstSheetId, targetRowNumber);
 
     console.log(
       `📊 [LeadsSheet] Fila ${targetRowNumber} añadida en '${firstTabTitle}' (${spreadsheetId}) ` +
