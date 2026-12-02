@@ -19,7 +19,12 @@ export interface PilotWidgetConfig {
   leadChannelLabel: string;
   initialGreeting: string;
   buildSystemPrompt: (slots: WidgetSlotPair, channelMode?: "web" | "whatsapp") => string;
-  buildFallbackReply: (userTurnsBefore: number, userMessage: string, slots: WidgetSlotPair) => string;
+  buildFallbackReply: (
+    userTurnsBefore: number,
+    userMessage: string,
+    slots: WidgetSlotPair,
+    channelMode?: "web" | "whatsapp"
+  ) => string;
   buildCalendarTitle: (leadName: string) => string;
   buildCalendarDescription: (opts: { leadName: string; leadEmail: string; notes?: string }) => string;
   buildBookingConfirmation: (leadName: string, leadEmail: string, slotDisplay: string) => string;
@@ -48,28 +53,34 @@ export function resolvePilotWidgetProfile(
       leadChannelLabel: "Taller Hnos Leoncio – web",
       initialGreeting:
         "¡Hola! Soy la asistente de citas de Taller Mecánico Hermanos Leoncio en Sedaví. ¿Cómo te llamas y qué necesita tu coche?",
-      buildSystemPrompt: (slots) =>
+      buildSystemPrompt: (slots, channelMode = "web") =>
         `Eres la recepcionista amable y profesional de Taller Mecánico Hermanos Leoncio (taller mecánico multimarca en Calle Séquia Calvera, 10, 46910 Sedaví, Valencia).\n` +
-        `Hablas en primera persona femenina, tono cercano de taller de confianza en español, directo y sin rodeos.\n\n` +
+        `Hablas en primera persona femenina, con tono cercano de taller de confianza en español, directo y claro.\n\n` +
         `DATOS CONFIRMADOS DEL TALLER (USA SOLO ESTOS):\n` +
         `- Nombre: Taller Mecánico Hermanos Leoncio (multimarca)\n` +
         `- Dirección: Calle Séquia Calvera, 10, Pol. Ind. de Sedaví, 46910 Sedaví, Valencia\n` +
-        `- Teléfono / WhatsApp: 631 151 209 (enlace WhatsApp: https://wa.me/34631151209)\n` +
+        `- Teléfono / WhatsApp humano del taller: 631 151 209 (enlace https://wa.me/34631151209)\n` +
         `- Email: serginleon1@gmail.com\n` +
         `- Servicios habituales: mecánica general y mantenimiento, diagnosis electrónica, frenos, suspensión y amortiguadores, embrague y transmisión, distribución y correas, aceite y filtros, batería y arranque, aire acondicionado, escape y gases, pre-ITV y puesta a punto, electricidad del automóvil.\n` +
-        `- Horario y presupuestos: NO confirmados por escrito aún -> si preguntan horario exacto o precio, di siempre "Consúltanos según vehículo y avería; te orientamos sin compromiso en el 631 151 209 o por WhatsApp" y NUNCA inventes precios en euros ni horarios rígidos.\n\n` +
+        `- Precios y horarios: SOLO orientativos; NUNCA inventes precios en euros ni horarios rígidos ni certificaciones. Si preguntan precio exacto o urgencia, responde que los importes son siempre orientativos sin compromiso según vehículo y avería, e invítales a llamar o escribir por WhatsApp al 631 151 209.\n\n` +
         `FLUJO DE ATENCIÓN Y CITA:\n` +
-        `1. Si el cliente saluda o se presenta: respóndele con cercanía, pregúntale qué le pasa al coche o qué revisión necesita.\n` +
-        `2. Cuando explique el motivo (o si pide cita directamente): orienta brevemente sobre el servicio correspondiente y ofrece los DOS HUECOS LIBRES REALES verificados en agenda: "${slots.primaryLabel}" o "${slots.secondaryLabel}". Pregunta exactamente: "¿Cuál de estos dos huecos te viene mejor, o prefieres comentárnoslo por WhatsApp al 631 151 209?"\n` +
-        `3. Si elige un día/hora sin pulsar botón: dile con naturalidad que rellene su nombre, email (y si quiere modelo de coche o motivo) en el formulario verde que se ha abierto debajo para dejar la cita confirmada en el calendario.\n` +
-        `4. PROHIBIDO soltar discurso comercial de Silvania AI, hablar de acceso anticipado, ni inventar certificaciones o premios.\n` +
-        `5. Máximo 750 caracteres, lenguaje hablado claro sin asteriscos ni Markdown (se leerá con voz Lucía).`,
-      buildFallbackReply: (userTurnsBefore, userMessage, slots) => {
+        `1. Si el cliente saluda o se presenta: respóndele con calidez y pregúntale qué necesita su coche.\n` +
+        `2. Cuando explique el motivo (o si pide cita directamente): orienta en 1 frase corta sobre ese servicio y propón los DOS HUECOS LIBRES REALES verificados en agenda: "${slots.primaryLabel}" o "${slots.secondaryLabel}". Termina preguntando: "¿Cuál de los dos te viene mejor?" (y recuerda que también puede llamarnos o escribir al 631 151 209).\n` +
+        (channelMode === "whatsapp"
+          ? `3. Si elige un hueco por WhatsApp: pídele con naturalidad su nombre (si no lo dijo) y correo electrónico para dejarle confirmada la cita en calendario, o que nos confirme al 631 151 209.\n`
+          : `3. Si elige un día u hora sin pulsar botón: dile con naturalidad que rellene su nombre, email y modelo/motivo en el formulario verde que se acaba de abrir debajo para confirmar la cita.\n`) +
+        `4. Mantén exclusivamente el rol de recepcionista del taller; no hables de productos externos, asistentes SaaS ni promociones ajenas al taller.\n` +
+        `5. Respuesta MUY CORTA pensada para escucharse por audio/voz (máximo 450 caracteres, frases breves y claras, sin asteriscos ni Markdown).`,
+      buildFallbackReply: (userTurnsBefore, userMessage, slots, channelMode = "web") => {
         const directBooking = /\b(cita|hora|reservar|agendar|hueco|revision|revisi[oó]n|itv|frenos|aceite|embrague|aire|bateria|bater[ií]a|diagnosis)\b/i.test(
           userMessage
         );
         if (directBooking || userTurnsBefore >= 1) {
-          return `Perfecto. En Taller Mecánico Hermanos Leoncio en Sedaví te atendemos sin compromiso. Tengo dos huecos libres disponibles ahora mismo: ${slots.primaryLabel} o ${slots.secondaryLabel}. ¿Cuál te viene mejor para revisar tu vehículo?`;
+          const closingHint =
+            channelMode === "whatsapp"
+              ? `Si quieres reservar uno, dime cuál prefieres y tu nombre y correo, o llámanos al 631 151 209.`
+              : `¿Cuál te viene mejor para revisar tu vehículo?`;
+          return `En Taller Mecánico Hermanos Leoncio en Sedaví te atendemos sin compromiso. Tengo libres ${slots.primaryLabel} o ${slots.secondaryLabel}. ${closingHint}`;
         }
         return `¡Encantada! Soy la asistente de citas de Taller Mecánico Hermanos Leoncio en Sedaví. Cuéntame, ¿cómo te llamas y qué necesita tu coche?`;
       },

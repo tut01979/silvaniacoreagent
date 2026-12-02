@@ -62,6 +62,7 @@ export interface PendingLeadReply {
   chatId: number;
   unipileChatId?: string;
   accountId?: string;
+  pilotAgentId?: string;
   inboundWasAudio?: boolean;
   channel?: string;
   proposedSlotStart?: string;
@@ -717,15 +718,25 @@ export const leadSetter = {
     const slotTimes = computeMadridSlotIsoRange(rawSlotStart, 30);
 
     const prof = agentProfilesService.getCachedSetterProfile(ownerUserId);
-    const isSilvania = reply.isSilvaniaIdentity ?? isSilvaniaSetterIdentity(prof);
+    const isLeoncioPilot = reply.pilotAgentId === "taller-leoncio";
+    const leoncioProfile = isLeoncioPilot ? resolvePilotWidgetProfile("taller-leoncio", ownerUserId) : null;
+    const isSilvania = !isLeoncioPilot && (reply.isSilvaniaIdentity ?? isSilvaniaSetterIdentity(prof));
     const channelUpper = String(reply.channel || "WHATSAPP").toUpperCase();
     const calBrand = isSilvania
       ? "Acceso Anticipado Silvania AI"
       : `Reunión ${prof.companyName || "Silvania AI"}`;
-    const eventTitle = `${calBrand} - ${reply.leadName}`;
-    const eventDesc = isSilvania
-      ? `Sesión de validación y acceso anticipado agendada vía Setter ${channelUpper}.\nParticipante: ${reply.leadName}\nEmail: ${leadEmail || "No facilitado (WhatsApp)"}`
-      : `Reunión breve con ${prof.companyName || "nuestro equipo"} junto a ${reply.leadName} (${reply.leadRole}).\nOrigen: Setter IA (${channelUpper}).`;
+    const eventTitle = leoncioProfile
+      ? leoncioProfile.buildCalendarTitle(reply.leadName)
+      : `${calBrand} - ${reply.leadName}`;
+    const eventDesc = leoncioProfile
+      ? leoncioProfile.buildCalendarDescription({
+          leadName: reply.leadName,
+          leadEmail: leadEmail || "No facilitado (WhatsApp)",
+          notes: `Canal: ${channelUpper}`,
+        })
+      : isSilvania
+        ? `Sesión de validación y acceso anticipado agendada vía Setter ${channelUpper}.\nParticipante: ${reply.leadName}\nEmail: ${leadEmail || "No facilitado (WhatsApp)"}`
+        : `Reunión breve con ${prof.companyName || "nuestro equipo"} junto a ${reply.leadName} (${reply.leadRole}).\nOrigen: Setter IA (${channelUpper}).`;
 
     // Verificar antes de reservar que el hueco siga realmente libre en Calendar
     try {
@@ -781,15 +792,19 @@ export const leadSetter = {
     let sheetError: string | undefined;
     const isOwnerAdmin = agentProfilesService.isAdminUser(ownerUserId);
 
-    if (isSilvania || isOwnerAdmin) {
+    if (isLeoncioPilot || isSilvania || isOwnerAdmin) {
       const sheetRes = await appendLeadRow(
         {
           nombre: reply.leadName,
           email: leadEmail || "No facilitado (WhatsApp)",
           fechaCita: slotTimes.fechaCita,
           horaCita: slotTimes.horaCita,
-          canalOrigen: channelUpper === "WHATSAPP" ? "WhatsApp Silvania" : `Setter ${channelUpper}`,
-          voz: channelUpper === "WHATSAPP" ? "WhatsApp IA" : channelUpper,
+          canalOrigen: leoncioProfile
+            ? leoncioProfile.leadChannelLabel
+            : channelUpper === "WHATSAPP"
+              ? "WhatsApp Silvania"
+              : `Setter ${channelUpper}`,
+          voz: isLeoncioPilot ? "Taller Leoncio IA" : channelUpper === "WHATSAPP" ? "WhatsApp IA" : channelUpper,
           eventId: calRes.eventId,
           eventLink: calRes.eventLink,
           meetLink: calRes.meetLink,
@@ -854,6 +869,7 @@ export const leadSetter = {
       chosenSlot?: { start: string; label: string } | null;
       leadEmail?: string;
       hasHumanName?: boolean;
+      pilotAgentId?: string;
     }
   ): Promise<string> {
     const slot1 = slots?.primaryLabel || "mañana a las 10:30";
@@ -902,7 +918,35 @@ export const leadSetter = {
     try {
       let messagesForLlm: Array<{ role: "system" | "user" | "assistant"; content: string }>;
 
-      if (isWhatsApp && isSilvania) {
+      if (extra?.pilotAgentId === "taller-leoncio") {
+        // Piloto Taller Hermanos Leoncio: recepcionista del taller, cero pitch de Silvania/CoreAgent
+        const leoncioWidget = resolvePilotWidgetProfile("taller-leoncio", 0);
+        const leoncioPrompt = leoncioWidget.buildSystemPrompt(
+          {
+            primaryStart: slots?.primaryStart || "",
+            primaryLabel: slot1,
+            secondaryStart: slots?.secondaryStart || "",
+            secondaryLabel: slot2,
+          },
+          isWhatsApp ? "whatsapp" : "web"
+        );
+        const stateInfo =
+          `\nESTADO DETECTADO:\n` +
+          `- Nombre: ${extra?.hasHumanName ? leadName : "aún no facilitado"}\n` +
+          `- Hueco de interés: ${extra?.chosenSlot ? `"${extra.chosenSlot.label}"` : "ninguno todavía"}\n` +
+          `- Email: ${extra?.leadEmail || "ninguno todavía"}`;
+        const formattedHist = priorHistory.map((m) => ({
+          role: (m.sender === "me" ? "assistant" : "user") as "assistant" | "user",
+          content: m.text,
+        }));
+        messagesForLlm = [
+          { role: "system", content: `${leoncioPrompt}${stateInfo}` },
+          ...(formattedHist.length === 0
+            ? [{ role: "assistant" as const, content: leoncioWidget.initialGreeting }]
+            : formattedHist),
+          { role: "user", content: messageText },
+        ];
+      } else if (isWhatsApp && isSilvania) {
         // Reutiliza exactamente el mismo cerebro conversacional del widget Silvania (Lucía / chat + voz)
         const silvaniaWidget = resolvePilotWidgetProfile("silvania", 0);
         const widgetPrompt = silvaniaWidget.buildSystemPrompt(
@@ -980,6 +1024,21 @@ export const leadSetter = {
       console.warn("⚠️ Falló llamada a LLM para respuesta sugerida, usando fallback contextual:", err.message);
     }
 
+    if (extra?.pilotAgentId === "taller-leoncio") {
+      const leoncioWidget = resolvePilotWidgetProfile("taller-leoncio", 0);
+      return leoncioWidget.buildFallbackReply(
+        leadTurns - 1,
+        messageText,
+        {
+          primaryStart: slots?.primaryStart || "",
+          primaryLabel: slot1,
+          secondaryStart: slots?.secondaryStart || "",
+          secondaryLabel: slot2,
+        },
+        isWhatsApp ? "whatsapp" : "web"
+      );
+    }
+
     if (isWhatsApp && isSilvania) {
       if (extra?.chosenSlot && !extra?.leadEmail) {
         return `¡Genial! Para dejarte reservado el ${extra.chosenSlot.label} y enviarte la invitación con el enlace real de Google Meet, ¿cuál es tu correo electrónico?`;
@@ -1016,6 +1075,7 @@ export const leadSetter = {
     customSuggestedReply?: string;
     unipileChatId?: string;
     accountId?: string;
+    pilotAgentId?: string;
     inboundWasAudio?: boolean;
     channel?: string;
   }): Promise<PendingLeadReply> {
@@ -1065,6 +1125,7 @@ export const leadSetter = {
         chosenSlot,
         leadEmail: leadEmail || undefined,
         hasHumanName: nameInfo.hasHumanName,
+        pilotAgentId: opts.pilotAgentId,
       }
     );
 
@@ -1081,6 +1142,7 @@ export const leadSetter = {
       chatId: opts.chatId,
       unipileChatId: opts.unipileChatId,
       accountId: opts.accountId,
+      pilotAgentId: opts.pilotAgentId,
       inboundWasAudio: opts.inboundWasAudio,
       channel: opts.channel,
       proposedSlotStart: slots.primaryStart,

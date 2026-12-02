@@ -882,15 +882,28 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
         : sttRes.text;
     }
 
+    const pilotLeoncioAccountId = (process.env.TALLER_LEONCIO_UNIPILE_ACCOUNT_ID || "").trim();
+    const pilotLeoncioUserId = Number.parseInt(String(process.env.TALLER_LEONCIO_USER_ID || "").trim(), 10) || 0;
+    const rawAgentHint = String(req.query?.agentId || req.body?.agentId || "").trim().toLowerCase();
+    const pilotAgentId =
+      rawAgentHint === "taller-leoncio" ||
+      (pilotLeoncioAccountId && parsed.accountId === pilotLeoncioAccountId) ||
+      (pilotLeoncioUserId > 0 && targetUserId === pilotLeoncioUserId)
+        ? "taller-leoncio"
+        : undefined;
+
     const { leadSetter } = await import("./services/leadSetter.js");
     const pending = await leadSetter.createPendingLeadReply({
       leadName: parsed.senderName,
-      leadRole: parsed.senderRole || (parsed.provider === "WHATSAPP" ? "Contacto WhatsApp" : "Profesional B2B"),
+      leadRole: pilotAgentId === "taller-leoncio"
+        ? "Cliente Taller (WhatsApp)"
+        : parsed.senderRole || (parsed.provider === "WHATSAPP" ? "Contacto WhatsApp" : "Profesional B2B"),
       leadProfileUrl: parsed.senderProfileUrl,
       messageText: effectiveText,
       chatId: targetUserId,
       unipileChatId: parsed.chatId,
       accountId: parsed.accountId,
+      pilotAgentId,
       inboundWasAudio,
       channel: parsed.provider,
     });
@@ -898,6 +911,7 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
     trackEvent(ANALYTICS_EVENTS.UNIPILE_LEAD_INBOUND, "modules", targetUserId, {
       channel: parsed.provider,
       accountId: parsed.accountId || "",
+      pilotAgentId: pilotAgentId || "silvania",
       inboundWasAudio,
       leadName: String(parsed.senderName || "").slice(0, 60)
     });
@@ -906,6 +920,7 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
       pendingId: pending.id,
       userId: targetUserId,
       channel: parsed.provider,
+      pilotAgentId: pilotAgentId || "silvania",
       inboundWasAudio,
       mode: leadSetter.getSetterMode(targetUserId)
     });
@@ -935,6 +950,42 @@ app.post("/api/widget/open", rateLimiter(60, 60000), express.json(), (req: any, 
     });
   } catch {}
   return res.json({ ok: true });
+});
+
+// Transcripción STT de audio del Widget Web para navegadores sin Web SpeechRecognition (ej. iOS Safari)
+app.post("/api/widget/stt", rateLimiter(30, 60000), express.json({ limit: "6mb" }), async (req: any, res: any) => {
+  let tmpPath = "";
+  try {
+    const { audioBase64, mimeType } = req.body || {};
+    const raw = String(audioBase64 || "").trim();
+    if (!raw) {
+      return res.status(400).json({ success: false, error: "Falta audio." });
+    }
+    const base64Body = raw.includes(",") ? raw.split(",")[1] || "" : raw;
+    const buffer = Buffer.from(base64Body, "base64");
+    if (!buffer.length || buffer.length > 5 * 1024 * 1024) {
+      return res.status(400).json({ success: false, error: "Audio vacío o demasiado grande." });
+    }
+
+    const { resolveAudioExtension } = await import("./services/whatsappVoice.js");
+    const ext = resolveAudioExtension(mimeType || "audio/webm");
+    if (!fs.existsSync(config.tempDir)) fs.mkdirSync(config.tempDir, { recursive: true });
+    tmpPath = path.join(config.tempDir, `widget_stt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}${ext}`);
+    fs.writeFileSync(tmpPath, buffer);
+
+    const rawText = String((await llmService.transcribe(tmpPath)) || "").trim();
+    const cleaned = correctTranscription(rawText).trim();
+    if (!cleaned || /^no pude entender el mensaje de voz\.?$/i.test(cleaned)) {
+      return res.status(422).json({ success: false, error: "Audio no inteligible." });
+    }
+    return res.json({ success: true, text: cleaned });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || "Error STT widget" });
+  } finally {
+    try {
+      if (tmpPath && fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+  }
 });
 
 // Consulta directa de huecos libres reales en Google Calendar para widget / landings piloto (sin crear motor paralelo)
@@ -991,7 +1042,7 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
 
     const { leadSetter } = await import("./services/leadSetter.js");
     const slots = await leadSetter.getSuggestedCalendarSlots(pilot.calendarOwnerUserId);
-    const systemPrompt = pilot.buildSystemPrompt(slots);
+    const systemPrompt = pilot.buildSystemPrompt(slots, "web");
 
     const rawHistory = Array.isArray(history)
       ? history
@@ -1024,7 +1075,7 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
 
     if (!replyText) {
       const userTurnsBefore = formattedHistory.filter((m) => m.role === "user").length;
-      replyText = pilot.buildFallbackReply(userTurnsBefore, userMessage, slots);
+      replyText = pilot.buildFallbackReply(userTurnsBefore, userMessage, slots, "web");
     }
 
     const normUser = userMessage.toLowerCase();
@@ -1034,7 +1085,7 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
     const time1 = (slots.primaryLabel.match(/\b(\d{2}:\d{2})\b/) || [])[1] || "10:30";
     const time2 = (slots.secondaryLabel.match(/\b(\d{2}:\d{2})\b/) || [])[1] || "16:30";
     const historyMentionedSlots = formattedHistory.some(
-      (m) => m.role === "assistant" && (/huecos disponibles/i.test(m.content) || m.content.includes(day1Word) || m.content.includes(day2Word))
+      (m) => m.role === "assistant" && (/huecos|tengo libres|te viene mejor/i.test(m.content) || m.content.includes(day1Word) || m.content.includes(day2Word))
     );
 
     let autoOpenSlot: { start: string; label: string } | null = null;
@@ -1057,9 +1108,10 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
     const wantsBooking =
       Boolean(autoOpenSlot) ||
       /cita|reuni[oó]n|demo|agendar|agenda|reservar|hueco|horario|llamar|llamada/i.test(userMessage) ||
-      /huecos disponibles|cu[aá]l te viene mejor|cu[aá]l te encaja/i.test(replyText) ||
+      /huecos disponibles|tengo libres|cu[aá]l te viene mejor|cu[aá]l te encaja|cu[aá]l de los dos/i.test(replyText) ||
       replyText.includes(slots.primaryLabel) ||
-      replyText.includes(slots.secondaryLabel);
+      replyText.includes(slots.secondaryLabel) ||
+      (replyText.includes(time1) && replyText.includes(time2));
 
     const voiceChoice = String(voice || "Lucia").trim() || "Lucia";
     let audioUrls: string[] = [];

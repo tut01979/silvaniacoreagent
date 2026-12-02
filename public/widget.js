@@ -449,8 +449,11 @@
     if (e.key === "Enter") sendMessage(inputEl.value);
   };
 
-  // Speech Recognition (Browser Mic)
+  // Speech Input (SpeechRecognition nativo o fallback universal MediaRecorder -> /api/widget/stt para iOS Safari/Firefox)
   var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var canMediaRecord = Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+  var defaultPlaceholder = inputEl.placeholder;
+
   if (SpeechRecognition) {
     var recognition = new SpeechRecognition();
     recognition.lang = "es-ES";
@@ -464,10 +467,15 @@
     recognition.onend = function () {
       state.isListening = false;
       micBtn.classList.remove("sv-recording");
+      inputEl.placeholder = defaultPlaceholder;
     };
-    recognition.onerror = function () {
+    recognition.onerror = function (err) {
       state.isListening = false;
       micBtn.classList.remove("sv-recording");
+      inputEl.placeholder = defaultPlaceholder;
+      if (err && (err.error === "not-allowed" || err.error === "service-not-allowed")) {
+        addMessageBubble("assistant", "Permite el acceso al micrófono en tu navegador o escribe tu consulta aquí abajo.");
+      }
     };
 
     micBtn.onclick = function () {
@@ -478,8 +486,90 @@
         state.audioEl.onended = null;
         state.isListening = true;
         micBtn.classList.add("sv-recording");
-        recognition.start();
+        inputEl.placeholder = "🎤 Escuchando... habla ahora";
+        try {
+          recognition.start();
+        } catch (e) {
+          state.isListening = false;
+          micBtn.classList.remove("sv-recording");
+          inputEl.placeholder = defaultPlaceholder;
+        }
       }
+    };
+  } else if (canMediaRecord) {
+    var activeRecorder = null;
+    var activeChunks = [];
+    var activeStream = null;
+
+    function stopMediaStream() {
+      if (activeStream) {
+        try { activeStream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+        activeStream = null;
+      }
+    }
+
+    micBtn.onclick = function () {
+      if (state.isListening && activeRecorder) {
+        try { activeRecorder.stop(); } catch (e) {}
+        return;
+      }
+      state.audioEl.pause();
+      state.audioEl.onended = null;
+      navigator.mediaDevices.getUserMedia({ audio: true })
+        .then(function (stream) {
+          activeStream = stream;
+          activeChunks = [];
+          var rec = new MediaRecorder(stream);
+          activeRecorder = rec;
+          rec.ondataavailable = function (ev) {
+            if (ev.data && ev.data.size > 0) activeChunks.push(ev.data);
+          };
+          rec.onstop = function () {
+            state.isListening = false;
+            micBtn.classList.remove("sv-recording");
+            inputEl.placeholder = defaultPlaceholder;
+            stopMediaStream();
+            if (!activeChunks.length) return;
+            var blob = new Blob(activeChunks, { type: rec.mimeType || "audio/webm" });
+            if (blob.size > 5 * 1024 * 1024) {
+              addMessageBubble("assistant", "El audio es demasiado largo. Intenta una frase más corta o escríbenos.");
+              return;
+            }
+            var reader = new FileReader();
+            reader.onloadend = function () {
+              showTyping();
+              fetch(baseUrl + "/api/widget/stt", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ audioBase64: reader.result, mimeType: blob.type || "audio/webm" })
+              })
+                .then(function (r) { return r.json(); })
+                .then(function (stt) {
+                  hideTyping();
+                  if (stt && stt.success && stt.text) {
+                    sendMessage(stt.text);
+                  } else {
+                    addMessageBubble("assistant", "No pude entender bien el audio. ¿Puedes repetirlo o escribirlo?");
+                  }
+                })
+                .catch(function () {
+                  hideTyping();
+                  addMessageBubble("assistant", "No se pudo transcribir el audio ahora. Escríbenos por favor.");
+                });
+            };
+            reader.readAsDataURL(blob);
+          };
+          state.isListening = true;
+          micBtn.classList.add("sv-recording");
+          inputEl.placeholder = "🎤 Grabando... pulsa de nuevo al terminar";
+          rec.start();
+        })
+        .catch(function () {
+          state.isListening = false;
+          micBtn.classList.remove("sv-recording");
+          inputEl.placeholder = defaultPlaceholder;
+          addMessageBubble("assistant", "Permite el acceso al micrófono en tu navegador o escribe tu consulta aquí abajo.");
+        });
     };
   } else {
     micBtn.style.display = "none";
