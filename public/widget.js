@@ -22,6 +22,14 @@
   var agentId = (currentScript && currentScript.getAttribute("data-agent-id")) || "silvania";
   var defaultVoice = (currentScript && currentScript.getAttribute("data-voice")) || "Lucia";
   var widgetTitle = (currentScript && currentScript.getAttribute("data-title")) || "Habla con Silvania";
+  var widgetBrand = (currentScript && currentScript.getAttribute("data-brand")) || "Silvania AI";
+  var widgetSubtitle = (currentScript && currentScript.getAttribute("data-subtitle")) || "👩 Voz: Lucía · En línea";
+  var widgetAvatar = (currentScript && currentScript.getAttribute("data-avatar")) || "S";
+  var widgetWelcome = (currentScript && currentScript.getAttribute("data-welcome")) || "¡Hola! Soy Silvania. ¿Con quién tengo el gusto?";
+  var widgetPlaceholder = (currentScript && currentScript.getAttribute("data-placeholder")) || "Escribe o habla con Silvania...";
+  var widgetVoiceLabel = (currentScript && currentScript.getAttribute("data-voice-label")) || "Escuchar a Lucía";
+  var widgetEmailPlaceholder = (currentScript && currentScript.getAttribute("data-email-placeholder")) || "Tu email (para enviar Google Meet)";
+  var widgetNotesPlaceholder = (currentScript && currentScript.getAttribute("data-notes-placeholder")) || "";
 
   function getOrCreateSessionId() {
     var key = "sv_widget_sid";
@@ -110,10 +118,10 @@
     '<div id="silvania-panel" role="dialog" aria-label="' + escapeHtml(widgetTitle) + '">',
     '  <div class="sv-header">',
     '    <div class="sv-header-info">',
-    '      <div class="sv-avatar">S</div>',
+    '      <div class="sv-avatar">' + escapeHtml(widgetAvatar) + '</div>',
     '      <div>',
-    '        <div class="sv-title">Silvania AI</div>',
-    '        <div class="sv-subtitle">👩 Voz: Lucía · En línea</div>',
+    '        <div class="sv-title">' + escapeHtml(widgetBrand) + '</div>',
+    '        <div class="sv-subtitle">' + escapeHtml(widgetSubtitle) + '</div>',
     '      </div>',
     '    </div>',
     '    <div class="sv-header-actions">',
@@ -123,7 +131,7 @@
     '  </div>',
     '  <div id="sv-messages" class="sv-messages"></div>',
     '  <div class="sv-input-bar">',
-    '    <input id="sv-input" type="text" placeholder="Escribe o habla con Silvania..." autocomplete="off" />',
+    '    <input id="sv-input" type="text" placeholder="' + escapeHtml(widgetPlaceholder) + '" autocomplete="off" />',
     '    <button id="sv-mic-btn" class="sv-mic-btn" title="Hablar por micrófono">🎙️</button>',
     '    <button id="sv-send-btn" class="sv-send-btn" title="Enviar">➤</button>',
     '  </div>',
@@ -186,7 +194,7 @@
     if (role === "assistant" && list.length > 0) {
       var playBtn = document.createElement("button");
       playBtn.className = "sv-play-mini";
-      playBtn.innerHTML = "▶ Escuchar a Lucía";
+      playBtn.innerHTML = "▶ " + escapeHtml(widgetVoiceLabel);
       playBtn.onclick = function () {
         state.voiceEnabled = true;
         voiceToggleBtn.textContent = "🔊";
@@ -251,8 +259,15 @@
     var emailInput = document.createElement("input");
     emailInput.className = "sv-book-input";
     emailInput.type = "email";
-    emailInput.placeholder = "Tu email (para enviar Google Meet)";
+    emailInput.placeholder = widgetEmailPlaceholder;
     emailInput.required = true;
+
+    var notesInput = null;
+    if (widgetNotesPlaceholder) {
+      notesInput = document.createElement("input");
+      notesInput.className = "sv-book-input";
+      notesInput.placeholder = widgetNotesPlaceholder;
+    }
 
     var submitBtn = document.createElement("button");
     submitBtn.className = "sv-book-submit";
@@ -261,6 +276,7 @@
     submitBtn.onclick = function () {
       var name = nameInput.value.trim();
       var email = emailInput.value.trim();
+      var notes = notesInput ? notesInput.value.trim() : "";
       if (!name || !email || email.indexOf("@") === -1) {
         alert("Por favor, introduce tu nombre y un email válido.");
         return;
@@ -274,6 +290,7 @@
         body: JSON.stringify({
           name: name,
           email: email,
+          notes: notes,
           slotStart: slot.start,
           slotLabel: slot.label,
           agentId: agentId,
@@ -303,6 +320,7 @@
 
     form.appendChild(nameInput);
     form.appendChild(emailInput);
+    if (notesInput) form.appendChild(notesInput);
     form.appendChild(submitBtn);
     container.appendChild(form);
     messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -393,7 +411,7 @@
       welcomed = true;
       addMessageBubble(
         "assistant",
-        "¡Hola! Soy Silvania. ¿Con quién tengo el gusto?"
+        widgetWelcome
       );
     }
     setTimeout(function () { inputEl.focus(); }, 150);
@@ -405,6 +423,17 @@
     launcher.style.display = "flex";
     state.audioEl.pause();
   }
+
+  window.SilvaniaWidget = {
+    open: function (prefillPrompt) {
+      openWidget();
+      if (prefillPrompt && typeof prefillPrompt === "string") {
+        sendMessage(prefillPrompt);
+      }
+    },
+    close: closeWidget,
+    sendMessage: sendMessage,
+  };
 
   launcher.onclick = openWidget;
   closeBtn.onclick = closeWidget;

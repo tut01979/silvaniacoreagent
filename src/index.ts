@@ -898,7 +898,41 @@ app.post("/api/widget/open", rateLimiter(60, 60000), express.json(), (req: any, 
   return res.json({ ok: true });
 });
 
-// Widget Web "Habla con Silvania" (Voz Lucía por defecto + Diálogo + Setter IA + Calendar)
+// Consulta directa de huecos libres reales en Google Calendar para widget / landings piloto (sin crear motor paralelo)
+app.get("/api/widget/slots", rateLimiter(60, 60000), async (req: any, res: any) => {
+  try {
+    const rawAgentId = String(req.query?.agentId || "silvania").trim();
+    const count = Math.min(Math.max(Number.parseInt(String(req.query?.count || "4"), 10) || 4, 1), 8);
+    const defaultAdminId = config.marketing?.adminIds?.[0] || 1572946817;
+    const { resolvePilotWidgetProfile } = await import("./config/pilotWidgets.js");
+    const pilot = resolvePilotWidgetProfile(rawAgentId, defaultAdminId);
+    const { calendarFindFreeSlots } = await import("./tools/calendar.js");
+    const slotsRes = await calendarFindFreeSlots(pilot.calendarOwnerUserId, {
+      count,
+      durationMinutes: 30,
+      daysAhead: 10,
+      allowSameDay: false,
+      preferDifferentDays: count <= 3,
+    });
+    return res.json({
+      success: true,
+      agentId: pilot.agentId,
+      verifiedWithCalendar: slotsRes.verifiedWithCalendar,
+      slots: slotsRes.slots.map((s) => ({
+        start: s.startIso,
+        end: s.endIso,
+        dateYmd: s.dateYmd,
+        timeHm: s.timeHm,
+        label: s.label,
+      })),
+    });
+  } catch (err: any) {
+    console.error("❌ Error en /api/widget/slots:", err.message);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Widget Web "Habla con Silvania" y Pilotos Cliente (Voz Lucía por defecto + Diálogo + Setter IA + Calendar)
 app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req: any, res: any) => {
   try {
     const { message, history, agentId, voice, sessionId } = req.body || {};
@@ -907,34 +941,18 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
       return res.status(400).json({ success: false, error: "El mensaje no puede estar vacío." });
     }
 
+    const defaultAdminId = config.marketing?.adminIds?.[0] || 1572946817;
+    const { resolvePilotWidgetProfile } = await import("./config/pilotWidgets.js");
+    const pilot = resolvePilotWidgetProfile(agentId, defaultAdminId);
+
     trackEvent(ANALYTICS_EVENTS.WEB_CHAT_MESSAGE, "web", buildWebActorId(req, sessionId), {
-      agentId: String(agentId || "silvania").slice(0, 40),
+      agentId: pilot.agentId,
       msgLen: userMessage.length
     });
 
-    const adminId = config.marketing?.adminIds?.[0] || 1572946817;
     const { leadSetter } = await import("./services/leadSetter.js");
-    const slots = await leadSetter.getSuggestedCalendarSlots(adminId);
-
-    const systemPrompt =
-      `Eres Silvania, la voz ejecutiva de Silvania.ai (La Primera Oficina Ejecutiva Inteligente).\n` +
-      `Hablas en primera persona femenina, con un tono cercano, empático, natural y sin vender humo en español.\n\n` +
-      `GUION CONVERSACIONAL PASO A PASO (SIGUE EL FLUJO SEGÚN EL HISTORIAL):\n` +
-      `- El saludo inicial ya fue: "¡Hola! Soy Silvania. ¿Con quién tengo el gusto?"\n` +
-      `- PASO 1 (Cuando el visitante te diga su nombre): Responde con calidez: "Mucho gusto, [Nombre]. Cuéntame un poco, ¿a qué te dedicas?"\n` +
-      `- PASO 2 (Cuando te cuente a qué se dedica): Empatiza de verdad con las funciones, presiones y labores reales de esa faena concreta. Luego pregunta: "Y cuéntame un poco más, ¿cuál es el desafío que enfrentas día a día y que te quita más tiempo?"\n` +
-      `- PASO 3 (Cuando te cuente su desafío o qué le quita más tiempo): Dile: "En Silvania hemos creado un ecosistema inteligente para ayudar a microempresarios y autónomos a gestionar su día a día y ahorrar mucho tiempo en tareas rutinarias, tales como..." y explícale de forma honesta y sin vender humo cómo puede ayudarle en SU ámbito concreto cada agente:\n` +
-      `  1. CoreAgent (Operativo): Su oficina ejecutiva en Telegram (voz y texto) conectada a Google Workspace (Calendar, Gmail, Drive, Sheets) para ejecutar trabajo real.\n` +
-      `  2. Marketing Agent (Operativo): Crea y publica contenido audiovisual en sus redes para darle presencia sin robarle horas.\n` +
-      `  3. Setter Agent asistido por IA con control humano HITL (En validación): Captura mensajes de clientes y le envía la respuesta propuesta a Telegram para aprobar en 1 clic.\n` +
-      `  (Si menciona educación o logopedia, existe también EVA, nuestro agente logopeda en evolución).\n` +
-      `- PASO 4 (Invitación y Cierre de Cita — OBLIGATORIO): Antes de ofrecer los huecos, dile siempre que estamos en fase de validación privada invitando a ciertos grupos de profesionales donde Silvania pueda serles de ayuda real, ofreciendo acceso gratuito a cambio de su feedback y testimonio. Y termina exactamente con: "¿Qué te parece? ¡Genial, verdad! Tengo dos huecos disponibles para esta semana con nuestro fundador: ${slots.primaryLabel} o ${slots.secondaryLabel}. ¿Cuál te viene mejor?"\n` +
-      `- PASO 5 (Si el visitante elige día por voz o texto sin usar el botón): NUNCA des la cita por confirmada todavía ni le pidas que dicte el correo por voz. Dile con naturalidad: "¡Perfecto! Para enviarte la invitación de Google Meet sin errores, por favor introduce tu nombre y tu correo electrónico en el formulario verde que acabo de abrirte aquí abajo."\n\n` +
-      `REGLAS ESTRICTAS:\n` +
-      `1. PROHIBIDO dar precios, tarifas o cifras en euros (ni 19€, ni 49€, ni 50€, ni 60€). Si pregunta por precios, recuérdale que estamos en fase de validación privada con acceso gratuito a cambio de feedback, testimonio y una breve cita de activación.\n` +
-      `2. Ve paso a paso: NO saltes al Paso 3 ni sueltes todo el discurso en el primer mensaje. Escucha primero su nombre, luego su profesión y luego su desafío.\n` +
-      `3. Sé breve en los pasos 1 y 2 (2 frases cálidas). En el Paso 3-4 sé clara, concisa (máximo 900 caracteres en total) y fácil de escuchar en voz alta con la voz de Lucía (sin asteriscos ni markdown).\n` +
-      `4. Si el visitante pide directamente agendar una cita/demo/prueba, pasa directo a ofrecerle los dos huecos libres (${slots.primaryLabel} o ${slots.secondaryLabel}).`;
+    const slots = await leadSetter.getSuggestedCalendarSlots(pilot.calendarOwnerUserId);
+    const systemPrompt = pilot.buildSystemPrompt(slots);
 
     const rawHistory = Array.isArray(history)
       ? history
@@ -950,7 +968,7 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
         ? rawHistory.slice(0, -1)
         : rawHistory;
 
-    const initialGreeting = { role: "assistant" as const, content: "¡Hola! Soy Silvania. ¿Con quién tengo el gusto?" };
+    const initialGreeting = { role: "assistant" as const, content: pilot.initialGreeting };
     const messages = [
       { role: "system" as const, content: systemPrompt },
       ...(formattedHistory.length === 0 ? [initialGreeting] : formattedHistory),
@@ -967,14 +985,7 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
 
     if (!replyText) {
       const userTurnsBefore = formattedHistory.filter((m) => m.role === "user").length;
-      const directSlotRequest = /\b(cita|reuni[oó]n|demo|agendar|agenda|reservar|hueco|horario|llamar|llamada)\b/i.test(userMessage);
-      if (directSlotRequest || userTurnsBefore >= 2) {
-        replyText = `En Silvania hemos creado un ecosistema inteligente para ayudar a microempresarios y autónomos a ahorrar tiempo en tareas rutinarias. Estamos en fase de validación privada con acceso gratuito a cambio de feedback y testimonio. ¿Qué te parece? Tengo dos huecos disponibles para esta semana con nuestro fundador: ${slots.primaryLabel} o ${slots.secondaryLabel}. ¿Cuál te viene mejor?`;
-      } else if (userTurnsBefore === 0) {
-        replyText = `¡Mucho gusto! Cuéntame un poco, ¿a qué te dedicas?`;
-      } else {
-        replyText = `Qué interesante. Y cuéntame un poco más, ¿cuál es el desafío que enfrentas día a día y que te quita más tiempo?`;
-      }
+      replyText = pilot.buildFallbackReply(userTurnsBefore, userMessage, slots);
     }
 
     const normUser = userMessage.toLowerCase();
@@ -1045,24 +1056,29 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
   }
 });
 
-// Agendamiento directo en Google Calendar desde el Widget Web ("Habla con Silvania")
+// Agendamiento directo en Google Calendar desde Widget Web ("Habla con Silvania" o Piloto Cliente)
 app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req: any, res: any) => {
   try {
-    const { name, email, slotStart, slotLabel, voice, agentId, sessionId } = req.body || {};
+    const { name, email, slotStart, slotLabel, voice, agentId, sessionId, notes } = req.body || {};
     const leadName = String(name || "").trim();
     const leadEmail = String(email || "").trim();
     const startRaw = String(slotStart || "").trim();
+    const extraNotes = String(notes || "").trim().slice(0, 240);
 
     if (!leadName || !leadEmail || !startRaw) {
       return res.status(400).json({ success: false, error: "Faltan datos obligatorios (nombre, email y fecha)." });
     }
 
-    const adminId = config.marketing?.adminIds?.[0] || 1572946817;
+    const defaultAdminId = config.marketing?.adminIds?.[0] || 1572946817;
+    const { resolvePilotWidgetProfile } = await import("./config/pilotWidgets.js");
+    const pilot = resolvePilotWidgetProfile(agentId, defaultAdminId);
+    const ownerUserId = pilot.calendarOwnerUserId;
+
     const { calendarCreateStructured, isCalendarSlotFree } = await import("./tools/calendar.js");
     const { appendLeadRow, computeMadridSlotIsoRange } = await import("./services/leadsSheet.js");
 
     const slotTimes = computeMadridSlotIsoRange(startRaw, 30);
-    const avail = await isCalendarSlotFree(adminId, slotTimes.startIso, 30);
+    const avail = await isCalendarSlotFree(ownerUserId, slotTimes.startIso, 30);
     if (avail.verified && !avail.free) {
       return res.status(409).json({
         success: false,
@@ -1073,11 +1089,11 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
     }
 
     const calRes = await calendarCreateStructured(
-      adminId,
-      `Acceso Anticipado Silvania AI - ${leadName}`,
+      ownerUserId,
+      pilot.buildCalendarTitle(leadName),
       slotTimes.startIso,
       slotTimes.endIso,
-      `Sesión de validación y acceso gratuito (condicionado a feedback y testimonio) agendada desde el Widget Web ("Habla con Silvania" · ${agentId || "silvania"}).\nParticipante: ${leadName}\nEmail: ${leadEmail}`,
+      pilot.buildCalendarDescription({ leadName, leadEmail, notes: extraNotes }),
       [leadEmail]
     );
 
@@ -1091,20 +1107,20 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
 
     const voiceChoice = String(voice || "Lucia").trim() || "Lucia";
 
-    // Registro intrínseco automático en Sheet canónica ("Leads y Citas Agendadas") sin depender de skill/LLM
+    // Registro intrínseco automático en Sheet canónica ("Leads y Citas Agendadas") etiquetado por origen/piloto
     const sheetRes = await appendLeadRow(
       {
-        nombre: leadName,
+        nombre: extraNotes ? `${leadName} (${extraNotes.slice(0, 45)})` : leadName,
         email: leadEmail,
         fechaCita: slotTimes.fechaCita,
         horaCita: slotTimes.horaCita,
-        canalOrigen: "Widget Web",
+        canalOrigen: pilot.leadChannelLabel,
         voz: voiceChoice,
         eventId: calRes.eventId,
         eventLink: calRes.eventLink,
         meetLink: calRes.meetLink,
       },
-      adminId
+      ownerUserId
     );
 
     if (!sheetRes.ok) {
@@ -1124,13 +1140,15 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
       fechaCita: slotTimes.fechaCita,
       horaCita: slotTimes.horaCita,
       slotLabel: String(slotLabel || startRaw).slice(0, 60),
-      agentId: String(agentId || "silvania").slice(0, 40),
+      agentId: pilot.agentId,
+      leadTag: pilot.leadChannelLabel,
       calendarOk: true,
       sheetOk: sheetRes.ok,
       hasMeet: Boolean(calRes.meetLink),
     });
 
-    const confirmationText = `¡Perfecto ${leadName}! Ya he reservado tu cita de acceso anticipado con nuestro fundador para el ${slotLabel || `${slotTimes.fechaCita} ${slotTimes.horaCita}`}. Te acabo de enviar la invitación con el enlace de Google Meet a ${leadEmail}. ¡Nos vemos pronto!`;
+    const displaySlot = slotLabel || `${slotTimes.fechaCita} ${slotTimes.horaCita}`;
+    const confirmationText = pilot.buildBookingConfirmation(leadName, leadEmail, displaySlot);
 
     let audioUrl: string | null = null;
     try {
@@ -1147,25 +1165,28 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
     const sheetLine = sheetRes.ok
       ? `\n📊 **Sheet Leads:** [Leads y Citas Agendadas](${sheetRes.sheetLink})${sheetRes.deduplicated ? " *(ya existía)*" : ""}`
       : `\n⚠️ **Aviso:** Cita OK en Calendar; falló registro en Sheet (${sheetRes.error || "error"})`;
+    const notesLine = extraNotes && pilot.extraNotesPrefix ? `\n${pilot.extraNotesPrefix} ${extraNotes}` : "";
 
     const notifyMessage =
-      `🎉 **NUEVA CITA AGENDADA DESDE WIDGET WEB ("Habla con Silvania")**\n\n` +
+      `${pilot.buildAdminTelegramTitle()}\n\n` +
       `👤 **Lead:** ${leadName}\n` +
       `📧 **Email:** ${leadEmail}\n` +
-      `📅 **Fecha:** ${slotLabel || `${slotTimes.fechaCita} ${slotTimes.horaCita}`}\n` +
-      `🎙️ **Voz:** ${voiceChoice}\n` +
+      `🏷️ **Origen:** ${pilot.leadChannelLabel}\n` +
+      `📅 **Fecha:** ${displaySlot}\n` +
+      `🎙️ **Voz:** ${voiceChoice}` +
+      `${notesLine}\n` +
       `🔗 **Evento Calendar:** [${calRes.eventTitle}](${calRes.eventLink})` +
       `${meetLine}` +
       `${sheetLine}\n` +
       `🆔 **ID Evento:** \`${calRes.eventId}\``;
 
     try {
-      await safeSendMessage(bot, adminId, notifyMessage);
+      await safeSendMessage(bot, defaultAdminId, notifyMessage);
     } catch (tgErr: any) {
       console.warn("⚠️ Reintento en texto plano para notificación Telegram de cita web:", tgErr.message);
       try {
         await bot.api.sendMessage(
-          adminId,
+          defaultAdminId,
           notifyMessage.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1 ($2)").replace(/[*_`]/g, ""),
           { link_preview_options: { is_disabled: true } }
         );
@@ -1714,6 +1735,17 @@ app.get("/coreagent", rateLimiter(60, 60000), (req: any, res: any) => {
     res.status(500).send("Error interno.");
   }
 });
+const serveTallerLeoncioLanding = (req: any, res: any) => {
+  trackWebPageView(req, "taller-leoncio");
+  const htmlPath = path.join(process.cwd(), "public", "taller-hnos-leoncio", "index.html");
+  if (fs.existsSync(htmlPath)) {
+    return res.sendFile(htmlPath);
+  }
+  return res.status(404).send("Landing piloto no encontrada.");
+};
+app.get("/taller-leoncio", rateLimiter(60, 60000), serveTallerLeoncioLanding);
+app.get("/clientes/hnos-leoncio", rateLimiter(60, 60000), serveTallerLeoncioLanding);
+app.get("/taller-hnos-leoncio", rateLimiter(60, 60000), serveTallerLeoncioLanding);
 app.use(express.static("public"));
 
 // Endpoint para la interacción conversacional en tiempo real con Eva (Logopedia & Pronunciación)
