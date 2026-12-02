@@ -984,6 +984,7 @@ export const dbService = {
         moduleEva: evTotal("module_eva"),
         moduleSetter: evTotal("module_setter"),
         unipileLeadsInbound: evTotal("unipile_lead_inbound"),
+        unipileBookings: evTotal("unipile_booking_completed"),
         securityIncidentsInRange: Number(secInRangeRow?.cnt) || 0
       },
       snapshot: {

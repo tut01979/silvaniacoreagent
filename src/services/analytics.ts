@@ -21,6 +21,7 @@ export const ANALYTICS_EVENTS = {
   MODULE_EVA: "module_eva",
   MODULE_SETTER: "module_setter",
   UNIPILE_LEAD_INBOUND: "unipile_lead_inbound",
+  UNIPILE_BOOKING_COMPLETED: "unipile_booking_completed",
   UNIPILE_ACCOUNT_LINKED: "unipile_account_linked",
   UNIPILE_ACCOUNT_UNLINKED: "unipile_account_unlinked",
   CHECKOUT_STARTED: "checkout_started",
@@ -146,6 +147,9 @@ export function formatTelegramMetricsReport(range: AnalyticsRangeKey, dashboardU
   text += `• Suscripciones: Activas \`${snap.subscriptions.active}\` · Trial \`${snap.subscriptions.trialing}\` · Canceladas \`${snap.subscriptions.canceled}\`\n`;
   text += `• Checkout iniciados / pagados: \`${s.checkoutStarted}\` / \`${s.checkoutCompleted}\`\n`;
   text += `• Uso módulos (Marketing / Setter / Eva): \`${s.moduleMarketing}\` / \`${s.moduleSetter}\` / \`${s.moduleEva}\`\n`;
+  if (s.unipileBookings > 0) {
+    text += `• Citas agendadas desde Setter (WhatsApp/LinkedIn): \`${s.unipileBookings}\`\n`;
+  }
   if (s.ytVideosPublished > 0) {
     text += `• Vídeos publicados en YouTube: \`${s.ytVideosPublished}\`\n`;
   }

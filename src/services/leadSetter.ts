@@ -1,9 +1,13 @@
 import { InlineKeyboard } from "grammy";
 import { llmService } from "./llm.js";
-import { calendarCreate, calendarList } from "../tools/calendar.js";
+import { calendarCreateStructured, calendarList } from "../tools/calendar.js";
 import { unipileService } from "./unipileService.js";
 import { agentProfilesService, SetterBusinessProfile } from "./agentProfiles.js";
 import { dbService } from "../database/db.js";
+import { appendLeadRow, computeMadridSlotIsoRange } from "./leadsSheet.js";
+import { SILVANIA_PRODUCT_GUIDE } from "../config/silvaniaProductGuide.js";
+import { ANALYTICS_EVENTS, trackEvent } from "./analytics.js";
+import { config } from "../config/config.js";
 
 export interface ProspectingPersona {
   key: string;
@@ -22,6 +26,22 @@ export interface ProspectingPersona {
   meetingProposal: string;
 }
 
+export interface SetterBookingRecord {
+  ok: boolean;
+  eventId: string;
+  eventTitle: string;
+  eventLink: string;
+  meetLink?: string;
+  sheetRecorded: boolean;
+  sheetLink?: string;
+  sheetError?: string;
+  fechaCita: string;
+  horaCita: string;
+  slotLabel: string;
+  leadEmail?: string;
+  error?: string;
+}
+
 export interface PendingLeadReply {
   id: string;
   leadName: string;
@@ -37,6 +57,14 @@ export interface PendingLeadReply {
   channel?: string;
   proposedSlotStart?: string;
   proposedSlotLabel?: string;
+  secondarySlotStart?: string;
+  secondarySlotLabel?: string;
+  selectedSlotStart?: string;
+  selectedSlotLabel?: string;
+  leadEmail?: string;
+  readyToBook?: boolean;
+  isSilvaniaIdentity?: boolean;
+  bookedRecord?: SetterBookingRecord;
 }
 
 export interface PendingLinkedInInvite {
@@ -160,6 +188,209 @@ const searchCursorByUserQuery = new Map<string, string>();
 
 function getTodayKey(): string {
   return new Date().toLocaleDateString("en-CA", { timeZone: "Europe/Madrid" }); // YYYY-MM-DD
+}
+
+const bookedLeadChats = new Map<string, SetterBookingRecord>();
+
+function normalizeAccents(s: string): string {
+  return String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+}
+
+function cleanPriorHistory(
+  threadHistory: Array<{ sender: "me" | "lead"; text: string }> | undefined,
+  currentMessageText: string
+): Array<{ sender: "me" | "lead"; text: string }> {
+  if (!Array.isArray(threadHistory) || threadHistory.length === 0) return [];
+  const last = threadHistory[threadHistory.length - 1];
+  if (last?.sender === "lead" && last.text.trim() === currentMessageText.trim()) {
+    return threadHistory.slice(0, -1);
+  }
+  return threadHistory;
+}
+
+function isSilvaniaSetterIdentity(profile?: SetterBusinessProfile): boolean {
+  return Boolean(
+    profile?.isSilvaniaPreset ||
+    !profile?.configured ||
+    /silvania/i.test(`${profile?.companyName || ""} ${profile?.offerSummary || ""}`)
+  );
+}
+
+function extractEmailFromMessages(
+  messageText: string,
+  priorHistory: Array<{ sender: "me" | "lead"; text: string }>
+): string {
+  const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/;
+  const direct = messageText.match(emailRegex);
+  if (direct?.[0]) return direct[0].toLowerCase();
+
+  for (let i = priorHistory.length - 1; i >= 0; i--) {
+    if (priorHistory[i].sender !== "lead") continue;
+    const m = priorHistory[i].text.match(emailRegex);
+    if (m?.[0]) return m[0].toLowerCase();
+  }
+  return "";
+}
+
+function extractExplicitLeadName(
+  defaultName: string,
+  messageText: string,
+  priorHistory: Array<{ sender: "me" | "lead"; text: string }>
+): { displayName: string; hasHumanName: boolean } {
+  const allLeadTexts = [
+    ...priorHistory.filter((m) => m.sender === "lead").map((m) => m.text),
+    messageText,
+  ];
+  const nonNameWord = /^(un|una|el|la|de|del|en|para|autonom[oa]|abogad[oa]|dentist[ao]|medic[oa]|ingenier[oa]|asesor[a]?|consultor[a]?|comercial|fundador[a]?|ceo|gerente|clinica|clínica|empresa|aut[oó]nom[oa]|freelance|profesor[a]?|logopeda|fiscal|contable|carpinter[oa]|fontaner[oa]|peluquer[oa])$/i;
+
+  for (let i = allLeadTexts.length - 1; i >= 0; i--) {
+    const t = allLeadTexts[i];
+    const m = t.match(/\b(?:me llamo|mi nombre es|soy)\s+([A-ZÁÉÍÓÚÑa-záéíóúñ]{2,20}(?:\s+[A-ZÁÉÍÓÚÑa-záéíóúñ]{2,20})?)/i);
+    if (m?.[1]) {
+      const candidate = m[1].trim();
+      const firstWord = candidate.split(/\s+/)[0] || "";
+      if (!nonNameWord.test(firstWord) && !nonNameWord.test(candidate)) {
+        return { displayName: candidate, hasHumanName: true };
+      }
+    }
+  }
+
+  const cleanedDefault = String(defaultName || "").trim();
+  const looksLikePhoneOrGeneric =
+    !cleanedDefault ||
+    /^\+?\d[\d\s-]{5,}$/.test(cleanedDefault) ||
+    /^(prospecto|contacto|usuario|desconocido)$/i.test(cleanedDefault);
+
+  return {
+    displayName: looksLikePhoneOrGeneric ? "Contacto WhatsApp" : cleanedDefault,
+    hasHumanName: !looksLikePhoneOrGeneric && priorHistory.length > 0,
+  };
+}
+
+function detectChosenSlotFromThread(
+  messageText: string,
+  priorHistory: Array<{ sender: "me" | "lead"; text: string }>,
+  slots: { primaryStart: string; primaryLabel: string; secondaryStart: string; secondaryLabel: string }
+): { start: string; label: string } | null {
+  const day1 = normalizeAccents(slots.primaryLabel.split(",")[0] || "");
+  const day2 = normalizeAccents(slots.secondaryLabel.split(",")[0] || "");
+  const hour1 = (slots.primaryStart.split("T")[1] || "").slice(0, 5);
+  const hour2 = (slots.secondaryStart.split("T")[1] || "").slice(0, 5);
+
+  const leadTurnsNewestFirst = [
+    messageText,
+    ...priorHistory.filter((m) => m.sender === "lead").map((m) => m.text).reverse(),
+  ];
+
+  for (const raw of leadTurnsNewestFirst) {
+    const norm = normalizeAccents(raw);
+    const match1 =
+      (day1 && norm.includes(day1)) ||
+      (hour1 && norm.includes(hour1)) ||
+      /\b(primer[oa]?|opci[oó]n 1)\b/i.test(norm);
+    const match2 =
+      (day2 && norm.includes(day2)) ||
+      (hour2 && norm.includes(hour2)) ||
+      /\b(segund[oa]?|opci[oó]n 2)\b/i.test(norm);
+
+    if (match1 && !match2) return { start: slots.primaryStart, label: slots.primaryLabel };
+    if (match2 && !match1) return { start: slots.secondaryStart, label: slots.secondaryLabel };
+  }
+  return null;
+}
+
+function didAssistantMentionSlots(priorHistory: Array<{ sender: "me" | "lead"; text: string }>): boolean {
+  return priorHistory.some(
+    (m) => m.sender === "me" && /(hueco|10:30|16:30|google meet|agenda|demo)/i.test(m.text)
+  );
+}
+
+function didAssistantAskForEmail(priorHistory: Array<{ sender: "me" | "lead"; text: string }>): boolean {
+  return priorHistory.some(
+    (m) => m.sender === "me" && /\b(correo|e-?mail|direcci[oó]n\s+de\s+correo|tu email)\b/i.test(m.text)
+  );
+}
+
+function didLeadConfirmOrAskLink(messageText: string): boolean {
+  const norm = normalizeAccents(messageText);
+  return (
+    /@/.test(norm) ||
+    /\b(vale|si|perfecto|genial|ok|de acuerdo|esa|ese|esta bien|me va bien|me viene bien|confirmo|agend\w*|reserv\w*|dale|enlace|link|meet|mandamelo|pasamelo)\b/i.test(norm)
+  );
+}
+
+export function sanitizeUnverifiedMeetingText(text: string, verifiedMeetLink?: string): string {
+  let clean = String(text || "").trim();
+  const fakeMeetRegex = /(?:https?:\/\/)?meet\.google\.com\/[a-z]{3,}-[a-z]{3,}-[a-z]{3,}/gi;
+
+  if (verifiedMeetLink) {
+    clean = clean.replace(fakeMeetRegex, verifiedMeetLink);
+    clean = clean.replace(/\[?Enlace de Google Meet\]?(?!\(https?:)/gi, verifiedMeetLink);
+    return clean;
+  }
+
+  if (fakeMeetRegex.test(clean) || /:\s*\[?Enlace de Google Meet\]?\.?/i.test(clean)) {
+    clean = clean
+      .replace(fakeMeetRegex, "")
+      .replace(/:\s*\[?Enlace de Google Meet\]?\.?/gi, ".")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+    if (!/\b(correo|e-?mail)\b/i.test(clean)) {
+      clean = `${clean} Para poder confirmarte la reserva y enviarte el enlace real de Google Meet, ¿me facilitas tu correo electrónico?`.trim();
+    }
+  }
+  return clean;
+}
+
+function buildBookedConfirmationReply(firstName: string, booking: SetterBookingRecord): string {
+  const emailNote =
+    booking.leadEmail && !booking.leadEmail.includes("No facilitado")
+      ? ` Te acabo de enviar la invitación oficial a ${booking.leadEmail}.`
+      : "";
+  const linkPart = booking.meetLink
+    ? ` Aquí tienes tu enlace real de Google Meet: ${booking.meetLink}`
+    : booking.eventLink
+      ? ` Aquí tienes el enlace del evento: ${booking.eventLink}`
+      : "";
+  return `¡Perfecto, ${firstName}! Ya tienes tu cita reservada para el ${booking.slotLabel}.${emailNote}${linkPart} ¡Nos vemos pronto!`;
+}
+
+async function notifyAdminSetterBooking(
+  bot: any,
+  adminId: number,
+  reply: PendingLeadReply,
+  booking: SetterBookingRecord
+): Promise<void> {
+  if (!bot?.api?.sendMessage) return;
+  const meetLine = booking.meetLink ? `\n📹 **Google Meet:** [Google Meet](${booking.meetLink})` : "";
+  const sheetLine = booking.sheetRecorded && booking.sheetLink
+    ? `\n📊 **Sheet Leads:** [Leads y Citas Agendadas](${booking.sheetLink})`
+    : `\n⚠️ **Aviso:** Cita OK en Calendar; falló registro en Sheet (${booking.sheetError || "error"})`;
+
+  const channelLabel = String(reply.channel || "WHATSAPP").toUpperCase();
+  const notifyMessage =
+    `🎉 **NUEVA CITA AGENDADA DESDE SETTER (${channelLabel})**\n\n` +
+    `👤 **Lead:** ${reply.leadName}\n` +
+    `📧 **Email:** ${booking.leadEmail || "No facilitado (WhatsApp)"}\n` +
+    `📅 **Fecha:** ${booking.slotLabel || `${booking.fechaCita} ${booking.horaCita}`}\n` +
+    `🔗 **Evento Calendar:** [${booking.eventTitle}](${booking.eventLink})` +
+    `${meetLine}` +
+    `${sheetLine}\n` +
+    `🆔 **ID Evento:** \`${booking.eventId}\``;
+
+  try {
+    await bot.api.sendMessage(adminId, notifyMessage, {
+      parse_mode: "Markdown",
+      link_preview_options: { is_disabled: true },
+    });
+  } catch {
+    const plain = notifyMessage
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1 ($2)")
+      .replace(/[*_`]/g, "");
+    await bot.api.sendMessage(adminId, plain, {
+      link_preview_options: { is_disabled: true },
+    }).catch(() => {});
+  }
 }
 
 export const leadSetter = {
@@ -425,8 +656,8 @@ export const leadSetter = {
     const cursor = new Date();
     cursor.setDate(cursor.getDate() + 1);
     while (candidateDays.length < 2) {
-      const dow = cursor.getDay();
-      if (dow !== 0 && dow !== 6) {
+      const madridDow = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: "Europe/Madrid" }).format(cursor);
+      if (madridDow !== "Sat" && madridDow !== "Sun") {
         candidateDays.push(new Date(cursor));
       }
       cursor.setDate(cursor.getDate() + 1);
@@ -435,7 +666,7 @@ export const leadSetter = {
     let calendarText = "";
     try {
       if (userId > 0) {
-        calendarText = await calendarList(userId, 4);
+        calendarText = await calendarList(userId, 5);
       }
     } catch {}
 
@@ -445,7 +676,7 @@ export const leadSetter = {
     };
 
     const pickHourForDay = (d: Date, preferredHours: string[]): string => {
-      const isoDate = d.toISOString().split("T")[0];
+      const isoDate = d.toLocaleDateString("en-CA", { timeZone: "Europe/Madrid" });
       for (const h of preferredHours) {
         if (!calendarText || !calendarText.includes(isoDate) || !calendarText.includes(h)) {
           return h;
@@ -458,8 +689,8 @@ export const leadSetter = {
     const d2 = candidateDays[1];
     const h1 = pickHourForDay(d1, ["10:30", "11:30", "16:30"]);
     const h2 = pickHourForDay(d2, ["16:30", "12:00", "10:30"]);
-    const d1Iso = d1.toISOString().split("T")[0];
-    const d2Iso = d2.toISOString().split("T")[0];
+    const d1Iso = d1.toLocaleDateString("en-CA", { timeZone: "Europe/Madrid" });
+    const d2Iso = d2.toLocaleDateString("en-CA", { timeZone: "Europe/Madrid" });
 
     return {
       primaryStart: `${d1Iso}T${h1}:00`,
@@ -470,18 +701,142 @@ export const leadSetter = {
   },
 
   /**
-   * Genera una respuesta inteligente con IA a un mensaje entrante (LinkedIn / Unipile) usando el contexto del hilo
-   * y la personalidad/oferta configurada en silvania/setter/.
+   * Ejecuta la reserva real en Google Calendar (+ Meet) y registra en Google Sheet canónica y analytics.
+   */
+  async executeSetterBooking(
+    bot: any,
+    ownerUserId: number,
+    reply: PendingLeadReply,
+    opts?: { slotStart?: string; slotLabel?: string; leadEmail?: string }
+  ): Promise<SetterBookingRecord> {
+    const cleanChatId = reply.unipileChatId && !reply.unipileChatId.startsWith("sim_") ? reply.unipileChatId : "";
+    if (cleanChatId) {
+      const existing = bookedLeadChats.get(cleanChatId);
+      if (existing && existing.ok) {
+        reply.bookedRecord = existing;
+        return existing;
+      }
+    }
+
+    const rawSlotStart = opts?.slotStart || reply.selectedSlotStart || reply.proposedSlotStart || `${getTodayKey()}T11:00:00`;
+    const slotLabel = opts?.slotLabel || reply.selectedSlotLabel || reply.proposedSlotLabel || rawSlotStart;
+    const leadEmail = (opts?.leadEmail ?? reply.leadEmail ?? "").trim();
+    const slotTimes = computeMadridSlotIsoRange(rawSlotStart, 30);
+
+    const prof = agentProfilesService.getCachedSetterProfile(ownerUserId);
+    const isSilvania = reply.isSilvaniaIdentity ?? isSilvaniaSetterIdentity(prof);
+    const channelUpper = String(reply.channel || "WHATSAPP").toUpperCase();
+    const calBrand = isSilvania
+      ? "Acceso Anticipado Silvania AI"
+      : `Reunión ${prof.companyName || "Silvania AI"}`;
+    const eventTitle = `${calBrand} - ${reply.leadName}`;
+    const eventDesc = isSilvania
+      ? `Sesión de validación y acceso anticipado agendada vía Setter ${channelUpper}.\nParticipante: ${reply.leadName}\nEmail: ${leadEmail || "No facilitado (WhatsApp)"}`
+      : `Reunión breve con ${prof.companyName || "nuestro equipo"} junto a ${reply.leadName} (${reply.leadRole}).\nOrigen: Setter IA (${channelUpper}).`;
+
+    const calRes = await calendarCreateStructured(
+      ownerUserId,
+      eventTitle,
+      slotTimes.startIso,
+      slotTimes.endIso,
+      eventDesc,
+      leadEmail && leadEmail.includes("@") ? [leadEmail] : undefined
+    );
+
+    if (!calRes.ok || !calRes.eventId) {
+      return {
+        ok: false,
+        eventId: "",
+        eventTitle,
+        eventLink: "",
+        sheetRecorded: false,
+        fechaCita: slotTimes.fechaCita,
+        horaCita: slotTimes.horaCita,
+        slotLabel,
+        leadEmail: leadEmail || undefined,
+        error: calRes.error || "No se pudo crear la cita en Google Calendar.",
+      };
+    }
+
+    let sheetRecorded = false;
+    let sheetLink: string | undefined;
+    let sheetError: string | undefined;
+    const isOwnerAdmin = agentProfilesService.isAdminUser(ownerUserId);
+
+    if (isSilvania || isOwnerAdmin) {
+      const sheetRes = await appendLeadRow(
+        {
+          nombre: reply.leadName,
+          email: leadEmail || "No facilitado (WhatsApp)",
+          fechaCita: slotTimes.fechaCita,
+          horaCita: slotTimes.horaCita,
+          canalOrigen: channelUpper === "WHATSAPP" ? "WhatsApp Silvania" : `Setter ${channelUpper}`,
+          voz: channelUpper === "WHATSAPP" ? "WhatsApp IA" : channelUpper,
+          eventId: calRes.eventId,
+          eventLink: calRes.eventLink,
+          meetLink: calRes.meetLink,
+        },
+        ownerUserId
+      );
+      sheetRecorded = sheetRes.ok;
+      sheetLink = sheetRes.sheetLink;
+      sheetError = sheetRes.error;
+    }
+
+    const record: SetterBookingRecord = {
+      ok: true,
+      eventId: calRes.eventId,
+      eventTitle: calRes.eventTitle,
+      eventLink: calRes.eventLink,
+      meetLink: calRes.meetLink,
+      sheetRecorded,
+      sheetLink,
+      sheetError,
+      fechaCita: slotTimes.fechaCita,
+      horaCita: slotTimes.horaCita,
+      slotLabel,
+      leadEmail: leadEmail || undefined,
+    };
+
+    reply.bookedRecord = record;
+    if (cleanChatId) {
+      bookedLeadChats.set(cleanChatId, record);
+    }
+
+    trackEvent(ANALYTICS_EVENTS.UNIPILE_BOOKING_COMPLETED, "modules", ownerUserId, {
+      channel: channelUpper,
+      nombre: reply.leadName.slice(0, 80),
+      email: leadEmail.slice(0, 100),
+      eventId: calRes.eventId,
+      fechaCita: slotTimes.fechaCita,
+      horaCita: slotTimes.horaCita,
+      sheetOk: sheetRecorded,
+      hasMeet: Boolean(calRes.meetLink),
+    });
+
+    await notifyAdminSetterBooking(bot, ownerUserId, reply, record);
+    return record;
+  },
+
+  /**
+   * Genera una respuesta inteligente con IA a un mensaje entrante (WhatsApp / LinkedIn / Unipile)
+   * aplicando la guía oficial de Silvania.ai, flujo consultivo de punto de dolor y reglas cero-alucinación.
    */
   async generateSuggestedReply(
     leadName: string,
     leadRole: string,
     messageText: string,
     personaKey?: string,
-    slots?: { primaryLabel: string; secondaryLabel: string },
+    slots?: { primaryStart?: string; primaryLabel: string; secondaryStart?: string; secondaryLabel: string },
     threadHistory?: Array<{ sender: "me" | "lead"; text: string }>,
     setterProfile?: SetterBusinessProfile,
-    channel: string = "LINKEDIN"
+    channel: string = "LINKEDIN",
+    extra?: {
+      alreadyBooked?: SetterBookingRecord;
+      chosenSlot?: { start: string; label: string } | null;
+      leadEmail?: string;
+      hasHumanName?: boolean;
+    }
   ): Promise<string> {
     const slot1 = slots?.primaryLabel || "mañana a las 10:30";
     const slot2 = slots?.secondaryLabel || "pasado mañana a las 16:30";
@@ -489,63 +844,120 @@ export const leadSetter = {
     const isWhatsApp = upperChannel === "WHATSAPP";
     const channelNameEs = isWhatsApp ? "WhatsApp" : upperChannel === "INSTAGRAM" ? "Instagram DM" : "LinkedIn";
 
-    const historyText = threadHistory && threadHistory.length > 0
-      ? threadHistory.map((m) => `${m.sender === "me" ? "Nosotros" : leadName}: "${m.text}"`).join("\n")
+    const priorHistory = cleanPriorHistory(threadHistory, messageText);
+    const historyText = priorHistory.length > 0
+      ? priorHistory.map((m) => `${m.sender === "me" ? "Nosotros" : leadName}: "${m.text}"`).join("\n")
       : "(Primer mensaje / sin historial previo)";
 
-    const leadTurns = (threadHistory || []).filter((m) => m.sender === "lead").length;
-    const explicitCallRequest = /reuni[oó]n|llamada|call|meet|demo|hueco|agendar|agenda|cita|hora|reservar|verlo|cu[aá]ndo|ens[eé]ñame|probarlo|presupuesto|informaci[oó]n|precio|cu[aá]nto\s+cuesta/i.test(messageText);
-    const isMatureThread = leadTurns >= 3 && /interesa|funciona|tiempo|probar|servicio|presupuesto|equipo|cita/i.test(messageText);
+    if (extra?.alreadyBooked?.ok) {
+      const first = leadName.split(" ")[0] || leadName;
+      return buildBookedConfirmationReply(first === "Contacto" ? "qué tal" : first, extra.alreadyBooked);
+    }
+
+    const isSilvania = isSilvaniaSetterIdentity(setterProfile);
+    const leadTurns = priorHistory.filter((m) => m.sender === "lead").length + 1;
+    const explicitCallRequest = /reuni[oó]n|llamada|call|meet|demo|hueco|agendar|agenda|cita|hora|reservar|verlo|cu[aá]ndo|ens[eé]ñame|probarlo|presupuesto|precio|cu[aá]nto\s+cuesta/i.test(messageText);
+    const isMatureThread = leadTurns >= 3 && /interesa|funciona|tiempo|probar|servicio|presupuesto|equipo|cita|dolor|reto|desaf[ií]o|problema/i.test(messageText);
     const canOfferCalendar = explicitCallRequest || isMatureThread;
 
     const hasCustomBiz = Boolean(setterProfile?.configured);
-    const identityLine = hasCustomBiz
-      ? `${setterProfile!.senderName || "el equipo"} (${setterProfile!.roleTitle || "Atención"} de ${setterProfile!.companyName || "nuestro negocio"})`
-      : (isWhatsApp ? "el equipo de atención de nuestro negocio" : "el remitente comercial");
-    const offerContext = hasCustomBiz
-      ? `\nCONTEXTO DEL NEGOCIO QUE REPRESENTAS (silvania/setter/):\n` +
-        `- Empresa: ${setterProfile!.companyName || "-"}\n` +
-        `- Qué ofrecemos: ${setterProfile!.offerSummary || setterProfile!.valuePropShort || "-"}\n` +
-        `- Precios/Prueba: ${setterProfile!.pricingRule || "Consultar sin compromiso"}\n` +
-        `- Objetivo de cierre: ${setterProfile!.goalCta || (isWhatsApp ? "Agendar cita o resolver duda" : "Llamada o reunión breve")}\n` +
-        `- Tono deseado: ${setterProfile!.tone || "Cercano, profesional y humano"}\n` +
-        (setterProfile!.objectionNoTime ? `- Si dice no tengo tiempo: ${setterProfile!.objectionNoTime}\n` : "") +
-        (setterProfile!.objectionPrice ? `- Si pregunta precio: ${setterProfile!.objectionPrice}\n` : "") +
-        (setterProfile!.objectionTools ? `- Si ya trabaja con otro proveedor: ${setterProfile!.objectionTools}\n` : "")
-      : "";
+    const identityLine = isSilvania
+      ? `Silvania / Nia, asistente de Silvania.ai`
+      : hasCustomBiz
+        ? `${setterProfile!.senderName || "el equipo"} (${setterProfile!.roleTitle || "Atención"} de ${setterProfile!.companyName || "nuestro negocio"})`
+        : (isWhatsApp ? "el equipo de atención de nuestro negocio" : "el remitente comercial");
+
+    const offerContext = isSilvania
+      ? `\n${SILVANIA_PRODUCT_GUIDE}\n`
+      : hasCustomBiz
+        ? `\nCONTEXTO DEL NEGOCIO QUE REPRESENTAS (silvania/setter/):\n` +
+          `- Empresa: ${setterProfile!.companyName || "-"}\n` +
+          `- Qué ofrecemos: ${setterProfile!.offerSummary || setterProfile!.valuePropShort || "-"}\n` +
+          `- Precios/Prueba: ${setterProfile!.pricingRule || "Consultar sin compromiso"}\n` +
+          `- Objetivo de cierre: ${setterProfile!.goalCta || (isWhatsApp ? "Agendar cita o resolver duda" : "Llamada o reunión breve")}\n` +
+          `- Tono deseado: ${setterProfile!.tone || "Cercano, profesional y humano"}\n` +
+          (setterProfile!.objectionNoTime ? `- Si dice no tengo tiempo: ${setterProfile!.objectionNoTime}\n` : "") +
+          (setterProfile!.objectionPrice ? `- Si pregunta precio: ${setterProfile!.objectionPrice}\n` : "") +
+          (setterProfile!.objectionTools ? `- Si ya trabaja con otro proveedor: ${setterProfile!.objectionTools}\n` : "")
+        : "";
 
     try {
-      const channelRule = isWhatsApp
-        ? `1. Longitud y estilo WhatsApp: 1 a 3 frases directas, naturales y cálidas (como escribe una clínica o negocio atento por WhatsApp).\n` +
-          `2. ATENCIÓN REAL: Responde directamente a la duda del cliente usando solo el contexto configurado de la empresa (nunca inventes horarios, precios ni diagnósticos médicos).\n`
-        : `1. Longitud: 2 a 3 frases cortas, tono humano real, cercano y natural (cero tono robótico o spam).\n` +
-          `2. DETECCIÓN PEER / NETWORKING: Si es otro fundador, CEO o profesional contándonos su propio producto/proyecto, haciendo networking o respondiendo cordialmente SIN pedir una llamada/demo, RESPONDE DIRECTAMENTE AL CONTENIDO de lo que nos cuenta. PROHIBIDO soltar pitch genérico ni mencionar huecos.\n`;
+      let channelRule = "";
+      if (isWhatsApp && isSilvania) {
+        const chosenInfo = extra?.chosenSlot
+          ? `- El contacto ya mostró interés por el hueco: "${extra.chosenSlot.label}".`
+          : "- Aún no ha elegido hueco de cita.";
+        const emailInfo = extra?.leadEmail
+          ? `- Email facilitado: ${extra.leadEmail}.`
+          : "- Aún NO ha dado su correo electrónico.";
+
+        channelRule =
+          `GUION CONSULTIVO PASO A PASO EN WHATSAPP (SIGUE EL HISTORIAL SIN SALTAR PASOS NI REPETIR PREGUNTAS YA RESPONDIDAS):\n` +
+          `- PASO 1 (Primer contacto / aún no sabes su nombre real): Preséntate así con calidez: "¡Hola! Soy Silvania (o Nia), el asistente de Silvania.ai. ¿Con quién tengo el gusto?" Si empezó preguntando qué es Silvania, su origen, filosofía o roadmap, respóndele primero de forma clara y breve con la Guía oficial de producto y termina preguntando: "Por cierto, ¿con quién tengo el gusto?"\n` +
+          `- PASO 2 (Ya conoces su nombre pero aún NO sabes a qué se dedica): Responde: "Encantado, [Nombre]. Cuéntame un poco, ¿a qué te dedicas?"\n` +
+          `- PASO 3 (Ya te contó a qué se dedica pero aún NO ha explicado su reto o problema): Empatiza brevemente con su trabajo concreto y pregunta: "¿Y cuáles son los retos y desafíos que enfrentas día a día en tu labor, qué es lo que te quita más tiempo y te da más dolores de cabeza?"\n` +
+          `- PASO 4 (Ya contó su dolor/reto, o pide ver demo/huecos): Conecta su dolor real con cómo le ayuda CoreAgent/Setter hoy (con total honestidad y sin prometer Eva o Marketing Studio como disponibles hoy), explícale que estamos en acceso anticipado a cambio de feedback y propón los 2 huecos reales: "${slot1}" o "${slot2}".\n` +
+          `- PASO 5 (Si ya eligió un hueco pero aún no ha dado email): NO des la cita por cerrada ni inventes ningún enlace. Pídele su correo electrónico para enviarle la invitación oficial de Google Calendar con el enlace real de Google Meet.\n` +
+          `ESTADO DETECTADO DEL CIERRE:\n${chosenInfo}\n${emailInfo}\n` +
+          `REGLAS DE CONVERSACIÓN:\n` +
+          `1. Estilo WhatsApp: 1 a 3 frases naturales, cercanas, cero humo, en español.\n` +
+          `2. PROHIBIDO inventar enlaces (ej. meet.google.com/abc-defg-hij) o escribir "aquí tienes el enlace: Enlace de Google Meet". Si no hay reserva confirmada aún, pide su correo electrónico.\n`;
+      } else if (isWhatsApp) {
+        channelRule =
+          `1. Longitud y estilo WhatsApp: 1 a 3 frases directas, naturales y cálidas.\n` +
+          `2. ATENCIÓN REAL: Responde directamente a la duda del cliente usando solo el contexto configurado de la empresa (nunca inventes horarios, precios, enlaces ni diagnósticos).\n` +
+          (canOfferCalendar
+            ? `3. El contacto pide cita/info o el hilo ya está maduro: propón avanzar hacia "${setterProfile?.goalCta || "reservar cita"}" con huecos reales (${slot1} o ${slot2}) y pide su email antes de confirmar Meet.\n`
+            : `3. NO presiones con huecos de calendario todavía si aún no ha pedido cita ni explicado su necesidad.\n`);
+      } else {
+        channelRule =
+          `1. Longitud: 2 a 3 frases cortas, tono humano real, cercano y natural (cero tono robótico o spam).\n` +
+          `2. DETECCIÓN PEER / NETWORKING: Si es otro fundador, CEO o profesional contándonos su propio producto/proyecto, haciendo networking o respondiendo cordialmente SIN pedir una llamada/demo, RESPONDE DIRECTAMENTE AL CONTENIDO de lo que nos cuenta. PROHIBIDO soltar pitch genérico ni mencionar huecos.\n` +
+          (canOfferCalendar
+            ? `3. El contacto pide cita/llamada/info o el hilo ya está maduro: propón amablemente avanzar hacia "${setterProfile?.goalCta || "una breve llamada de 10-15 min"}" usando nuestros huecos reales (${slot1} o ${slot2}).\n`
+            : `3. NO presiones ni metas huecos de calendario todavía si no ha pedido cita, precio ni info de reserva.\n`);
+      }
 
       const prompt =
         `Eres ${identityLine} respondiendo un mensaje real en ${channelNameEs}.\n` +
         `${offerContext}\n` +
         `DATOS DEL CONTACTO:\n` +
-        `- Nombre: ${leadName}\n` +
+        `- Nombre en perfil: ${leadName}${extra?.hasHumanName ? "" : " (aún no confirmado en la conversación)"}\n` +
         `- Contexto/Rol: ${leadRole}\n\n` +
-        `ÚLTIMOS MENSAJES DEL HILO:\n${historyText}\n\n` +
-        `ÚLTIMO MENSAJE RECIBIDO:\n"${messageText}"\n\n` +
+        `HISTORIAL PREVIO DE LA CONVERSACIÓN:\n${historyText}\n\n` +
+        `ÚLTIMO MENSAJE RECIBIDO AHORA:\n"${messageText}"\n\n` +
         `REGLAS ESTRICTAS DE RESPUESTA:\n` +
         channelRule +
-        (canOfferCalendar
-          ? `3. El contacto pide cita/llamada/info/presupuesto o el hilo ya está maduro: propón amablemente avanzar hacia "${setterProfile?.goalCta || (isWhatsApp ? "reservar cita" : "una breve llamada de 10-15 min")}" usando nuestros huecos reales (${slot1} o ${slot2}).\n`
-          : `3. NO presiones ni metas huecos de calendario todavía si no ha pedido cita, precio ni info de reserva.\n`) +
-        `4. Nunca inventes precios ni datos que no estén en el contexto del negocio.\n` +
-        `5. Devuelve EXCLUSIVAMENTE el texto de la respuesta, sin comillas ni explicaciones.`;
+        `4. Nunca inventes precios, capacidades no disponibles ni enlaces Meet/Calendar.\n` +
+        `5. Devuelve EXCLUSIVAMENTE el texto de la respuesta al usuario, sin comillas ni notas internas.`;
 
       const response = await llmService.chatSimple([
-        { role: "system", content: `Respondes mensajes reales de ${channelNameEs} con naturalidad, empatía y fidelidad al negocio configurado.` },
+        { role: "system", content: `Eres ${identityLine}. Respondes mensajes reales en ${channelNameEs} con naturalidad, precisión sobre el producto y cero enlaces inventados.` },
         { role: "user", content: prompt }
       ]);
 
-      const text = response?.content ? String(response.content).trim() : "";
-      if (text) return text;
+      const rawText = response?.content ? String(response.content).trim() : "";
+      if (rawText) {
+        return sanitizeUnverifiedMeetingText(rawText);
+      }
     } catch (err: any) {
       console.warn("⚠️ Falló llamada a LLM para respuesta sugerida, usando fallback contextual:", err.message);
+    }
+
+    if (isWhatsApp && isSilvania) {
+      if (extra?.chosenSlot && !extra?.leadEmail) {
+        return `¡Genial! Para dejarte reservado el ${extra.chosenSlot.label} y enviarte la invitación con el enlace real de Google Meet, ¿cuál es tu correo electrónico?`;
+      }
+      if (priorHistory.length === 0 && !extra?.hasHumanName) {
+        return `¡Hola! Soy Silvania (Nia), el asistente de Silvania.ai. ¿Con quién tengo el gusto?`;
+      }
+      if (leadTurns === 2) {
+        return `Encantado. Cuéntame un poco, ¿a qué te dedicas?`;
+      }
+      if (!canOfferCalendar) {
+        return `Qué interesante. ¿Y cuáles son los retos y desafíos que enfrentas día a día en tu labor, qué te quita más tiempo y te da más dolores de cabeza?`;
+      }
+      return `En Silvania creamos agentes de IA con permisos mínimos para ahorrar horas diarias en agenda, hojas y clientes. ¿Te gustaría verlo en una demo breve de 10 minutos? Tengo libre ${slot1} o ${slot2}, ¿cuál te viene mejor?`;
     }
 
     const firstName = leadName.split(" ")[0] || leadName;
@@ -556,7 +968,7 @@ export const leadSetter = {
   },
 
   /**
-   * Crea un registro de mensaje entrante pendiente de aprobación HITL en Telegram
+   * Crea un registro de mensaje entrante pendiente de aprobación HITL (o ejecución Autónoma) en Telegram
    */
   async createPendingLeadReply(opts: {
     leadName: string;
@@ -572,23 +984,55 @@ export const leadSetter = {
     const id = `lr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const slots = await this.getSuggestedCalendarSlots(opts.chatId);
     const threadHistory = opts.unipileChatId
-      ? await unipileService.getChatMessages(opts.unipileChatId, 6)
+      ? await unipileService.getChatMessages(opts.unipileChatId, 10)
       : [];
+    const priorHistory = cleanPriorHistory(threadHistory, opts.messageText);
     const setterProfile = await agentProfilesService.ensureSetterStructure(opts.chatId, false);
+    const isSilvania = isSilvaniaSetterIdentity(setterProfile);
+
+    const nameInfo = extractExplicitLeadName(opts.leadName, opts.messageText, priorHistory);
+    const effectiveName = nameInfo.displayName || opts.leadName;
+    const leadEmail = extractEmailFromMessages(opts.messageText, priorHistory);
+    const chosenSlot = detectChosenSlotFromThread(opts.messageText, priorHistory, slots);
+
+    const cleanChatId = opts.unipileChatId && !opts.unipileChatId.startsWith("sim_") ? opts.unipileChatId : "";
+    const alreadyBooked = cleanChatId ? bookedLeadChats.get(cleanChatId) : undefined;
+
+    const askedEmailBefore = didAssistantAskForEmail(priorHistory);
+    const mentionedSlotsBefore = didAssistantMentionSlots(priorHistory);
+    const confirmedThisTurn = didLeadConfirmOrAskLink(opts.messageText);
+    const askedForDirectLink = /\b(enlace|link|donde esta|mandamelo|pasamelo)\b/i.test(normalizeAccents(opts.messageText));
+
+    const readyToBook = Boolean(
+      !alreadyBooked &&
+      chosenSlot &&
+      (
+        (leadEmail && (confirmedThisTurn || askedEmailBefore || mentionedSlotsBefore)) ||
+        (askedEmailBefore && confirmedThisTurn) ||
+        (mentionedSlotsBefore && askedForDirectLink)
+      )
+    );
+
     const suggested = opts.customSuggestedReply || await this.generateSuggestedReply(
-      opts.leadName,
+      effectiveName,
       opts.leadRole,
       opts.messageText,
       opts.personaKey,
       slots,
-      threadHistory,
+      priorHistory,
       setterProfile,
-      opts.channel || "LINKEDIN"
+      opts.channel || "LINKEDIN",
+      {
+        alreadyBooked,
+        chosenSlot,
+        leadEmail: leadEmail || undefined,
+        hasHumanName: nameInfo.hasHumanName,
+      }
     );
 
     const pending: PendingLeadReply = {
       id,
-      leadName: opts.leadName,
+      leadName: effectiveName,
       leadRole: opts.leadRole,
       leadProfileUrl: opts.leadProfileUrl,
       messageText: opts.messageText,
@@ -601,6 +1045,14 @@ export const leadSetter = {
       channel: opts.channel,
       proposedSlotStart: slots.primaryStart,
       proposedSlotLabel: slots.primaryLabel,
+      secondarySlotStart: slots.secondaryStart,
+      secondarySlotLabel: slots.secondaryLabel,
+      selectedSlotStart: chosenSlot?.start,
+      selectedSlotLabel: chosenSlot?.label,
+      leadEmail: leadEmail || undefined,
+      readyToBook,
+      isSilvaniaIdentity: isSilvania,
+      bookedRecord: alreadyBooked,
     };
 
     pendingReplies.set(id, pending);
@@ -624,8 +1076,14 @@ export const leadSetter = {
       .text("❌ Descartar", `setter_disc_${reply.id}`);
 
     const autoWarning = autoFailureReason
-      ? `⚠️ *Modo Autónomo activo, pero Unipile falló al enviar automáticamente:* \`${autoFailureReason}\`\n_(Te la dejo en espera HITL para reintentar.)_\n\n`
+      ? `⚠️ *Modo Autónomo activo, pero falló el envío/agenda automática:* \`${autoFailureReason}\`\n_(Te la dejo en espera HITL para reintentar.)_\n\n`
       : "";
+
+    const slotPreview = reply.readyToBook && reply.selectedSlotLabel
+      ? `📅 *Cita lista para confirmar al aprobar:* ${reply.selectedSlotLabel}${reply.leadEmail ? ` (${reply.leadEmail})` : ""}`
+      : reply.proposedSlotLabel
+        ? `📅 *Hueco Calendar listo:* ${reply.selectedSlotLabel || reply.proposedSlotLabel}`
+        : "";
 
     const message =
       `${autoWarning}` +
@@ -634,7 +1092,7 @@ export const leadSetter = {
       `💬 "${reply.messageText}"\n\n` +
       `🤖 *Respuesta sugerida por Setter IA:*\n` +
       `"${reply.suggestedReply}"\n\n` +
-      (reply.proposedSlotLabel ? `📅 *Hueco Calendar listo:* ${reply.proposedSlotLabel}` : "");
+      slotPreview;
 
     try {
       await bot.api.sendMessage(chatId, message, {
@@ -668,45 +1126,48 @@ export const leadSetter = {
         return true;
       }
 
+      const uId = ctx.from?.id || item.chatId || 0;
+      let bookingInfo: SetterBookingRecord | undefined = item.bookedRecord;
+      let textToSend = item.suggestedReply;
+      let calendarLine = `*(Si el prospecto acepta, pulsa abajo para agendar en Google Calendar)*`;
+
+      if ((alsoSchedule || item.readyToBook) && !bookingInfo?.ok) {
+        bookingInfo = await this.executeSetterBooking(bot, uId, item);
+        if (bookingInfo.ok) {
+          const first = item.leadName.split(" ")[0] || item.leadName;
+          textToSend = buildBookedConfirmationReply(first === "Contacto" ? "qué tal" : first, bookingInfo);
+          item.suggestedReply = textToSend;
+        }
+      }
+
+      if (bookingInfo?.ok) {
+        const meetLine = bookingInfo.meetLink ? `\n📹 *Google Meet:* [Google Meet](${bookingInfo.meetLink})` : "";
+        const sheetLine = bookingInfo.sheetRecorded && bookingInfo.sheetLink
+          ? `\n📊 *Sheet Leads:* [Leads y Citas Agendadas](${bookingInfo.sheetLink})`
+          : `\n⚠️ _Cita OK en Calendar; revisa Sheet (${bookingInfo.sheetError || "no aplicable"})_`;
+        calendarLine =
+          `🎉 *¡CITA PROGRAMADA EN GOOGLE CALENDAR!* 🎥\n` +
+          `🔗 [${bookingInfo.eventTitle}](${bookingInfo.eventLink})` +
+          `${meetLine}${sheetLine}`;
+      } else if (bookingInfo && !bookingInfo.ok) {
+        calendarLine = `⚠️ *No se pudo crear la cita en Calendar:* ${bookingInfo.error || "Error"}`;
+      }
+
       item.status = "approved";
 
-      let sendStatusLine = `💬 *Texto Listo:* (Copia y pega en LinkedIn):\n\`\`\`text\n${item.suggestedReply}\n\`\`\``;
+      let sendStatusLine = `💬 *Texto Listo:* (Copia y pega en LinkedIn):\n\`\`\`text\n${textToSend}\n\`\`\``;
       if (item.unipileChatId) {
-        const sendRes = await unipileService.sendMessage(item.unipileChatId, item.suggestedReply);
+        const sendRes = await unipileService.sendMessage(item.unipileChatId, textToSend);
         if (sendRes.ok && !sendRes.simulated) {
-          sendStatusLine = `🚀 *Enviado automáticamente vía Unipile (${item.channel || "LINKEDIN"})*\n_"${item.suggestedReply}"_`;
+          sendStatusLine = `🚀 *Enviado automáticamente vía Unipile (${item.channel || "LINKEDIN"})*\n_"${textToSend}"_`;
         } else if (sendRes.ok && sendRes.simulated) {
-          sendStatusLine = `🧪 *Simulador Unipile OK* (conecta \`UNIPILE_DSN\` + \`UNIPILE_API_KEY\` en Railway para envío real):\n\`\`\`text\n${item.suggestedReply}\n\`\`\``;
+          sendStatusLine = `🧪 *Simulador Unipile OK* (conecta \`UNIPILE_DSN\` + \`UNIPILE_API_KEY\` en Railway para envío real):\n\`\`\`text\n${textToSend}\n\`\`\``;
         } else {
-          sendStatusLine = `⚠️ *No se pudo enviar por Unipile (${sendRes.error}):*\n\`\`\`text\n${item.suggestedReply}\n\`\`\``;
+          sendStatusLine = `⚠️ *No se pudo enviar por Unipile (${sendRes.error}):*\n\`\`\`text\n${textToSend}\n\`\`\``;
         }
       }
 
-      let calendarLine = `*(Si el prospecto acepta, pulsa abajo para agendar en Google Calendar)*`;
-      if (alsoSchedule) {
-        const uId = ctx.from?.id || item.chatId || 0;
-        const prof = agentProfilesService.getCachedSetterProfile(uId);
-        const calBrand = prof.configured && prof.companyName ? prof.companyName : "Silvania CoreAgent";
-        const startDt = item.proposedSlotStart || `${new Date(Date.now() + 86400000).toISOString().split("T")[0]}T11:00:00`;
-        const [dPart, tPart] = startDt.split("T");
-        const [hh, mm] = tPart.split(":").map(Number);
-        const endDate = new Date(2000, 0, 1, hh, mm + 15);
-        const endDt = `${dPart}T${String(endDate.getHours()).padStart(2, "0")}:${String(endDate.getMinutes()).padStart(2, "0")}:00`;
-        try {
-          const calendarRes = await calendarCreate(
-            uId,
-            `Reunión ${calBrand} - ${item.leadName}`,
-            startDt,
-            endDt,
-            `Reunión breve con ${calBrand} junto a ${item.leadName} (${item.leadRole}).\nOrigen: Setter IA (${item.channel || "LinkedIn"}).`
-          );
-          calendarLine = `🎉 *¡CITA PROGRAMADA EN GOOGLE CALENDAR!* 🎥\n${calendarRes}`;
-        } catch (calErr: any) {
-          calendarLine = `⚠️ *No se pudo crear la cita en Calendar:* ${calErr.message}`;
-        }
-      }
-
-      const meetKeyboard = alsoSchedule
+      const meetKeyboard = (alsoSchedule || bookingInfo?.ok)
         ? undefined
         : new InlineKeyboard().text("📅 Agendar Google Meet", `setter_meet_${id}`);
 
@@ -721,11 +1182,15 @@ export const leadSetter = {
       try {
         await ctx.editMessageText(approvedMsg, {
           parse_mode: "Markdown",
+          link_preview_options: { is_disabled: true },
           ...(meetKeyboard ? { reply_markup: meetKeyboard } : {})
         });
       } catch {
-        await ctx.reply(approvedMsg, {
-          parse_mode: "Markdown",
+        const plain = approvedMsg
+          .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1 ($2)")
+          .replace(/[*_`]/g, "");
+        await ctx.reply(plain, {
+          link_preview_options: { is_disabled: true },
           ...(meetKeyboard ? { reply_markup: meetKeyboard } : {})
         });
       }
@@ -771,37 +1236,39 @@ export const leadSetter = {
     if (data.startsWith("setter_meet_")) {
       const id = data.replace("setter_meet_", "");
       const item = pendingReplies.get(id);
-      const leadTitle = item ? item.leadName : "Prospecto LinkedIn";
-      const uId = ctx.from?.id || 0;
+      const uId = ctx.from?.id || item?.chatId || 0;
 
-      // Calcular fecha automática: mañana a las 11:00
-      const tomorrow = new Date();
-      tomorrow.setDate(tomorrow.getDate() + 1);
-      const dateStr = tomorrow.toISOString().split("T")[0];
-      const startDateTime = `${dateStr}T11:00:00+02:00`;
-      const endDateTime = `${dateStr}T11:15:00+02:00`;
-
-      try {
-        const prof = agentProfilesService.getCachedSetterProfile(uId);
-        const calBrand = prof.configured && prof.companyName ? prof.companyName : "Silvania CoreAgent";
-        const calendarRes = await calendarCreate(
+      if (!item) {
+        const tomorrow = new Date(Date.now() + 86400000);
+        const dateStr = tomorrow.toLocaleDateString("en-CA", { timeZone: "Europe/Madrid" });
+        const slotTimes = computeMadridSlotIsoRange(`${dateStr}T11:00:00`, 30);
+        const calRes = await calendarCreateStructured(
           uId,
-          `Reunión ${calBrand} - ${leadTitle}`,
-          startDateTime,
-          endDateTime,
-          `Reunión de 15 minutos (${calBrand}) con ${leadTitle}.\nProspecto originado en LinkedIn.`
+          "Reunión Silvania AI - Prospecto Setter",
+          slotTimes.startIso,
+          slotTimes.endIso,
+          "Reunión agendada desde Setter IA."
         );
-
+        if (!calRes.ok) {
+          await ctx.reply(`❌ No se pudo crear el evento en Calendar: ${calRes.error || "Error"}`);
+          return true;
+        }
         await ctx.reply(
-          `🎉 *¡REUNIÓN CREADA EN GOOGLE CALENDAR!* 🎥\n` +
-          `───────────────────────────\n\n` +
-          `👤 *Contacto:* ${leadTitle}\n` +
-          `📅 *Horario Tentativo:* Mañana a las 11:00 (15 min)\n` +
-          `🔗 *Detalles del Evento y Sala Google Meet:*\n${calendarRes}`,
-          { parse_mode: "Markdown" }
-        );
-      } catch (err: any) {
-        await ctx.reply(`❌ No se pudo crear el evento en Calendar: ${err.message}`);
+          `🎉 **REUNIÓN CREADA EN GOOGLE CALENDAR**\n🔗 [${calRes.eventTitle}](${calRes.eventLink})` +
+          (calRes.meetLink ? `\n📹 [Google Meet](${calRes.meetLink})` : ""),
+          { parse_mode: "Markdown", link_preview_options: { is_disabled: true } }
+        ).catch(async () => {
+          await ctx.reply(`REUNIÓN CREADA: ${calRes.eventTitle} (${calRes.eventLink})`).catch(() => {});
+        });
+        return true;
+      }
+
+      const bookRes = await this.executeSetterBooking(bot, uId, item, {
+        slotStart: item.selectedSlotStart || item.proposedSlotStart,
+        slotLabel: item.selectedSlotLabel || item.proposedSlotLabel,
+      });
+      if (!bookRes.ok) {
+        await ctx.reply(`❌ No se pudo crear el evento en Calendar: ${bookRes.error || "Error"}`);
       }
       return true;
     }
@@ -906,19 +1373,39 @@ export const leadSetter = {
     const mode = this.getSetterMode(chatId);
     let autoFailureReason = "";
     if (mode === "auto" && reply.unipileChatId) {
+      if (reply.readyToBook && !reply.bookedRecord?.ok) {
+        const bookRes = await this.executeSetterBooking(bot, chatId, reply);
+        if (!bookRes.ok) {
+          autoFailureReason = bookRes.error || "Error al agendar cita en Calendar";
+          await this.sendApprovalAlert(bot, chatId, reply, autoFailureReason);
+          return;
+        }
+        const first = reply.leadName.split(" ")[0] || reply.leadName;
+        reply.suggestedReply = buildBookedConfirmationReply(first === "Contacto" ? "qué tal" : first, bookRes);
+      }
+
       const sendRes = await unipileService.sendMessage(reply.unipileChatId, reply.suggestedReply);
       if (sendRes.ok) {
         reply.status = "approved";
         const badge = sendRes.simulated ? "🧪 Simulado" : "📤 Enviado en vivo";
-        const kb = new InlineKeyboard().text("📅 Agendar Cita en Calendar", `setter_meet_${reply.id}`);
+        const kb = reply.bookedRecord?.ok
+          ? undefined
+          : new InlineKeyboard().text("📅 Agendar Cita en Calendar", `setter_meet_${reply.id}`);
         const safeMsg =
           `🤖 *[MODO AUTÓNOMO] Respuesta enviada a ${reply.leadName}* (${reply.channel || "LINKEDIN"} · ${badge})\n\n` +
           `💬 *Mensaje del lead:* "${reply.messageText}"\n\n` +
           `✅ *Respuesta enviada:* "${reply.suggestedReply}"`;
         try {
-          await bot.api.sendMessage(chatId, safeMsg, { parse_mode: "Markdown", reply_markup: kb });
+          await bot.api.sendMessage(chatId, safeMsg, {
+            parse_mode: "Markdown",
+            link_preview_options: { is_disabled: true },
+            ...(kb ? { reply_markup: kb } : {}),
+          });
         } catch {
-          await bot.api.sendMessage(chatId, safeMsg.replace(/[*_`]/g, ""), { reply_markup: kb });
+          await bot.api.sendMessage(chatId, safeMsg.replace(/[*_`]/g, ""), {
+            link_preview_options: { is_disabled: true },
+            ...(kb ? { reply_markup: kb } : {}),
+          }).catch(() => {});
         }
         return;
       }
