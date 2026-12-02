@@ -63,18 +63,36 @@
           </div>
         </div>
 
-        <!-- Imagen del taller (tarjeta oficial de presentación · sustituible por foto real del local sin cambiar el encuadre) -->
-        <div class="workshop-frame">
-          <div class="workshop-photo-wrap">
+        <!-- Mascota 3D animada por scroll (fotogramas clave gratuitos listos para vídeo Kling/Flow) -->
+        <div class="workshop-frame mascot-frame" id="leoncio-mascot-card">
+          <div class="mascot-stage-wrap" id="leoncio-mascot-stage" tabindex="0" role="button" aria-label="Alternar pose 3D del mecánico Hermanos Leoncio">
             <img
-              class="workshop-photo"
-              src="/taller-hnos-leoncio/tarjeta-taller.jpg"
-              alt="Taller Mecánico Hermanos Leoncio en Sedaví"
+              id="mascot-img-start"
+              class="mascot-layer mascot-layer-start"
+              src="/taller-hnos-leoncio/mecanico-3d-start.jpg"
+              alt="Mecánico 3D de Taller Hermanos Leoncio saludando con su llave inglesa"
+              width="1200"
+              height="896"
             />
+            <img
+              id="mascot-img-end"
+              class="mascot-layer mascot-layer-end"
+              src="/taller-hnos-leoncio/mecanico-3d-end.jpg"
+              alt="Mecánico 3D de Taller Hermanos Leoncio erguido sacando pecho y cruzado de brazos con la llave inglesa"
+              width="1200"
+              height="896"
+            />
+            <div class="mascot-gleam" id="mascot-gleam" aria-hidden="true"></div>
+            <div class="mascot-scroll-track" aria-hidden="true">
+              <div class="mascot-scroll-fill" id="mascot-scroll-fill"></div>
+            </div>
           </div>
-          <div class="workshop-meta-bar">
+          <div class="workshop-meta-bar mascot-meta-bar">
             <span>📍 C/ Séquia Calvera, 10 · <strong>46910 Sedaví</strong></span>
-            <span>Tel / WhatsApp: <strong>631 151 209</strong></span>
+            <button type="button" class="mascot-pose-pill" id="mascot-pose-toggle" aria-pressed="false" title="Previsualizar pose 3D">
+              <span class="mascot-dot" aria-hidden="true"></span>
+              <span id="mascot-pose-label">Desliza · Pose 1/2</span>
+            </button>
           </div>
         </div>
       </div>
