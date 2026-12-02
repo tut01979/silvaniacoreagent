@@ -310,6 +310,33 @@
       transition: all 0.2s ease;
     }
 
+    .btn-hero-whatsapp {
+      background: linear-gradient(135deg, #25D366, #128C7E);
+      color: #ffffff;
+      text-decoration: none;
+      padding: 1rem 2rem;
+      border-radius: 14px;
+      font-weight: 700;
+      font-size: 1.05rem;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.6rem;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      box-shadow: 0 10px 28px rgba(37, 211, 102, 0.28);
+      transition: all 0.25s ease;
+    }
+
+    .btn-hero-whatsapp:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 14px 36px rgba(37, 211, 102, 0.42);
+      color: #ffffff;
+    }
+
+    .mobile-wa-float {
+      display: none;
+    }
+    }
+
     .btn-hero-secondary:hover {
       background: rgba(255, 255, 255, 0.1);
       border-color: rgba(255, 255, 255, 0.2);
@@ -786,6 +813,11 @@
     .social-telegram .social-icon { color: #229ED9; background: rgba(34, 158, 217, 0.15); }
     .social-telegram:hover { border-color: rgba(34, 158, 217, 0.6); box-shadow: 0 10px 25px rgba(34, 158, 217, 0.2); }
 
+    .social-whatsapp { border-color: rgba(37, 211, 102, 0.3); }
+    .social-whatsapp::before { background: #25D366; }
+    .social-whatsapp .social-icon { color: #25D366; background: rgba(37, 211, 102, 0.16); }
+    .social-whatsapp:hover { border-color: rgba(37, 211, 102, 0.65); box-shadow: 0 10px 25px rgba(37, 211, 102, 0.24); }
+
     .social-linkedin::before { background: #0a66c2; }
     .social-linkedin .social-icon { color: #0a66c2; background: rgba(10, 102, 194, 0.15); }
     .social-linkedin:hover { border-color: rgba(10, 102, 194, 0.6); box-shadow: 0 10px 25px rgba(10, 102, 194, 0.2); }
@@ -980,12 +1012,31 @@
         gap: 0.75rem;
       }
       .btn-hero-primary,
-      .btn-hero-secondary {
+      .btn-hero-secondary,
+      .btn-hero-whatsapp {
         width: 100%;
         justify-content: center;
         padding: 0.85rem 1.25rem;
         font-size: 0.95rem;
         box-sizing: border-box;
+      }
+      .mobile-wa-float {
+        position: fixed;
+        left: 16px;
+        bottom: 24px;
+        z-index: 2147482000;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 11px 16px;
+        border-radius: 999px;
+        background: linear-gradient(135deg, #25D366, #128C7E);
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 700;
+        text-decoration: none;
+        border: 1px solid rgba(255, 255, 255, 0.24);
+        box-shadow: 0 10px 26px rgba(18, 140, 126, 0.42);
       }
       .section-agents {
         padding: 0 1rem;
@@ -1149,6 +1200,9 @@
       <a href="https://t.me/Silvania_Core_Agent_Bot" target="_blank" rel="noopener noreferrer" class="btn-hero-secondary" style="border-color: rgba(16, 185, 129, 0.35); color: #34d399;">
         <i class="fa-brands fa-telegram"></i> Probar en Telegram
       </a>
+      <a href="https://wa.me/34617524809?text=Hola%2C%20vengo%20de%20silvania.ai%20y%20quiero%20informaci%C3%B3n%20sobre%20CoreAgent" target="_blank" rel="noopener noreferrer" class="btn-hero-whatsapp" aria-label="Escribir a Silvania por WhatsApp">
+        <i class="fa-brands fa-whatsapp"></i> Escríbenos por WhatsApp
+      </a>
       <a href="#agentes" class="btn-hero-secondary">
         <i class="fa-solid fa-compass"></i> Agentes
       </a>
@@ -1290,6 +1344,16 @@
             <span class="social-detail">Novedades & Demos</span>
           </div>
           <span class="social-badge">Oficial</span>
+        </a>
+
+        <!-- WhatsApp Silvania (617 52 48 09) -->
+        <a href="https://wa.me/34617524809?text=Hola%2C%20vengo%20de%20silvania.ai%20y%20quiero%20informaci%C3%B3n%20sobre%20CoreAgent" target="_blank" rel="noopener noreferrer" class="social-card social-whatsapp" aria-label="Escribir a Silvania por WhatsApp" title="WhatsApp Silvania 617 52 48 09">
+          <div class="social-icon"><i class="fa-brands fa-whatsapp"></i></div>
+          <div class="social-info">
+            <span class="social-name">WhatsApp</span>
+            <span class="social-detail">617 52 48 09</span>
+          </div>
+          <span class="social-badge" style="color:#25D366;border-color:rgba(37,211,102,0.4);background:rgba(37,211,102,0.12);">Directo</span>
         </a>
 
         <!-- LinkedIn -->
@@ -1447,6 +1511,9 @@
       requestAnimationFrame(animate);
     })();
   </script>
+  <a href="https://wa.me/34617524809?text=Hola%2C%20vengo%20de%20silvania.ai%20y%20quiero%20informaci%C3%B3n%20sobre%20CoreAgent" target="_blank" rel="noopener noreferrer" class="mobile-wa-float" aria-label="Escribir a Silvania por WhatsApp">
+    <i class="fa-brands fa-whatsapp"></i> WhatsApp
+  </a>
   <script src="/widget.js" data-agent-id="silvania" data-voice="Lucia"></script>
 </body>
 </html>

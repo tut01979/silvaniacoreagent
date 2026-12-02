@@ -353,6 +353,32 @@
       border-color: rgba(255, 255, 255, 0.2);
     }
 
+    .btn-whatsapp-core {
+      background: linear-gradient(135deg, #25D366, #128C7E);
+      color: #ffffff;
+      text-decoration: none;
+      padding: 0.95rem 1.85rem;
+      border-radius: 14px;
+      font-weight: 700;
+      font-size: 1rem;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.6rem;
+      box-shadow: 0 10px 25px rgba(37, 211, 102, 0.28);
+      transition: all 0.25s ease;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+    }
+
+    .btn-whatsapp-core:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 14px 34px rgba(37, 211, 102, 0.42);
+      color: #ffffff;
+    }
+
+    .mobile-wa-float {
+      display: none;
+    }
+
     /* Bloque de Confianza: Verificación Google OAuth */
     .oauth-trust-box {
       margin-top: 2rem;
@@ -1244,6 +1270,11 @@
     .social-telegram .social-icon { color: #229ED9; background: rgba(34, 158, 217, 0.15); }
     .social-telegram:hover { border-color: rgba(34, 158, 217, 0.6); box-shadow: 0 10px 25px rgba(34, 158, 217, 0.2); }
 
+    .social-whatsapp { border-color: rgba(37, 211, 102, 0.3); }
+    .social-whatsapp::before { background: #25D366; }
+    .social-whatsapp .social-icon { color: #25D366; background: rgba(37, 211, 102, 0.16); }
+    .social-whatsapp:hover { border-color: rgba(37, 211, 102, 0.65); box-shadow: 0 10px 25px rgba(37, 211, 102, 0.24); }
+
     .social-linkedin::before { background: #0a66c2; }
     .social-linkedin .social-icon { color: #0a66c2; background: rgba(10, 102, 194, 0.15); }
     .social-linkedin:hover { border-color: rgba(10, 102, 194, 0.6); box-shadow: 0 10px 25px rgba(10, 102, 194, 0.2); }
@@ -1290,6 +1321,24 @@
         height: 320px;
       }
       .cta-container { justify-content: center; }
+      .mobile-wa-float {
+        position: fixed;
+        left: 16px;
+        bottom: 20px;
+        z-index: 9999;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 11px 16px;
+        border-radius: 999px;
+        background: linear-gradient(135deg, #25D366, #128C7E);
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 700;
+        text-decoration: none;
+        border: 1px solid rgba(255, 255, 255, 0.24);
+        box-shadow: 0 10px 26px rgba(18, 140, 126, 0.42);
+      }
       .oauth-trust-box { margin: 2rem auto 0 auto; text-align: left; }
       .steps-grid { grid-template-columns: 1fr; }
 
@@ -1534,6 +1583,9 @@
         <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" class="btn-main">
           <i class="fa-brands fa-telegram"></i> Iniciar en Telegram
         </a>
+        <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20probar%20Silvania%20CoreAgent" target="_blank" rel="noopener noreferrer" class="btn-whatsapp-core" aria-label="Escribir a Silvania por WhatsApp">
+          <i class="fa-brands fa-whatsapp"></i> Escríbenos por WhatsApp
+        </a>
         <a href="#como-funciona" class="btn-secondary">
           <i class="fa-solid fa-arrow-down"></i> Cómo funciona
         </a>
@@ -1701,6 +1753,9 @@
             </button>
             <a href="https://t.me/Silvania_Core_Agent_Bot" target="_blank" rel="noopener noreferrer" class="btn-main" style="padding: 0.65rem 1.4rem; font-size: 0.9rem;">
               <i class="fa-brands fa-telegram"></i> Probar en Telegram
+            </a>
+            <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20probar%20Silvania%20CoreAgent" target="_blank" rel="noopener noreferrer" class="btn-whatsapp-core" style="padding: 0.65rem 1.4rem; font-size: 0.9rem;" aria-label="Escribir a Silvania por WhatsApp">
+              <i class="fa-brands fa-whatsapp"></i> WhatsApp
             </a>
           </div>
         </div>
@@ -1919,9 +1974,14 @@
   <div class="bottom-cta">
     <h2>Organiza la semana, anota en Sheets, envía el aviso — desde el chat.</h2>
     <p>Para autónomos, comerciales y pymes que quieren resolver su operativa diaria en Google Workspace sin salir de Telegram.</p>
-    <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" class="btn-main">
-      <i class="fa-brands fa-telegram"></i> Abrir @{{BOT_USERNAME}} en Telegram
-    </a>
+    <div class="cta-container" style="justify-content: center;">
+      <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" class="btn-main">
+        <i class="fa-brands fa-telegram"></i> Abrir @{{BOT_USERNAME}} en Telegram
+      </a>
+      <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20probar%20Silvania%20CoreAgent" target="_blank" rel="noopener noreferrer" class="btn-whatsapp-core" aria-label="Escribir a Silvania por WhatsApp">
+        <i class="fa-brands fa-whatsapp"></i> Escríbenos por WhatsApp
+      </a>
+    </div>
   </div>
 
   <footer>
@@ -1940,6 +2000,16 @@
             <span class="social-detail">Novedades & Demos</span>
           </div>
           <span class="social-badge">Oficial</span>
+        </a>
+
+        <!-- WhatsApp Silvania (617 52 48 09) -->
+        <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20probar%20Silvania%20CoreAgent" target="_blank" rel="noopener noreferrer" class="social-card social-whatsapp" aria-label="Escribir a Silvania por WhatsApp" title="WhatsApp Silvania 617 52 48 09">
+          <div class="social-icon"><i class="fa-brands fa-whatsapp"></i></div>
+          <div class="social-info">
+            <span class="social-name">WhatsApp</span>
+            <span class="social-detail">617 52 48 09</span>
+          </div>
+          <span class="social-badge" style="color:#25D366;border-color:rgba(37,211,102,0.4);background:rgba(37,211,102,0.12);">Directo</span>
         </a>
 
         <!-- LinkedIn -->
@@ -2255,5 +2325,8 @@
     }
   </script>
 
+  <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20probar%20Silvania%20CoreAgent" target="_blank" rel="noopener noreferrer" class="mobile-wa-float" aria-label="Escribir a Silvania por WhatsApp">
+    <i class="fa-brands fa-whatsapp"></i> WhatsApp
+  </a>
 </body>
 </html>

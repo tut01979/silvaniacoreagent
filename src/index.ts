@@ -327,6 +327,8 @@ app.get("/", rateLimiter(60, 60000), (req: any, res: any) => {
     if (fs.existsSync(htmlPath)) {
       let html = fs.readFileSync(htmlPath, "utf8");
       html = html.replace(/{{BOT_USERNAME}}/g, botUsername);
+      const customWa = String(process.env.SILVANIA_WHATSAPP_E164 || "").replace(/\D/g, "");
+      if (customWa) html = html.replace(/34617524809/g, customWa);
       res.send(html);
     } else {
       res.status(404).send("Landing page no encontrada.");
@@ -1726,6 +1728,8 @@ app.get("/coreagent", rateLimiter(60, 60000), (req: any, res: any) => {
     if (fs.existsSync(htmlPath)) {
       let html = fs.readFileSync(htmlPath, "utf8");
       html = html.replace(/{{BOT_USERNAME}}/g, botUsername);
+      const customWa = String(process.env.SILVANIA_WHATSAPP_E164 || "").replace(/\D/g, "");
+      if (customWa) html = html.replace(/34617524809/g, customWa);
       res.send(html);
     } else {
       res.sendFile(path.join(process.cwd(), "public", "index.html"));
