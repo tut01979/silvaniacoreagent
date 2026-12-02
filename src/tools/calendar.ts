@@ -387,3 +387,13 @@ export const calendarUpdate = async (
   }
 };
 
+export {
+  calendarFindFreeSlots,
+  isCalendarSlotFree,
+  type FreeSlotOption,
+  type FindFreeSlotsOptions,
+  type FindFreeSlotsResult,
+  type SlotAvailabilityResult,
+} from "./calendarSlots.js";
+
+

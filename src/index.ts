@@ -980,15 +980,26 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
     const normUser = userMessage.toLowerCase();
     const day1Word = slots.primaryLabel.split(",")[0].trim().toLowerCase();
     const day2Word = slots.secondaryLabel.split(",")[0].trim().toLowerCase();
+    const sameDayChoices = Boolean(day1Word && day2Word && day1Word === day2Word);
+    const time1 = (slots.primaryLabel.match(/\b(\d{2}:\d{2})\b/) || [])[1] || "10:30";
+    const time2 = (slots.secondaryLabel.match(/\b(\d{2}:\d{2})\b/) || [])[1] || "16:30";
     const historyMentionedSlots = formattedHistory.some(
       (m) => m.role === "assistant" && (/huecos disponibles/i.test(m.content) || m.content.includes(day1Word) || m.content.includes(day2Word))
     );
 
     let autoOpenSlot: { start: string; label: string } | null = null;
     if (historyMentionedSlots) {
-      if ((day1Word && normUser.includes(day1Word)) || /\b(primer[oa]?|opci[oó]n 1|10:30)\b/i.test(normUser)) {
+      if (
+        normUser.includes(time1) ||
+        /\b(primer[oa]?|opci[oó]n 1)\b/i.test(normUser) ||
+        (!sameDayChoices && day1Word && normUser.includes(day1Word))
+      ) {
         autoOpenSlot = { start: slots.primaryStart, label: slots.primaryLabel };
-      } else if ((day2Word && normUser.includes(day2Word)) || /\b(segund[oa]?|opci[oó]n 2|16:30)\b/i.test(normUser)) {
+      } else if (
+        normUser.includes(time2) ||
+        /\b(segund[oa]?|opci[oó]n 2)\b/i.test(normUser) ||
+        (!sameDayChoices && day2Word && normUser.includes(day2Word))
+      ) {
         autoOpenSlot = { start: slots.secondaryStart, label: slots.secondaryLabel };
       }
     }
@@ -1047,10 +1058,20 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
     }
 
     const adminId = config.marketing?.adminIds?.[0] || 1572946817;
-    const { calendarCreateStructured } = await import("./tools/calendar.js");
+    const { calendarCreateStructured, isCalendarSlotFree } = await import("./tools/calendar.js");
     const { appendLeadRow, computeMadridSlotIsoRange } = await import("./services/leadsSheet.js");
 
     const slotTimes = computeMadridSlotIsoRange(startRaw, 30);
+    const avail = await isCalendarSlotFree(adminId, slotTimes.startIso, 30);
+    if (avail.verified && !avail.free) {
+      return res.status(409).json({
+        success: false,
+        conflict: true,
+        error: "Ese horario acaba de ocuparse en nuestra agenda. Elige uno de los siguientes huecos libres disponibles:",
+        slots: avail.alternatives.map((a) => ({ start: a.startIso, label: a.label })),
+      });
+    }
+
     const calRes = await calendarCreateStructured(
       adminId,
       `Acceso Anticipado Silvania AI - ${leadName}`,
@@ -2058,6 +2079,14 @@ async function bootstrapUserDriveFolders(userId: number): Promise<void> {
       console.log(`📁 [Drive Bootstrap] ${p.join("/")} -> ID: ${folderId}`);
     }
 
+    // Bootstrap idempotente de perfil unificado silvania/negocio/ y config.json (sin sobreescribir datos existentes)
+    try {
+      const { userWorkspaceProfile } = await import("./services/userWorkspaceProfile.js");
+      await userWorkspaceProfile.bootstrapUserWorkspace(userId);
+    } catch (profErr: any) {
+      console.warn(`⚠️ [Drive Bootstrap] Error en bootstrap silvania/negocio/:`, profErr.message);
+    }
+
     // Sincronizar o re-subir skills a la carpeta canónica
     try {
       const { skillLoader } = await import("./services/skillLoader.js");
@@ -2685,8 +2714,9 @@ async function handleHelpCommand(ctx: any) {
     `🧭 **Comandos de Silvania CoreAgent**\n\n` +
     `1. \`/start\` — reiniciar / presentación\n` +
     `2. \`/auth\` — vincular o renovar Google\n` +
-    `3. \`/help\` — esta lista\n` +
-    `4. \`/metricas\` — solo administradores (uso y crecimiento)\n\n` +
+    `3. \`/negocio\` — ver tu perfil, objetivos y rol (\`/negocio rol ...\`)\n` +
+    `4. \`/help\` — esta lista\n` +
+    `5. \`/metricas\` — solo administradores (uso y crecimiento)\n\n` +
     `**Resto:** úsame directamente en lenguaje natural por texto o nota de voz (agenda de Google Calendar, correos en Gmail, archivos en Drive, facturas o tablas en Sheets, prospección web, etc.).`;
   await safeReply(ctx, helpText);
 }
@@ -3059,6 +3089,35 @@ bot.command("perfil", async (ctx) => {
     );
   } catch (err: any) {
     return await ctx.reply(`❌ Error cargando perfil: ${err.message}`);
+  }
+});
+
+// Comando /negocio para ver perfil unificado en silvania/negocio/ o cambiar rol activo (/negocio rol marketing)
+bot.command("negocio", async (ctx) => {
+  const userId = ctx.from!.id;
+  const rawArgs = ctx.match ? ctx.match.toString().trim() : "";
+  try {
+    const { userWorkspaceProfile } = await import("./services/userWorkspaceProfile.js");
+    await userWorkspaceProfile.bootstrapUserWorkspace(userId).catch(() => {});
+
+    const rolMatch = rawArgs.match(/^(?:rol|role|modo)\s+(.+)$/i);
+    if (rolMatch) {
+      const requestedRole = rolMatch[1].trim();
+      const updated = await userWorkspaceProfile.updateProfile(userId, { role: requestedRole });
+      const activeLabel =
+        updated.profile.role === "custom" && updated.profile.customRoleLabel
+          ? `custom (${updated.profile.customRoleLabel})`
+          : updated.profile.role;
+      return await safeReply(
+        ctx,
+        `✅ **Rol actualizado a \`${activeLabel}\`** en \`silvania/negocio/roles.md\` y \`config.json\`.\n${userWorkspaceProfile.getRoleDescription(updated.profile.role, updated.profile.customRoleLabel)}`
+      );
+    }
+
+    const summary = userWorkspaceProfile.formatTelegramSummary(userId);
+    return await safeReply(ctx, summary);
+  } catch (err: any) {
+    return await ctx.reply(`❌ Error consultando perfil de negocio: ${err.message}`);
   }
 });
 
@@ -4244,6 +4303,16 @@ bot.on("message:text", async (ctx) => {
   }, 4000);
 
   try {
+    // Asegurar bootstrap idempotente en el primer uso con Google vinculado (si aún no existe en disco)
+    const negocioMarker = path.join(process.cwd(), "data", `user_${userId}`, "negocio", "perfil_negocio.md");
+    if (!fs.existsSync(negocioMarker)) {
+      const tok = await dbService.getUserToken(userId);
+      if (tok && tok.refresh_token) {
+        const { userWorkspaceProfile } = await import("./services/userWorkspaceProfile.js");
+        await userWorkspaceProfile.bootstrapUserWorkspace(userId).catch(() => {});
+      }
+    }
+
     const response = await runAgent(userId, text);
     clearInterval(typingInterval);
     

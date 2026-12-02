@@ -433,6 +433,23 @@ export const llmService = {
       {
         type: "function",
         function: {
+          name: "calendar_find_free_slots",
+          description: "Busca huecos libres reales en Google Calendar (Europe/Madrid) comprobando eventos ocupados existentes para no solapar citas ni doble-agendar.",
+          parameters: {
+            type: "object",
+            properties: {
+              days_ahead: { type: "number", description: "Número de días a explorar hacia delante (por defecto 7)" },
+              start_date: { type: "string", description: "Fecha inicio YYYY-MM-DD en Europe/Madrid (opcional)" },
+              duration_minutes: { type: "number", description: "Duración requerida del hueco en minutos (por defecto 30)" },
+              count: { type: "number", description: "Cantidad máxima de huecos libres a proponer (por defecto 4)" },
+              include_weekends: { type: "boolean", description: "Si incluir sábados y domingos (por defecto false)" }
+            }
+          }
+        }
+      },
+      {
+        type: "function",
+        function: {
           name: "calendar_delete",
           description: "Elimina un evento del calendario.",
           parameters: {
@@ -906,6 +923,33 @@ export const llmService = {
             type: "object",
             properties: {
               provider: { type: "string", enum: ["WHATSAPP", "LINKEDIN"], description: "Plataforma a vincular (por defecto WHATSAPP)." }
+            }
+          }
+        }
+      },
+      {
+        type: "function",
+        function: {
+          name: "user_profile_update",
+          description: "Guarda de forma persistente e incremental datos reales del negocio, objetivos, tono o cambio de rol (ejecutivo, marketing, soporte, investigador, custom) en silvania/negocio/ y config.json sin borrar campos previos.",
+          parameters: {
+            type: "object",
+            properties: {
+              role: { type: "string", description: "Rol activo: ejecutivo, marketing, soporte, investigador o custom" },
+              custom_role_label: { type: "string", description: "Etiqueta personalizada si role='custom'" },
+              nombre_marca: { type: "string", description: "Nombre de la empresa, marca o proyecto del usuario" },
+              sector_actividad: { type: "string", description: "Sector o actividad a la que se dedica" },
+              que_ofrece: { type: "string", description: "Productos o servicios principales" },
+              cliente_ideal: { type: "string", description: "Público objetivo o tipo de clientes" },
+              canal_web: { type: "string", description: "Web principal o canal de captación" },
+              ubicacion_idioma: { type: "string", description: "Ciudad, país o idioma habitual" },
+              tono_preferido: { type: "string", description: "Estilo de trato o comunicación preferida" },
+              objetivo_principal: { type: "string", description: "Objetivo principal actual del usuario" },
+              tareas_prioritarias: { type: "string", description: "Procesos o tareas que más quiere automatizar" },
+              reto_cuello_botella: { type: "string", description: "Reto o cuello de botella que le quita tiempo" },
+              reglas_operativas: { type: "string", description: "Preferencias o reglas de trabajo" },
+              language: { type: "string", description: "Idioma preferido (ej: es, en)" },
+              timezone: { type: "string", description: "Zona horaria IANA (ej: Europe/Madrid)" }
             }
           }
         }

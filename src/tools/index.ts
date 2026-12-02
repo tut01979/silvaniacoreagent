@@ -4,7 +4,7 @@ import { gmailSearch, gmailList, gmailThread, gmailSend } from "./gmail.js";
 import { checkMaliciousPattern, handleSecurityAlert } from "../services/security.js";
 import { config } from "../config/config.js";
 import { driveList, driveSearch, driveMkdir, driveMove, driveUpload, driveRemove, driveReadFile, resolveOrCreateParentId } from "./drive.js";
-import { calendarList, calendarCreate, calendarDelete, calendarUpdate } from "./calendar.js";
+import { calendarList, calendarCreate, calendarDelete, calendarUpdate, calendarFindFreeSlots } from "./calendar.js";
 import { userContextStore } from "../services/context.js";
 import { sheetsList, sheetsCreate, sheetsRead, sheetsWrite, sheetsAppend, sheetsCreateInvoice, sheetsCreateBudget } from "./sheets.js";
 import { runGog } from "./gogWrapper.js";
@@ -166,6 +166,19 @@ export const tools = {
     const uId = userId || userContextStore.getStore()?.userId;
     if (!uId) return "❌ Error: Usuario no identificado.";
     return await calendarList(uId, days_ahead, start_date);
+  },
+  calendar_find_free_slots: async ({ days_ahead, start_date, duration_minutes, count, include_weekends, userId }: { days_ahead?: number; start_date?: string; duration_minutes?: number; count?: number; include_weekends?: boolean; userId?: number }) => {
+    const uId = userId || userContextStore.getStore()?.userId;
+    if (!uId) return "❌ Error: Usuario no identificado.";
+    const res = await calendarFindFreeSlots(uId, {
+      daysAhead: days_ahead,
+      startDateYmd: start_date,
+      durationMinutes: duration_minutes,
+      count: count ?? 4,
+      includeWeekends: include_weekends,
+      allowSameDay: true,
+    });
+    return res.formattedMessage;
   },
   calendar_create: async ({ summary, start, end, description, attendees, location, userId }: { summary: string; start: string; end: string; description?: string; attendees?: string[] | string; location?: string; userId?: number }) => {
     const uId = userId || userContextStore.getStore()?.userId;
@@ -662,6 +675,52 @@ export const tools = {
     }
 
     return formatUnipileLinkErrorForUser(linkRes, cleanProvider, unipileService.getDsnUrl());
+  },
+
+  user_profile_update: async (args: {
+    role?: string;
+    custom_role_label?: string;
+    nombre_marca?: string;
+    sector_actividad?: string;
+    que_ofrece?: string;
+    cliente_ideal?: string;
+    canal_web?: string;
+    ubicacion_idioma?: string;
+    tono_preferido?: string;
+    objetivo_principal?: string;
+    tareas_prioritarias?: string;
+    reto_cuello_botella?: string;
+    reglas_operativas?: string;
+    language?: string;
+    timezone?: string;
+    userId?: number;
+  }) => {
+    const uId = args.userId || userContextStore.getStore()?.userId;
+    if (!uId) return "❌ Error: Usuario no identificado.";
+    try {
+      const { userWorkspaceProfile } = await import("../services/userWorkspaceProfile.js");
+      const res = await userWorkspaceProfile.updateProfile(uId, {
+        role: args.role,
+        customRoleLabel: args.custom_role_label,
+        nombreMarca: args.nombre_marca,
+        sectorActividad: args.sector_actividad,
+        queOfrece: args.que_ofrece,
+        clienteIdeal: args.cliente_ideal,
+        canalWeb: args.canal_web,
+        ubicacionIdioma: args.ubicacion_idioma,
+        tonoPreferido: args.tono_preferido,
+        objetivoPrincipal: args.objetivo_principal,
+        tareasPrioritarias: args.tareas_prioritarias,
+        retoCuelloBotella: args.reto_cuello_botella,
+        reglasOperativas: args.reglas_operativas,
+        language: args.language,
+        timezone: args.timezone,
+      });
+      const updatedStr = res.updatedFields.length > 0 ? res.updatedFields.join(", ") : "sin cambios nuevos";
+      return `✅ Perfil actualizado en silvania/negocio/ (${updatedStr}). Rol activo: ${res.profile.role}${res.profile.customRoleLabel ? ` (${res.profile.customRoleLabel})` : ""} · Onboarding: ${res.profile.onboardingStage}.`;
+    } catch (err: any) {
+      return `❌ Error actualizando perfil de trabajo: ${err.message}`;
+    }
   }
 };
 

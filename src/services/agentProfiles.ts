@@ -5,6 +5,7 @@ import { dbService } from "../database/db.js";
 import { driveMemoryService } from "./driveMemory.js";
 import { llmService } from "./llm.js";
 import { runGog } from "../tools/gogWrapper.js";
+import { userWorkspaceProfile } from "./userWorkspaceProfile.js";
 
 export type AgentNamespace = "coreagent" | "marketing" | "setter";
 
@@ -394,6 +395,13 @@ export const agentProfilesService = {
       `- Firma o datos de cierre para correos: ${merged.firma}\n`;
 
     await this.saveAgentMarkdownFile(userId, "coreagent", "perfil_y_objetivos.md", md);
+    await userWorkspaceProfile.updateProfile(userId, {
+      nombreMarca: updates.empresa,
+      sectorActividad: updates.sector,
+      objetivoPrincipal: updates.objetivos,
+      tonoPreferido: updates.tono,
+      timezone: updates.zonaHoraria,
+    }).catch(() => {});
     return this.parseCoreAgentProfile(md);
   },
 
@@ -440,6 +448,10 @@ export const agentProfilesService = {
       return await this.loadSilvaniaSetterPreset(userId);
     }
 
+    if (!this.isAdminUser(userId)) {
+      return this.applyNegocioSeedToSetterProfile(userId, parsed);
+    }
+
     return parsed;
   },
 
@@ -448,7 +460,45 @@ export const agentProfilesService = {
     const emp = readLocalFileSafe(path.join(dir, "empresa_y_oferta.md")) || BLANK_SETTER_EMPRESA_TEMPLATE;
     const icp = readLocalFileSafe(path.join(dir, "icp_y_exclusiones.md")) || BLANK_SETTER_ICP_TEMPLATE;
     const obj = readLocalFileSafe(path.join(dir, "objeciones_y_tono.md")) || BLANK_SETTER_OBJECIONES_TEMPLATE;
-    return this.parseSetterProfile(emp, icp, obj);
+    const parsed = this.parseSetterProfile(emp, icp, obj);
+    if (!this.isAdminUser(userId)) {
+      return this.applyNegocioSeedToSetterProfile(userId, parsed);
+    }
+    return parsed;
+  },
+
+  /**
+   * Reutiliza datos reales ya guardados en silvania/negocio/ cuando silvania/setter/ del cliente está vacío o incompleto,
+   * sin acoplar el preset de Silvania ni pedir dos veces lo mismo.
+   */
+  applyNegocioSeedToSetterProfile(userId: number, parsed: SetterBusinessProfile): SetterBusinessProfile {
+    try {
+      const seed = userWorkspaceProfile.getSetterSeedFromNegocio(userId);
+      if (!seed.hasData) return parsed;
+
+      const nextCompany = parsed.companyName || seed.companyName;
+      const nextOffer = parsed.offerSummary || seed.offerSummary;
+      const nextValueProp = parsed.valuePropShort || seed.offerSummary;
+      const nextTone = parsed.tone || seed.tone;
+      const nextRoles =
+        parsed.targetRoles.length > 0
+          ? parsed.targetRoles
+          : seed.targetAudience
+            ? splitCsvField(seed.targetAudience)
+            : [];
+
+      return {
+        ...parsed,
+        configured: parsed.configured || Boolean(nextCompany || nextOffer || seed.sector),
+        companyName: nextCompany,
+        offerSummary: nextOffer,
+        valuePropShort: nextValueProp,
+        tone: nextTone,
+        targetRoles: nextRoles,
+      };
+    } catch {
+      return parsed;
+    }
   },
 
   parseSetterProfile(emp: string, icp: string, obj: string): SetterBusinessProfile {

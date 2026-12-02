@@ -1,6 +1,11 @@
 import { InlineKeyboard } from "grammy";
 import { llmService } from "./llm.js";
-import { calendarCreateStructured, calendarList } from "../tools/calendar.js";
+import {
+  calendarCreateStructured,
+  calendarFindFreeSlots,
+  isCalendarSlotFree,
+  type FindFreeSlotsOptions,
+} from "../tools/calendar.js";
 import { unipileService } from "./unipileService.js";
 import { agentProfilesService, SetterBusinessProfile } from "./agentProfiles.js";
 import { dbService } from "../database/db.js";
@@ -651,52 +656,30 @@ export const leadSetter = {
   /**
    * Calcula 2 huecos reales en los próximos días laborables consultando Google Calendar si está conectado.
    */
-  async getSuggestedCalendarSlots(userId: number): Promise<{ primaryStart: string; primaryLabel: string; secondaryStart: string; secondaryLabel: string }> {
-    const candidateDays: Date[] = [];
-    const cursor = new Date();
-    cursor.setDate(cursor.getDate() + 1);
-    while (candidateDays.length < 2) {
-      const madridDow = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: "Europe/Madrid" }).format(cursor);
-      if (madridDow !== "Sat" && madridDow !== "Sun") {
-        candidateDays.push(new Date(cursor));
-      }
-      cursor.setDate(cursor.getDate() + 1);
-    }
+  async getSuggestedCalendarSlots(
+    userId: number,
+    opts?: Pick<FindFreeSlotsOptions, "daysAhead" | "durationMinutes" | "now" | "calendarClientOverride" | "eventsOverride">
+  ): Promise<{ primaryStart: string; primaryLabel: string; secondaryStart: string; secondaryLabel: string; verifiedWithCalendar: boolean }> {
+    const res = await calendarFindFreeSlots(userId, {
+      count: 2,
+      durationMinutes: opts?.durationMinutes ?? 30,
+      daysAhead: opts?.daysAhead ?? 10,
+      allowSameDay: false,
+      preferDifferentDays: true,
+      now: opts?.now,
+      calendarClientOverride: opts?.calendarClientOverride,
+      eventsOverride: opts?.eventsOverride,
+    });
 
-    let calendarText = "";
-    try {
-      if (userId > 0) {
-        calendarText = await calendarList(userId, 5);
-      }
-    } catch {}
-
-    const formatDayLabel = (d: Date, hour: string) => {
-      const dayName = d.toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "short", timeZone: "Europe/Madrid" });
-      return `${dayName} a las ${hour}`;
-    };
-
-    const pickHourForDay = (d: Date, preferredHours: string[]): string => {
-      const isoDate = d.toLocaleDateString("en-CA", { timeZone: "Europe/Madrid" });
-      for (const h of preferredHours) {
-        if (!calendarText || !calendarText.includes(isoDate) || !calendarText.includes(h)) {
-          return h;
-        }
-      }
-      return preferredHours[0];
-    };
-
-    const d1 = candidateDays[0];
-    const d2 = candidateDays[1];
-    const h1 = pickHourForDay(d1, ["10:30", "11:30", "16:30"]);
-    const h2 = pickHourForDay(d2, ["16:30", "12:00", "10:30"]);
-    const d1Iso = d1.toLocaleDateString("en-CA", { timeZone: "Europe/Madrid" });
-    const d2Iso = d2.toLocaleDateString("en-CA", { timeZone: "Europe/Madrid" });
+    const first = res.slots[0];
+    const second = res.slots[1] || res.slots[0];
 
     return {
-      primaryStart: `${d1Iso}T${h1}:00`,
-      primaryLabel: formatDayLabel(d1, h1),
-      secondaryStart: `${d2Iso}T${h2}:00`,
-      secondaryLabel: formatDayLabel(d2, h2),
+      primaryStart: first?.startIso || "",
+      primaryLabel: first?.label || "próximo hueco disponible",
+      secondaryStart: second?.startIso || "",
+      secondaryLabel: second?.label || first?.label || "siguiente hueco disponible",
+      verifiedWithCalendar: res.verifiedWithCalendar,
     };
   },
 
@@ -707,7 +690,13 @@ export const leadSetter = {
     bot: any,
     ownerUserId: number,
     reply: PendingLeadReply,
-    opts?: { slotStart?: string; slotLabel?: string; leadEmail?: string }
+    opts?: {
+      slotStart?: string;
+      slotLabel?: string;
+      leadEmail?: string;
+      calendarClientOverride?: FindFreeSlotsOptions["calendarClientOverride"];
+      eventsOverride?: any[];
+    }
   ): Promise<SetterBookingRecord> {
     const cleanChatId = reply.unipileChatId && !reply.unipileChatId.startsWith("sim_") ? reply.unipileChatId : "";
     if (cleanChatId) {
@@ -733,6 +722,31 @@ export const leadSetter = {
     const eventDesc = isSilvania
       ? `Sesión de validación y acceso anticipado agendada vía Setter ${channelUpper}.\nParticipante: ${reply.leadName}\nEmail: ${leadEmail || "No facilitado (WhatsApp)"}`
       : `Reunión breve con ${prof.companyName || "nuestro equipo"} junto a ${reply.leadName} (${reply.leadRole}).\nOrigen: Setter IA (${channelUpper}).`;
+
+    // Verificar antes de reservar que el hueco siga realmente libre en Calendar
+    try {
+      const avail = await isCalendarSlotFree(ownerUserId, slotTimes.startIso, 30, {
+        calendarClientOverride: opts?.calendarClientOverride,
+        eventsOverride: opts?.eventsOverride,
+      });
+      if (avail.verified && !avail.free) {
+        const altsText = avail.alternatives.length > 0
+          ? ` Huecos libres recomendados: ${avail.alternatives.map((a) => a.label).join(" o ")}.`
+          : "";
+        return {
+          ok: false,
+          eventId: "",
+          eventTitle,
+          eventLink: "",
+          sheetRecorded: false,
+          fechaCita: slotTimes.fechaCita,
+          horaCita: slotTimes.horaCita,
+          slotLabel,
+          leadEmail: leadEmail || undefined,
+          error: `Ese horario (${slotTimes.fechaCita} ${slotTimes.horaCita}) ya está ocupado en Google Calendar.${altsText}`,
+        };
+      }
+    } catch {}
 
     const calRes = await calendarCreateStructured(
       ownerUserId,

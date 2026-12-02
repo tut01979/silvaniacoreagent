@@ -9,6 +9,7 @@ import path from "path";
 import { isBetaUser, getGoogleCredentials } from "../services/authHelper.js";
 import { config } from "../config/config.js";
 import { agentProfilesService } from "../services/agentProfiles.js";
+import { userWorkspaceProfile } from "../services/userWorkspaceProfile.js";
 
 const MAX_ITERATIONS = 12;
 
@@ -310,8 +311,27 @@ export async function runAgent(userId: number, userMessage: string) {
       console.error("Error al iniciar sincronización de Drive:", err.message);
     }
 
+    // 0.b Detectar última pregunta previa del asistente para control anti-spam del onboarding
+    let prevAssistantContent: string | undefined;
+    try {
+      const prevHist = await dbService.getHistory(userId, 2);
+      const lastPrev = [...prevHist].reverse().find((m) => m.role === "assistant");
+      prevAssistantContent = lastPrev?.content;
+    } catch {}
+
     // 1. Guardar mensaje del usuario
     await dbService.addMessage(userId, "user", userMessage);
+
+    // 1.a Cambio rápido de rol en lenguaje natural ("modo marketing", "rol investigador", etc.)
+    const explicitRoleSwitch = userWorkspaceProfile.extractRoleSwitchIntent(userMessage);
+    if (explicitRoleSwitch) {
+      await userWorkspaceProfile.updateProfile(userId, {
+        role: explicitRoleSwitch.role,
+        customRoleLabel: explicitRoleSwitch.customRoleLabel,
+      }).catch(() => {});
+    } else {
+      await userWorkspaceProfile.recordTurnForAntiSpam(userId, prevAssistantContent, userMessage, false).catch(() => {});
+    }
 
     // 1.b Onboarding / Fast-path para saludo y presentación de nombre (ej. "hola soy Eduardo")
     const introducedName = extractUserNameIntroduction(userMessage);
@@ -320,18 +340,31 @@ export async function runAgent(userId: number, userMessage: string) {
       agentProfilesService.updateCoreAgentProfileFields(userId, { nombre: introducedName }).catch(() => {});
     }
 
-    if (!hasTaskOrQuestionIntent(userMessage)) {
+    const mentionsBusinessOrRole =
+      /\b(dedico|negocio|empresa|cl[ií]nica|taller|agencia|consultor|inmobiliaria|objetivo|modo|rol|ofrec|cliente|proyecto|soy\s+de|tengo\s+un)\b/i.test(userMessage);
+
+    if (!hasTaskOrQuestionIntent(userMessage) && !mentionsBusinessOrRole && !explicitRoleSwitch) {
       if (introducedName && userMessage.trim().split(/\s+/).length <= 14) {
-        const shortIntroReply = `¡Hola, ${introducedName}! Encantado de saludarte, ya he anotado tu nombre.\n¿En qué te puedo ayudar hoy?`;
+        const localProf = userWorkspaceProfile.getLocalProfile(userId, false);
+        const subtleQ =
+          localProf.onboardingStage === "new" && localProf.dismissedCount < 2
+            ? "\nSi quieres contarme brevemente a qué te dedicas, adaptaré mejor mi forma de ayudarte."
+            : "";
+        const shortIntroReply = `¡Hola, ${introducedName}! Encantado de saludarte, ya he anotado tu nombre.\n¿En qué te puedo ayudar hoy?${subtleQ}`;
         await dbService.addMessage(userId, "assistant", shortIntroReply);
         return shortIntroReply;
       }
 
       if (isPureShortGreeting(userMessage)) {
         const savedName = introducedName || (await getUserPreferredName(userId));
+        const localProf = userWorkspaceProfile.getLocalProfile(userId, false);
+        const subtleQ =
+          localProf.onboardingStage === "new" && localProf.dismissedCount < 2
+            ? " Si quieres, dime brevemente a qué te dedicas para adaptarme mejor a tu trabajo."
+            : "";
         const shortGreetingReply = savedName
-          ? `¡Hola, ${savedName}! ¿En qué te puedo ayudar hoy?`
-          : `¡Hola! ¿En qué te puedo ayudar hoy?`;
+          ? `¡Hola, ${savedName}! ¿En qué te puedo ayudar hoy?${subtleQ}`
+          : `¡Hola! ¿En qué te puedo ayudar hoy?${subtleQ}`;
         await dbService.addMessage(userId, "assistant", shortGreetingReply);
         return shortGreetingReply;
       }
@@ -826,6 +859,7 @@ ${gmailHandlingStr}
 ## 🔷 MANEJO DE CALENDAR
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 - Crear eventos con: fecha, hora, título, ubicación.
+- Cuando te pidan buscar disponibilidad, huecos libres o proponer horas sin solapar citas, llama SIEMPRE a \`calendar_find_free_slots\` para consultar huecos libres reales en Google Calendar.
 - Confirmar con enlace.
 - Si no hay eventos: dilo claramente.
 
@@ -906,7 +940,7 @@ Siempre que el usuario solicite una acción que involucre Google Workspace (Shee
 
 **Memoria e Historial:** \`memory_get_summary\`, \`memory_update_summary\`, \`memory_list_history\`, \`memory_read_day\`, \`memory_search_by_topic\`, \`memory_list_folder\`
 
-**Internet, Canales & Sistema:** \`web_search\`, \`read_url\`, \`unipile_whatsapp_qr\`, \`execute_command\`, \`analyze_image\`, \`google_workspace\`, \`search_skills\`, \`get_skill\`, \`install_skill\`, \`create_skill\`, \`load_skills\`, \`generate_authorization_link\`
+**Internet, Canales & Sistema:** \`web_search\`, \`read_url\`, \`calendar_find_free_slots\`, \`user_profile_update\`, \`unipile_whatsapp_qr\`, \`execute_command\`, \`analyze_image\`, \`google_workspace\`, \`search_skills\`, \`get_skill\`, \`install_skill\`, \`create_skill\`, \`load_skills\`, \`generate_authorization_link\`
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ${skillsSummary}
@@ -944,6 +978,7 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
       console.error("Error leyendo prompts locales de caché:", e.message);
     }
 
+    const unifiedProfileStr = userWorkspaceProfile.getPromptInjectionBlock(userId);
     const coreProfileStr = agentProfilesService.getCoreAgentProfilePromptBlock(userId);
 
     // Ruteo de modelos: modelo activo por defecto (normalizado desde config), gpt-4o-mini en cortesías ultra-simples.
@@ -952,7 +987,7 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
     console.log(`🤖 [Agent] Ruteo de modelo para "${userMessage}": ${targetModel}`);
 
     let history: any[] = [
-      { role: "system", content: systemPrompt + coreProfileStr + customPromptStr + drivePromptsStr },
+      { role: "system", content: systemPrompt + unifiedProfileStr + coreProfileStr + customPromptStr + drivePromptsStr },
       ...(await dbService.getHistory(userId))
     ];
     const turnStartIdx = history.length; // Inicio del turno actual (para guards acotados al turno)
@@ -961,8 +996,8 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
       // Usar chat sin herramientas si la consulta no menciona palabras clave de herramientas, búsqueda, navegación o memoria
       let requiresTools = /crea|crear|agendar|apunta|apuntar|anota|anotar|lista|listar|busca|buscar|envia|envía|envias|envías|lee|leer|open|genera|generar|sube|subir|mueve|mover|borra|borrar|investiga|investigar|resume|resumir|transcribe|transcribir|factura|presupuesto|presupuestos|proforma|proformas|cotizacion|cotizaciones|plantilla|rectifica|rectificar|modifica|modificar|cambia|cambiar|actualiza|actualizar|edita|editar|corrige|corregir|añade|añadir|anade|anadir|agrega|agregar|quita|quitar|rellena|rellenar|evento|correo|email|gmail|mensaje|recibido|bandeja|drive|carpeta|archivo|subir|descargar|mkdir|calendar|calendario|cita|reunion|reunión|agenda|programar|youtube|video|transcripcion|transcripción|sheets|excel|hoja|celda|fila|columna|campos|web_search|read_url|noticia|noticias|memoria|historial|resumen|recordar|recuerdas|ayer|hablamos|primera|conversacion|conversación|dijiste|dije|skill|skills|habilidad|habilidades|entra|entrar|visita|visitar|accede|acceder|mira|mirar|consulta|consultar|url|urls|web|sitio|pagina|página|portal|internet|link|enlace|silvania|sylvania|https?:\/\/|[a-zA-Z0-9-]+\.(ai|com|es|org|net|io|co|dev|app)\b/i.test(userMessage);
 
-      // Anti-fast-path regex para garantizar acceso a herramientas en investigación, enlaces, QR Unipile y operaciones de Google
-      const antiFastPathRegex = /factura|facturas|invoice|iva|investig|protocolo|empresa|paleplast|maps|correo|gmail|drive|list|enlace|intent|ejecut|autoriz|gmail_list|drive_list|read_url|web_search|whatsapp|unipile|vincular|conectar|\bqr\b/i;
+      // Anti-fast-path regex para garantizar acceso a herramientas en investigación, enlaces, huecos libres, perfil/roles y Google
+      const antiFastPathRegex = /factura|facturas|invoice|iva|investig|protocolo|empresa|paleplast|maps|correo|gmail|drive|list|enlace|intent|ejecut|autoriz|gmail_list|drive_list|read_url|web_search|whatsapp|unipile|vincular|conectar|\bqr\b|hueco|huecos|disponibilidad|disponible|libre|libres|me dedico|mi negocio|mi objetivo|cliente ideal|p[uú]blico objetivo|tono preferido|objetivo principal|modo\s+(ejecutivo|marketing|soporte|investigador)|rol\s+(ejecutivo|marketing|soporte|investigador)/i;
       if (antiFastPathRegex.test(userMessage)) {
         requiresTools = true;
       }

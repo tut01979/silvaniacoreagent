@@ -288,8 +288,11 @@
             var bookUrls = data.audioUrls || (data.audioUrl ? [data.audioUrl] : []);
             addMessageBubble("assistant", data.replyText, bookUrls);
             playAudioUrls(bookUrls);
+          } else if (data && data.conflict && data.slots && data.slots.length) {
+            addMessageBubble("assistant", data.error || "Ese hueco acaba de ocuparse. Elige otro horario disponible:");
+            renderBookingSlots(data.slots, null);
           } else {
-            addMessageBubble("assistant", "Hubo un problema al confirmar la cita. Inténtalo de nuevo o escribe tu email en el chat.");
+            addMessageBubble("assistant", (data && data.error) || "Hubo un problema al confirmar la cita. Inténtalo de nuevo o escribe tu email en el chat.");
           }
         })
         .catch(function () {

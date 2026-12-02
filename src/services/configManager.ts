@@ -6,7 +6,10 @@ import { driveMemoryService } from "./driveMemory.js";
 import fs from "fs";
 import path from "path";
 
-const CURRENT_VERSION = 2;
+const CURRENT_VERSION = 3;
+
+export type UserRoleMode = "ejecutivo" | "marketing" | "soporte" | "investigador" | "custom";
+export type OnboardingStage = "new" | "partial" | "ready";
 
 export interface UserConfig {
   version: number;
@@ -23,6 +26,38 @@ export interface UserConfig {
   promptsPath?: string;
   language?: string;
   locale?: string;
+  role?: UserRoleMode;
+  custom_role_label?: string;
+  onboarding_stage?: OnboardingStage;
+  timezone?: string;
+  profile_dismissed_count?: number;
+  last_profile_prompt_at?: string;
+}
+
+const VALID_ROLES = new Set<UserRoleMode>(["ejecutivo", "marketing", "soporte", "investigador", "custom"]);
+const VALID_STAGES = new Set<OnboardingStage>(["new", "partial", "ready"]);
+
+export function buildDefaultUserConfig(customPrompt: string = "", muteVoice: boolean = false): UserConfig {
+  return {
+    version: CURRENT_VERSION,
+    customPrompt,
+    muteVoice,
+    installedSkills: [],
+    memory: {
+      topicsEnabled: true,
+      topicsPath: "silvania/temas",
+      dailyHistoryPath: "silvania/historial",
+      summaryFile: "silvania/memoria_conversacion.json",
+    },
+    skillsPath: "silvania/skills",
+    promptsPath: "silvania/prompts",
+    language: "es",
+    locale: "es",
+    role: "ejecutivo",
+    onboarding_stage: "new",
+    timezone: "Europe/Madrid",
+    profile_dismissed_count: 0,
+  };
 }
 
 export const configManager = {
@@ -40,44 +75,23 @@ export const configManager = {
     const userFolder = path.join(process.cwd(), "data", `user_${userId}`);
     const localConfigPath = path.join(userFolder, "config.json");
     
-    let configObj: UserConfig = {
-      version: CURRENT_VERSION,
-      customPrompt: "",
-      muteVoice: false,
-      installedSkills: [],
-      language: "es",
-      locale: "es"
-    };
+    let configObj: UserConfig = buildDefaultUserConfig();
 
     // Helper interno para resolver fallback local rápido
     const getLocalFallback = async (): Promise<UserConfig> => {
       try {
         if (fs.existsSync(localConfigPath)) {
           const cachedContent = fs.readFileSync(localConfigPath, "utf8");
-          return JSON.parse(cachedContent);
+          return this.migrateConfig(JSON.parse(cachedContent));
         }
       } catch {}
 
       try {
         const cp = await dbService.getCustomPrompt(userId) || "";
         const mv = await dbService.getMuteVoice(userId) || false;
-        return {
-          version: CURRENT_VERSION,
-          customPrompt: cp,
-          muteVoice: mv,
-          installedSkills: [],
-          language: "es",
-          locale: "es"
-        };
+        return buildDefaultUserConfig(cp, mv);
       } catch (dbErr: any) {
-        return {
-          version: CURRENT_VERSION,
-          customPrompt: "",
-          muteVoice: false,
-          installedSkills: [],
-          language: "es",
-          locale: "es"
-        };
+        return buildDefaultUserConfig();
       }
     };
 
@@ -155,6 +169,10 @@ export const configManager = {
           try {
             const cachedContent = fs.readFileSync(localConfigPath, "utf8");
             configObj = JSON.parse(cachedContent);
+            if (!configObj.version || configObj.version < CURRENT_VERSION || !configObj.role || !configObj.onboarding_stage) {
+              configObj = this.migrateConfig(configObj);
+              await this.saveConfig(userId, configObj);
+            }
           } catch (readErr: any) {
             console.warn("⚠️ Falló lectura de caché local aislada, procediendo a descargar de Drive:", readErr.message);
             isCacheValid = false;
@@ -234,11 +252,29 @@ export const configManager = {
   },
 
   /**
-   * Guarda la configuración del usuario en Google Drive de forma persistente.
+   * Guarda la configuración del usuario en caché local aislada y en Google Drive de forma persistente.
    */
   async saveConfig(userId: number, config: UserConfig): Promise<void> {
+    const normalized = this.migrateConfig(config);
     const userFolder = path.join(process.cwd(), "data", `user_${userId}`);
     const localConfigPath = path.join(userFolder, "config.json");
+    const configStr = JSON.stringify(normalized, null, 2);
+
+    try {
+      if (!fs.existsSync(userFolder)) {
+        fs.mkdirSync(userFolder, { recursive: true });
+      }
+      fs.writeFileSync(localConfigPath, configStr, "utf8");
+      await dbService.setCustomPrompt(userId, normalized.customPrompt || "");
+      await dbService.setMuteVoice(userId, !!normalized.muteVoice);
+    } catch (localErr: any) {
+      console.warn(`⚠️ [Config Manager] Error guardando caché local config.json para ${userId}:`, localErr.message);
+    }
+
+    const userToken = await dbService.getUserToken(userId);
+    if (!userToken || !userToken.refresh_token) {
+      return;
+    }
 
     try {
       let silvaniaFolderId = await folderCacheService.getOrCreateFolderPath(userId, "silvania");
@@ -252,15 +288,7 @@ export const configManager = {
       if (!fs.existsSync(path.dirname(tempPath))) {
         fs.mkdirSync(path.dirname(tempPath), { recursive: true });
       }
-      
-      const configStr = JSON.stringify(config, null, 2);
       fs.writeFileSync(tempPath, configStr, "utf8");
-      
-      // Guardar también en la caché local aislada
-      if (!fs.existsSync(userFolder)) {
-        fs.mkdirSync(userFolder, { recursive: true });
-      }
-      fs.writeFileSync(localConfigPath, configStr, "utf8");
       
       // Subir o reemplazar configuración con recovery 404 de 1 solo reintento
       let uploadRes = "";
@@ -324,24 +352,73 @@ export const configManager = {
   },
 
   /**
-   * Función para realizar conversiones automáticas de esquema de configuración.
+   * Actualiza parcialmente campos de config.json sin sobreescribir propiedades existentes (customPrompt, skills, memory, etc.).
+   */
+  async updateConfigFields(
+    userId: number,
+    patch: Partial<UserConfig>,
+    opts?: { skipDrive?: boolean }
+  ): Promise<UserConfig> {
+    const userFolder = path.join(process.cwd(), "data", `user_${userId}`);
+    const localConfigPath = path.join(userFolder, "config.json");
+    let current: UserConfig;
+    try {
+      if (fs.existsSync(localConfigPath)) {
+        current = this.migrateConfig(JSON.parse(fs.readFileSync(localConfigPath, "utf8")));
+      } else {
+        current = opts?.skipDrive ? buildDefaultUserConfig() : await this.loadConfig(userId);
+      }
+    } catch {
+      current = buildDefaultUserConfig();
+    }
+
+    const updated = this.migrateConfig({
+      ...current,
+      ...patch,
+      memory: patch.memory ? { ...(current.memory || {}), ...patch.memory } : current.memory,
+    });
+
+    if (opts?.skipDrive) {
+      if (!fs.existsSync(userFolder)) fs.mkdirSync(userFolder, { recursive: true });
+      fs.writeFileSync(localConfigPath, JSON.stringify(updated, null, 2), "utf8");
+      return updated;
+    }
+
+    await this.saveConfig(userId, updated);
+    return updated;
+  },
+
+  /**
+   * Función para realizar conversiones automáticas de esquema de configuración (compatible v2 -> v3).
    */
   migrateConfig(oldConfig: any): UserConfig {
+    const raw = oldConfig || {};
+    const rawRole = String(raw.role || "").trim().toLowerCase() as UserRoleMode;
+    const rawStage = String(raw.onboarding_stage || "").trim().toLowerCase() as OnboardingStage;
+
     return {
       version: CURRENT_VERSION,
-      customPrompt: oldConfig.customPrompt || oldConfig.agentInstructions || "",
-      muteVoice: !!(oldConfig.muteVoice),
-      installedSkills: Array.isArray(oldConfig.installedSkills) ? oldConfig.installedSkills : [],
+      customPrompt: raw.customPrompt || raw.agentInstructions || "",
+      muteVoice: !!(raw.muteVoice),
+      installedSkills: Array.isArray(raw.installedSkills) ? raw.installedSkills : [],
       memory: {
-        topicsEnabled: oldConfig.memory?.topicsEnabled !== undefined ? oldConfig.memory.topicsEnabled : true,
-        topicsPath: oldConfig.memory?.topicsPath || "silvania/temas",
-        dailyHistoryPath: oldConfig.memory?.dailyHistoryPath || "silvania/historial",
-        summaryFile: oldConfig.memory?.summaryFile || "silvania/memoria_conversacion.json"
+        topicsEnabled: raw.memory?.topicsEnabled !== undefined ? raw.memory.topicsEnabled : true,
+        topicsPath: raw.memory?.topicsPath || "silvania/temas",
+        dailyHistoryPath: raw.memory?.dailyHistoryPath || "silvania/historial",
+        summaryFile: raw.memory?.summaryFile || "silvania/memoria_conversacion.json"
       },
-      skillsPath: oldConfig.skillsPath || "silvania/skills",
-      promptsPath: oldConfig.promptsPath || "silvania/prompts",
-      language: oldConfig.language || oldConfig.locale || "es",
-      locale: oldConfig.locale || oldConfig.language || "es"
+      skillsPath: raw.skillsPath || "silvania/skills",
+      promptsPath: raw.promptsPath || "silvania/prompts",
+      language: raw.language || raw.locale || "es",
+      locale: raw.locale || raw.language || "es",
+      role: VALID_ROLES.has(rawRole) ? rawRole : "ejecutivo",
+      ...(raw.custom_role_label ? { custom_role_label: String(raw.custom_role_label).trim() } : {}),
+      onboarding_stage: VALID_STAGES.has(rawStage) ? rawStage : "new",
+      timezone: raw.timezone || "Europe/Madrid",
+      profile_dismissed_count: Number.isFinite(Number(raw.profile_dismissed_count))
+        ? Math.max(0, Number(raw.profile_dismissed_count))
+        : 0,
+      ...(raw.last_profile_prompt_at ? { last_profile_prompt_at: String(raw.last_profile_prompt_at) } : {}),
     };
   }
 };
