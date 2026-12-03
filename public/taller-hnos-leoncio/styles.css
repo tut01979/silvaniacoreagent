@@ -948,3 +948,39 @@ svg {
     grid-template-columns: 1.25fr 0.75fr;
   }
 }
+
+/* Botón flotante WhatsApp del taller (abajo a la izquierda para no tapar el widget de citas) */
+.leoncio-wa-float {
+  position: fixed;
+  left: 16px;
+  bottom: 20px;
+  z-index: 2147482000;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 16px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #25D366, #128C7E);
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 700;
+  text-decoration: none;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 10px 26px rgba(18, 140, 126, 0.42);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.leoncio-wa-float:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 32px rgba(37, 211, 102, 0.48);
+  color: #ffffff;
+}
+
+@media (min-width: 768px) {
+  .leoncio-wa-float {
+    left: 22px;
+    bottom: 24px;
+    padding: 12px 18px;
+    font-size: 14.5px;
+  }
+}
