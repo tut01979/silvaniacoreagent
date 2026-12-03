@@ -32,30 +32,30 @@ export const SILVANIA_PRODUCT_GUIDE = `
    - Dos modos: HITL / Asistido (aprobar en 1 clic desde Telegram) o Autónomo Total (responde automáticamente dentro de límites seguros).
    - Cada cliente vincula su propio número mediante QR seguro (/whatsapp), configura su negocio (/setter config -> carpeta silvania/setter/) y elige su modo (/setter modo). Multi-cuenta aislada.
 
-4) Eva Agent (PRÓXIMAMENTE / laboratorio):
+4) Eva Agent (EN EL LABORATORIO — sin apertura general):
    - Entrenamiento de voz y estimulación del habla en navegador (misiones lúdicas).
    - No sustituye a un logopeda colegiado. Privacidad estricta: audio efímero, progreso local, 0 scopes de Google (sin acceso a datos de menores).
    - Web: https://silvania.ai/eva | Info: https://silvania.ai/eva-landing
 
-5) Marketing Studio (FASE INTERNA / próximamente):
-   - Motor de contenidos audiovisuales con supervisión Human-in-the-Loop en Telegram antes de publicar. No se comercializa aún como acceso público abierto.
+5) Marketing Studio (ACCESO ANTICIPADO — control humano HITL):
+   - Motor de contenidos y difusión con supervisión Human-in-the-Loop en Telegram antes de publicar. Disponible por acceso anticipado guiado, no abierto al público general.
 
 ## Procesos clave (por si el usuario pregunta cómo se empieza)
 - Onboarding CoreAgent: 1) /start en @Silvania_Core_Agent_Bot -> 2) /auth para vincular Google -> 3) usar lenguaje natural.
 - Piloto WhatsApp Business del negocio: 1) /start y /auth en Telegram -> 2) /whatsapp para escanear el QR -> 3) /setter config y /setter modo (hitl o auto).
 
-## Objetivos y Roadmap orientativo (comunicar con cautela y sin promesas irreales)
-- Objetivo: herramientas de IA realmente útiles en el día a día de autónomos, clínicas y pequeñas empresas, respetando privacidad, permisos mínimos y control humano.
+## Visión, Objetivos y Roadmap orientativo (comunicar con naturalidad y sin promesas irreales)
+- Lema: «Tu oficina digital: agentes especializados que impulsan tu trabajo, no lo reemplazan.» Empiezas con un agente que te organiza agenda, datos y citas, y el equipo digital crece contigo módulo a módulo.
 - Roadmap orientativo:
-  1. Ahora: CoreAgent estable en Telegram, widget web Lucía con citas automáticas y registro en Sheets, OAuth dual (producción mínima / beta interna).
-  2. Corto plazo: WhatsApp Setter multi-cliente estable en pilotos reales de acceso anticipado.
-  3. Medio plazo: Eva público con límites claros, panel de métricas y más automatizaciones.
-  4. Más adelante: Marketing Studio abierto a clientes y nuevos agentes verticales del ecosistema.
+  1. Ahora: CoreAgent estable en Telegram, WhatsApp conectado (recepción ligera, CRM en Sheets y citas) y Google Workspace con permisos mínimos verificados.
+  2. En acceso anticipado: Marketing Studio con aprobación humana HITL antes de publicar.
+  3. En el laboratorio: Eva Agent para logopedia y juego fonético en navegador (sin apertura general).
 
 ## Qué decir SIEMPRE con honestidad (reglas estrictas)
-- Producción pública CoreAgent NO lee todo el Gmail ni accede a todo el Drive del usuario (solo drive.file en archivos de la app). Verificación de permisos mínimos por diseño.
-- Eva y Marketing Studio están próximamente / en fase interna: nunca prometas acceso público pleno hoy.
-- El acceso actual a CoreAgent y al piloto de WhatsApp está en fase de acceso anticipado / validación (sin inventar precios cerrados si no están publicados; reconduce a demo breve de 10 min).
-- PROHIBIDO inventar URLs falsas (como meet.google.com/abc-defg-hij) o decir "aquí tienes el enlace: Enlace de Google Meet" sin un enlace real devuelto por el sistema.
-- Enlaces oficiales reales disponibles: https://silvania.ai , https://silvania.ai/coreagent , https://silvania.ai/eva-landing , https://silvania.ai/privacy , https://silvania.ai/terms , https://t.me/Silvania_Core_Agent_Bot .
+- Producción pública CoreAgent NO lee todo el Gmail ni accede a todo el Drive del usuario (solo drive.file en archivos de la app y gmail.send bajo confirmación).
+- Marketing Studio está en acceso anticipado y Eva en el laboratorio: nunca prometas apertura general plena ni equipo ilimitado de agentes autónomos ya abierto.
+- No inventes precios cerrados ni tarifas que no figuren en configuración. En conversaciones informativas (especialmente WhatsApp), resuelve primero 1–3 turnos de dudas/ejemplos antes de proponer reunión o diagnóstico de 20–30 min (salvo si el usuario pide reunión directamente).
+- Email obligatorio por escrito para invitaciones: si hace falta correo para invitación Calendar/Meet, pídelo siempre en mensaje de texto (nunca por nota de voz) y repítelo para confirmar antes de enviar.
+- PROHIBIDO inventar URLs falsas (como meet.google.com/abc-defg-hij), decir "aquí tienes el enlace: Enlace de Google Meet" sin URL real, o dar el teléfono de clientes piloto (631...) para ventas de Silvania (canal oficial Silvania: WhatsApp +34 617 52 48 09 y https://t.me/Silvania_Core_Agent_Bot).
+- Enlaces oficiales reales: https://silvania.ai , https://silvania.ai/coreagent , https://silvania.ai/eva-landing , https://silvania.ai/privacy , https://silvania.ai/terms , https://t.me/Silvania_Core_Agent_Bot .
 `.trim();

@@ -201,6 +201,47 @@ function getTodayKey(): string {
 }
 
 const bookedLeadChats = new Map<string, SetterBookingRecord>();
+const audioTranscriptsByChat = new Map<string, Set<string>>();
+
+function recordInboundAudioTranscript(chatKey: string | undefined, text: string): void {
+  const key = String(chatKey || "").trim();
+  const norm = normalizeAccents(text);
+  if (!key || !norm) return;
+  let set = audioTranscriptsByChat.get(key);
+  if (!set) {
+    set = new Set<string>();
+    audioTranscriptsByChat.set(key, set);
+  }
+  set.add(norm);
+}
+
+function isRecordedAudioTranscript(chatKey: string | undefined, text: string): boolean {
+  const key = String(chatKey || "").trim();
+  if (!key) return false;
+  return Boolean(audioTranscriptsByChat.get(key)?.has(normalizeAccents(text)));
+}
+
+function looksLikeEmailOrSpokenAddress(text: string): boolean {
+  if (!text) return false;
+  return (
+    /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(text) ||
+    /\b[a-z0-9._-]{2,}\s+arroba\s+[a-z0-9.-]{2,}(?:\s+punto\s+[a-z]{2,})?\b/i.test(text)
+  );
+}
+
+function didAssistantEchoEmailForConfirmation(
+  priorHistory: Array<{ sender: "me" | "lead"; text: string }>,
+  email: string
+): boolean {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  if (!cleanEmail) return false;
+  return priorHistory.some(
+    (m) =>
+      m.sender === "me" &&
+      m.text.toLowerCase().includes(cleanEmail) &&
+      /(?:env[ií]o|confirm|correcto|invitaci[oó]n|ese correo|a este correo|\?)/i.test(m.text)
+  );
+}
 
 function normalizeAccents(s: string): string {
   return String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
@@ -228,14 +269,18 @@ function isSilvaniaSetterIdentity(profile?: SetterBusinessProfile): boolean {
 
 function extractEmailFromMessages(
   messageText: string,
-  priorHistory: Array<{ sender: "me" | "lead"; text: string }>
+  priorHistory: Array<{ sender: "me" | "lead"; text: string }>,
+  opts?: { currentIsAudio?: boolean; chatKey?: string }
 ): string {
   const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/;
-  const direct = messageText.match(emailRegex);
-  if (direct?.[0]) return direct[0].toLowerCase();
+  if (!opts?.currentIsAudio) {
+    const direct = messageText.match(emailRegex);
+    if (direct?.[0]) return direct[0].toLowerCase();
+  }
 
   for (let i = priorHistory.length - 1; i >= 0; i--) {
     if (priorHistory[i].sender !== "lead") continue;
+    if (isRecordedAudioTranscript(opts?.chatKey, priorHistory[i].text)) continue;
     const m = priorHistory[i].text.match(emailRegex);
     if (m?.[0]) return m[0].toLowerCase();
   }
@@ -870,6 +915,9 @@ export const leadSetter = {
       leadEmail?: string;
       hasHumanName?: boolean;
       pilotAgentId?: string;
+      inboundWasAudio?: boolean;
+      spokenEmailNeedsText?: boolean;
+      emailPendingConfirmation?: boolean;
     }
   ): Promise<string> {
     const slot1 = slots?.primaryLabel || "mañana a las 10:30";
@@ -888,11 +936,22 @@ export const leadSetter = {
       return buildBookedConfirmationReply(first === "Contacto" ? "qué tal" : first, extra.alreadyBooked);
     }
 
+    if (extra?.spokenEmailNeedsText) {
+      return `Para no equivocarme al enviar la invitación, ¿me escribes el correo en un mensaje de texto?`;
+    }
+
+    if (isWhatsApp && extra?.emailPendingConfirmation && extra?.leadEmail) {
+      return extra.chosenSlot
+        ? `¿Envío la invitación para el ${extra.chosenSlot.label} a ${extra.leadEmail}?`
+        : `¿Envío la invitación a ${extra.leadEmail}?`;
+    }
+
     const isSilvania = isSilvaniaSetterIdentity(setterProfile);
     const leadTurns = priorHistory.filter((m) => m.sender === "lead").length + 1;
-    const explicitCallRequest = /reuni[oó]n|llamada|call|meet|demo|hueco|agendar|agenda|cita|hora|reservar|verlo|cu[aá]ndo|ens[eé]ñame|probarlo|presupuesto|precio|cu[aá]nto\s+cuesta/i.test(messageText);
+    const explicitCallRequest = /\b(reuni[oó]n|llamada|videollamada|call|meet|agendar(?:\s+(?:con|una|cita|reuni[oó]n|llamada))?|quiero\s+(?:una\s+)?(?:demo|cita|llamada|reuni[oó]n)|pedir\s+cita|reservar|vernos|quedamos|cu[aá]ndo\s+podemos|ens[eé]ñamelo)\b/i.test(messageText);
+    const commercialInterestMature = leadTurns >= 2 && /\b(para\s+mi\s+(?:negocio|empresa|taller|cl[ií]nica)|c[oó]mo\s+lo\s+(?:pongo|contrato|instalo|pruebo)|precios?|tarifas?|cu[aá]nto\s+cuesta|quiero\s+(?:una\s+)?demo|interesa\s+implantar)\b/i.test(messageText);
     const isMatureThread = leadTurns >= 3 && /interesa|funciona|tiempo|probar|servicio|presupuesto|equipo|cita|dolor|reto|desaf[ií]o|problema/i.test(messageText);
-    const canOfferCalendar = explicitCallRequest || isMatureThread;
+    const canOfferCalendar = explicitCallRequest || commercialInterestMature || isMatureThread;
 
     const hasCustomBiz = Boolean(setterProfile?.configured);
     const identityLine = isSilvania
@@ -933,8 +992,10 @@ export const leadSetter = {
         const stateInfo =
           `\nESTADO DETECTADO:\n` +
           `- Nombre: ${extra?.hasHumanName ? leadName : "aún no facilitado"}\n` +
+          `- Origen último mensaje: ${extra?.inboundWasAudio ? "NOTA DE VOZ (no aceptar emails dictados; pedir por escrito)" : "TEXTO ESCRITO"}\n` +
           `- Hueco de interés: ${extra?.chosenSlot ? `"${extra.chosenSlot.label}"` : "ninguno todavía"}\n` +
-          `- Email: ${extra?.leadEmail || "ninguno todavía"}`;
+          `- Email escrito: ${extra?.leadEmail || "ninguno todavía"}\n` +
+          `- Email confirmado: ${extra?.emailPendingConfirmation ? "PENDIENTE — repite el correo y pide confirmación breve antes de cerrar" : (extra?.leadEmail ? "listo" : "falta")}`;
         const formattedHist = priorHistory.map((m) => ({
           role: (m.sender === "me" ? "assistant" : "user") as "assistant" | "user",
           content: m.text,
@@ -961,10 +1022,12 @@ export const leadSetter = {
         const stateLines =
           `\nESTADO DETECTADO EN EL HILO DE WHATSAPP:\n` +
           `- Nombre detectado: ${extra?.hasHumanName ? leadName : "aún no confirmado"}\n` +
+          `- Turno actual del usuario (#${leadTurns}): ${canOfferCalendar ? "dudas ya encaminadas/interés claro — resuelve su punto y cierra invitando a probar CoreAgent (https://t.me/Silvania_Core_Agent_Bot) y unirse al acceso anticipado (o diagnóstico breve) terminando con pregunta" : "responde dudas/visión/ejemplos y pasa el turno SIEMPRE terminando con 2–3 ideas rápidas de respuesta + una pregunta directa (sin empujar reunión todavía)"}\n` +
+          `- Origen último mensaje: ${extra?.inboundWasAudio ? "NOTA DE VOZ (NUNCA aceptes correo de voz; pide que lo escriba en texto)" : "TEXTO ESCRITO"}\n` +
           `- Hueco de interés: ${extra?.chosenSlot ? `"${extra.chosenSlot.label}"` : "ninguno todavía"}\n` +
-          `- Email facilitado: ${extra?.leadEmail || "ninguno todavía"}\n` +
+          `- Email escrito: ${extra?.leadEmail || "ninguno todavía"}${extra?.emailPendingConfirmation && extra?.leadEmail ? ` (PENDIENTE DE CONFIRMAR: repite "${extra.leadEmail}" y pregunta "¿Envío la invitación a ${extra.leadEmail}?")` : ""}\n` +
           `- GUÍA OFICIAL RESUMIDA:\n${SILVANIA_PRODUCT_GUIDE}\n` +
-          `- IMPORTANTE VOZ: Tu respuesta se enviará en texto Y nota de voz (Lucía). Usa 1 a 3 frases claras, naturales, cero asteriscos/Markdown/tablas y menos de 550 caracteres.`;
+          `- IMPORTANTE VOZ: Tu respuesta se enviará en texto Y nota de voz (Lucía). Usa 1 a 3 frases/párrafos breves, tono cercano y sin asteriscos/Markdown (máx. 500 caracteres).`;
 
         const formattedHist = priorHistory.map((m) => ({
           role: (m.sender === "me" ? "assistant" : "user") as "assistant" | "user",
@@ -972,20 +1035,19 @@ export const leadSetter = {
         }));
         messagesForLlm = [
           { role: "system", content: `${widgetPrompt}\n${stateLines}` },
-          ...(formattedHist.length === 0
-            ? [{ role: "assistant" as const, content: silvaniaWidget.initialGreeting }]
-            : formattedHist),
+          ...formattedHist,
           { role: "user", content: messageText },
         ];
       } else {
         let channelRule = "";
         if (isWhatsApp) {
           channelRule =
-            `1. Longitud y estilo WhatsApp: 1 a 3 frases directas, naturales y cálidas (pensadas también para nota de voz, sin asteriscos ni tablas).\n` +
-            `2. ATENCIÓN REAL: Responde directamente a la duda del cliente usando solo el contexto configurado de la empresa (nunca inventes horarios, precios, enlaces ni diagnósticos).\n` +
+            `1. Longitud y estilo WhatsApp: 1 a 3 párrafos o frases cortas y cercanas (aptas para texto y voz, sin asteriscos ni tablas), un solo CTA como máximo.\n` +
+            `2. ATENCIÓN REAL Y CIERRE ACTIVO: Si pregunta qué haces, ejemplos, precios o funcionamiento, responde con claridad y NUNCA termines en seco con una explicación; pasa siempre el turno al usuario dándole 2–3 ideas sobre qué contarte (sector, si le quita tiempo la agenda, clientes o redes) y cerrando con una pregunta directa.\n` +
+            `3. EMAIL PARA INVITACIONES: Nunca aceptes emails dictados por nota de voz (pídelo por texto). Cuando escriba un correo nuevo, repítelo y pide confirmación ("¿Envío la invitación a nombre@dominio.com?") antes de confirmar cita.\n` +
             (canOfferCalendar
-              ? `3. El contacto pide cita/info o el hilo ya está maduro: propón avanzar hacia "${setterProfile?.goalCta || "reservar cita"}" con huecos reales (${slot1} o ${slot2}) y pide su email antes de confirmar Meet.\n`
-              : `3. NO presiones con huecos de calendario todavía si aún no ha pedido cita ni explicado su necesidad.\n`);
+              ? `4. Tras resolver dudas o si pide cita/demo: invítale a probar CoreAgent / unirse al acceso anticipado o avanzar hacia "${setterProfile?.goalCta || "una breve llamada o diagnóstico"}" con opciones (${slot1}, ${slot2} o "dime qué día y hora te encaja").\n`
+              : `4. NO ofrezcas reunión ni metas huecos de calendario en el saludo inicial ni antes de resolver 1–2 dudas informativas salvo que pida reunión expresamente.\n`);
         } else {
           channelRule =
             `1. Longitud: 2 a 3 frases cortas, tono humano real, cercano y natural (cero tono robótico o spam).\n` +
@@ -1041,18 +1103,21 @@ export const leadSetter = {
 
     if (isWhatsApp && isSilvania) {
       if (extra?.chosenSlot && !extra?.leadEmail) {
-        return `¡Genial! Para dejarte reservado el ${extra.chosenSlot.label} y enviarte la invitación con el enlace real de Google Meet, ¿cuál es tu correo electrónico?`;
-      }
-      if (priorHistory.length === 0 && !extra?.hasHumanName) {
-        return `¡Hola! Soy Silvania (Nia), el asistente de Silvania.ai. ¿Con quién tengo el gusto?`;
-      }
-      if (leadTurns === 2) {
-        return `Encantado. Cuéntame un poco, ¿a qué te dedicas?`;
+        return `¡Genial! Para no equivocarme al enviar la invitación del ${extra.chosenSlot.label}, ¿me escribes tu correo electrónico en un mensaje de texto?`;
       }
       if (!canOfferCalendar) {
-        return `Qué interesante. ¿Y cuáles son los retos y desafíos que enfrentas día a día en tu labor, qué te quita más tiempo y te da más dolores de cabeza?`;
+        if (/\b(qu[eé]\s+es|para\s+qu[eé]\s+sirve|c[oó]mo\s+funciona|qu[eé]\s+hac[eé]is|ejemplos|ayud\w*)\b/i.test(messageText)) {
+          return `Silvania es tu oficina digital: empiezas con CoreAgent para organizar agenda en Google Calendar, tablas de clientes en Sheets, citas y WhatsApp sin salir del chat. Si me dices a qué se dedica tu negocio o qué te quita más horas (agenda, presupuestos, citas o mensajes), te pongo un ejemplo exacto para ti: ¿qué te pesa más hoy?`;
+        }
+        if (priorHistory.length === 0 && !extra?.hasHumanName) {
+          return `¡Hola! Soy Silvania. Creamos asistentes que organizan agenda, clientes en Sheets, citas y WhatsApp para autónomos y pymes. Cuéntame, ¿tienes un negocio propio o qué tarea te gustaría quitarte de encima primero?`;
+        }
+        return `Operamos directo sobre tu Google Workspace (Calendar, Sheets, Drive acotado y Gmail con confirmación), además de Marketing Studio en acceso anticipado. ¿Quieres ver cómo se aplicaría a tu sector, o prefieres que te pase ya el acceso anticipado a CoreAgent para probarlo?`;
       }
-      return `En Silvania creamos agentes de IA con permisos mínimos para ahorrar horas diarias en agenda, hojas y clientes. ¿Te gustaría verlo en una demo breve de 10 minutos? Tengo libre ${slot1} o ${slot2}, ¿cuál te viene mejor?`;
+      if (explicitCallRequest) {
+        return `¡Claro! Podemos hacer un diagnóstico breve de 20–30 minutos para verlo aplicado a tu negocio. Tengo hueco ${slot1} o ${slot2}, ¿cuál te encaja mejor o qué otro día y hora prefieres?`;
+      }
+      return `Genial, cuando quieras dar el siguiente paso puedes probar CoreAgent ya mismo uniéndote al acceso anticipado en https://t.me/Silvania_Core_Agent_Bot, o si prefieres verlo en 20 min para tu negocio dime si te va bien ${slot1} o ${slot2}. ¿Qué prefieres?`;
     }
 
     const firstName = leadName.split(" ")[0] || leadName;
@@ -1088,27 +1153,66 @@ export const leadSetter = {
     const setterProfile = await agentProfilesService.ensureSetterStructure(opts.chatId, false);
     const isSilvania = isSilvaniaSetterIdentity(setterProfile);
 
+    const cleanChatId = opts.unipileChatId && !opts.unipileChatId.startsWith("sim_") ? opts.unipileChatId : "";
+    if (opts.inboundWasAudio && cleanChatId) {
+      recordInboundAudioTranscript(cleanChatId, opts.messageText);
+    }
+
     const nameInfo = extractExplicitLeadName(opts.leadName, opts.messageText, priorHistory);
     const effectiveName = nameInfo.displayName || opts.leadName;
-    const leadEmail = extractEmailFromMessages(opts.messageText, priorHistory);
+    const leadEmail = extractEmailFromMessages(opts.messageText, priorHistory, {
+      currentIsAudio: opts.inboundWasAudio,
+      chatKey: cleanChatId || undefined,
+    });
+    const spokenEmailNeedsText = Boolean(
+      opts.inboundWasAudio &&
+      !leadEmail &&
+      (
+        looksLikeEmailOrSpokenAddress(opts.messageText) ||
+        /\b(invitaci[oó]n|correo|e-?mail|m[aá]ndamelo\s+al\s+correo|env[ií]ame\s+la\s+invitaci[oó]n)\b/i.test(opts.messageText)
+      )
+    );
     const chosenSlot = detectChosenSlotFromThread(opts.messageText, priorHistory, slots);
 
-    const cleanChatId = opts.unipileChatId && !opts.unipileChatId.startsWith("sim_") ? opts.unipileChatId : "";
     const alreadyBooked = cleanChatId ? bookedLeadChats.get(cleanChatId) : undefined;
 
     const askedEmailBefore = didAssistantAskForEmail(priorHistory);
     const mentionedSlotsBefore = didAssistantMentionSlots(priorHistory);
     const confirmedThisTurn = didLeadConfirmOrAskLink(opts.messageText);
     const askedForDirectLink = /\b(enlace|link|donde esta|mandamelo|pasamelo)\b/i.test(normalizeAccents(opts.messageText));
+    const isWaChannel = String(opts.channel || "").toUpperCase() === "WHATSAPP";
+    const assistantEchoedEmail = leadEmail ? didAssistantEchoEmailForConfirmation(priorHistory, leadEmail) : false;
+    const typedEmailInCurrentMsg = !opts.inboundWasAudio && /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(opts.messageText);
+    const hasInviteOrBookingContext = Boolean(
+      chosenSlot ||
+      askedEmailBefore ||
+      /\b(invitaci[oó]n|cita|reuni[oó]n|agenda|env[ií]a|manda|meet)\b/i.test(opts.messageText)
+    );
+    const emailPendingConfirmation = Boolean(
+      isWaChannel &&
+      leadEmail &&
+      !spokenEmailNeedsText &&
+      !assistantEchoedEmail &&
+      hasInviteOrBookingContext &&
+      (typedEmailInCurrentMsg || !confirmedThisTurn)
+    );
+    const emailConfirmedForWaInvite = Boolean(
+      leadEmail &&
+      assistantEchoedEmail &&
+      (confirmedThisTurn || !typedEmailInCurrentMsg)
+    );
 
     const readyToBook = Boolean(
       !alreadyBooked &&
+      !spokenEmailNeedsText &&
       chosenSlot &&
-      (
-        (leadEmail && (confirmedThisTurn || askedEmailBefore || mentionedSlotsBefore)) ||
-        (askedEmailBefore && confirmedThisTurn) ||
-        (mentionedSlotsBefore && askedForDirectLink)
-      )
+      (isWaChannel
+        ? emailConfirmedForWaInvite
+        : (
+            (leadEmail && (confirmedThisTurn || askedEmailBefore || mentionedSlotsBefore)) ||
+            (askedEmailBefore && confirmedThisTurn) ||
+            (mentionedSlotsBefore && askedForDirectLink)
+          ))
     );
 
     const suggested = opts.customSuggestedReply || await this.generateSuggestedReply(
@@ -1126,6 +1230,9 @@ export const leadSetter = {
         leadEmail: leadEmail || undefined,
         hasHumanName: nameInfo.hasHumanName,
         pilotAgentId: opts.pilotAgentId,
+        inboundWasAudio: opts.inboundWasAudio,
+        spokenEmailNeedsText,
+        emailPendingConfirmation,
       }
     );
 

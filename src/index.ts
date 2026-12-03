@@ -4674,8 +4674,8 @@ bot.on("message:voice", async (ctx) => {
     }
     */
 
-    // 2. Procesar con el agente
-    const response = await runAgent(userId, transcribedText);
+    // 2. Procesar con el agente (marcando origen de nota de voz para validar correos escritos)
+    const response = await runAgent(userId, transcribedText, { inboundWasAudio: true });
     clearInterval(typingInterval);
     
     // 3. Responder con texto
@@ -4756,8 +4756,8 @@ bot.on("message:video_note", async (ctx) => {
       }
     }
 
-    // 2. Procesar con el agente
-    const response = await runAgent(userId, transcribedText);
+    // 2. Procesar con el agente (marcando origen de nota de voz para validar correos escritos)
+    const response = await runAgent(userId, transcribedText, { inboundWasAudio: true });
     clearInterval(typingInterval);
 
     // 3. Responder con texto
@@ -4884,8 +4884,8 @@ bot.on("message:video", async (ctx) => {
 
     await ctx.reply(`🎥 _Video transcrito:_ "${escapeMarkdown(transcribedText)}"`, { parse_mode: "Markdown" });
 
-    // 2. Procesar con el agente
-    const response = await runAgent(userId, transcribedText);
+    // 2. Procesar con el agente (marcando origen de nota de voz para validar correos escritos)
+    const response = await runAgent(userId, transcribedText, { inboundWasAudio: true });
     clearInterval(typingInterval);
 
     // 3. Responder con texto

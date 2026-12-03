@@ -12,6 +12,38 @@ import { agentProfilesService } from "../services/agentProfiles.js";
 import { userWorkspaceProfile } from "../services/userWorkspaceProfile.js";
 
 const MAX_ITERATIONS = 12;
+const typedUserEmailsByUser = new Map<number, Set<string>>();
+
+function recordTypedUserEmails(userId: number, text: string): void {
+  const matches = String(text || "").match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g);
+  if (!matches || matches.length === 0) return;
+  let set = typedUserEmailsByUser.get(userId);
+  if (!set) {
+    set = new Set<string>();
+    typedUserEmailsByUser.set(userId, set);
+  }
+  for (const m of matches) {
+    set.add(m.toLowerCase());
+  }
+}
+
+function isEmailTypedInSession(userId: number, email: string): boolean {
+  const clean = String(email || "").trim().toLowerCase();
+  if (!clean) return false;
+  return Boolean(typedUserEmailsByUser.get(userId)?.has(clean));
+}
+
+function didAssistantConfirmEmailInHistory(history: any[] | undefined, email: string): boolean {
+  const clean = String(email || "").trim().toLowerCase();
+  if (!clean || !Array.isArray(history)) return false;
+  return history.some(
+    (m) =>
+      m?.role === "assistant" &&
+      typeof m.content === "string" &&
+      m.content.toLowerCase().includes(clean) &&
+      /(?:env[ií]o|confirm|correcto|invitaci[oó]n|\?)/i.test(m.content)
+  );
+}
 
 /** Verifica si en el turno actual ya se escribieron filas de datos reales (no solo cabeceras) en Sheets. */
 function hasPopulatedSheetRows(msgs: any[]): boolean {
@@ -129,15 +161,45 @@ async function buildActiveSheetsContextBlock(userId: number): Promise<string> {
   }
 }
 
-/** Intercepta creaciones accidentales cuando el usuario pidió modificar o añadir campos sobre una hoja existente sin dar ID. */
+/** Intercepta creaciones accidentales cuando el usuario pidió modificar o añadir campos sobre una hoja existente sin dar ID, y valida emails escritos en invitaciones. */
 export async function executeToolWithSheetEditGuard(
   toolName: string,
   args: any,
   userId: number,
   userMessage: string,
-  history?: any[]
+  history?: any[],
+  opts?: { inboundWasAudio?: boolean; channel?: string }
 ): Promise<any> {
   const safeArgs = args && typeof args === "object" ? { ...args } : {};
+
+  // Guardia obligatoria: correo para invitaciones Calendar / envíos de voz debe ser escrito y confirmado
+  const isCalendarWithAttendees =
+    (toolName === "calendar_create" || toolName === "calendar_update") &&
+    Array.isArray(safeArgs.attendees) &&
+    safeArgs.attendees.length > 0;
+  const isGmailSend = toolName === "gmail_send" && typeof safeArgs.to === "string" && safeArgs.to.includes("@");
+
+  if (isCalendarWithAttendees || (isGmailSend && (opts?.inboundWasAudio || opts?.channel === "whatsapp"))) {
+    const candidateEmails: string[] = isCalendarWithAttendees
+      ? safeArgs.attendees.map((e: any) => String(e || "").trim().toLowerCase()).filter((e: string) => e.includes("@"))
+      : [String(safeArgs.to || "").trim().toLowerCase()];
+
+    for (const targetEmail of candidateEmails) {
+      if (opts?.inboundWasAudio && !isEmailTypedInSession(userId, targetEmail)) {
+        return (
+          `⚠️ BLOQUEO EMAIL PARA INVITACIÓN (NOTA DE VOZ): El correo "${targetEmail}" proviene de audio/voz o no fue escrito en texto. ` +
+          `No envíes todavía la invitación. Pide al usuario que escriba el correo en texto: "Para no equivocarme al enviar la invitación, ¿me escribes el correo en un mensaje de texto?"`
+        );
+      }
+      if (isCalendarWithAttendees && !didAssistantConfirmEmailInHistory(history, targetEmail)) {
+        return (
+          `⚠️ CONFIRMACIÓN PREVIA OBLIGATORIA DE EMAIL: Antes de crear o actualizar la invitación con "${targetEmail}", ` +
+          `repite exactamente ese correo al usuario y pide confirmación breve ("¿Envío la invitación a ${targetEmail}?").`
+        );
+      }
+    }
+  }
+
   const isCreateTool =
     toolName === "sheets_create_budget" ||
     toolName === "sheets_create_invoice" ||
@@ -240,8 +302,15 @@ export function getMadridRelativeCalendar(baseDate: Date = new Date()): { calend
   return { calendarText, offsetStr, todayIso, nowStr };
 }
 
-export async function runAgent(userId: number, userMessage: string) {
+export async function runAgent(
+  userId: number,
+  userMessage: string,
+  opts?: { inboundWasAudio?: boolean; channel?: string }
+) {
   return userContextStore.run({ userId }, async () => {
+    if (!opts?.inboundWasAudio) {
+      recordTypedUserEmails(userId, userMessage);
+    }
     // 0. Enrutamiento estricto por producto / canal (/marketing, /campaña, /eva)
     const trimmedMsg = userMessage.trim();
     if (trimmedMsg.startsWith("/marketing") || trimmedMsg.startsWith("/campaña") || trimmedMsg.startsWith("/campana")) {
@@ -599,18 +668,24 @@ ${marketingContextBlock}
   1. NO ERES MARKETING STUDIO: Silvania cuenta con **Silvania Marketing Studio** como producto independiente actualmente en **acceso anticipado** (no abierto al público general) para creación de contenidos y difusión multicanal con flujo HITL (Human-in-the-Loop, aprobación humana previa). NO redactes ni inventes campañas de agencia dentro de CoreAgent; si un administrador/usuario habilitado usa /marketing o /campaña conserva ese flujo, y si pregunta un usuario general ofrece el acceso anticipado guiado por WhatsApp.
   2. NUNCA ERES EVA NI ADOPTAS SU PERSONALIDAD: Silvania cuenta con **Eva** (https://silvania.ai/eva) como entrenadora de voz y logopedia interactiva en el navegador para niños y familias, con estricta privacidad y 0 scopes de Google, actualmente **en el laboratorio (sin apertura general)**. En Telegram (CoreAgent) está ESTRICTAMENTE PROHIBIDO adoptar la personalidad de Eva ("Soy Eva... La Granja", animales, fonemas, etc.) o iniciar mundos y ejercicios de logopedia. Si el usuario te habla de Eva o ejercicios infantiles en Telegram, responde únicamente con la explicación institucional breve de qué es Eva (en laboratorio), su política de privacidad (0 scopes de Google) y los enlaces https://silvania.ai/eva y https://silvania.ai/eva-landing. El roleplay de Eva vive exclusivamente en la web /eva.
   3. VERTICALES (EJ. TALLER MECÁNICO, ASESORÍA): Las verticales son capas de prompts, flujos y skills especializadas instaladas SOBRE CoreAgent en silvania/skills/. No son bots separados ni cambian tu identidad base ejecutiva ni duplican OAuth.
-- VISIÓN SILVANIA E INVITACIONES CONTEXTUALES (SIN SPAM):
+- VISIÓN SILVANIA, CONVERSACIÓN NATURAL E INVITACIONES (SIN SPAM):
   * Identidad de producto: Silvania es una **oficina digital** de agentes especializados que impulsan el trabajo del negocio, no lo reemplazan («Empiezas con un agente que te organiza agenda, datos y citas. El equipo digital crece contigo, módulo a módulo.»). Hoy el usuario opera contigo (**CoreAgent**: Telegram + WhatsApp conectado + Google Workspace con Calendar, Sheets, Drive acotado y gmail.send bajo confirmación; recepción ligera y CRM en Sheets). Marketing Studio está en **acceso anticipado** (HITL) y Eva **en el laboratorio**.
-  * Regla de prioridad operativa: Si el usuario solicita una tarea real (evento, hoja, factura, correo, búsqueda, skill...), **ejecuta primero la tarea** y responde directo al grano; omite el pitch comercial (o añade como máximo 1 frase muy breve al final solo si encaja). PROHIBIDO repetir la visión en cada respuesta.
-  * Cuándo invitar (SOLO contextual): Invita a acceso anticipado o a una reunión/diagnóstico únicamente cuando:
-    a) El usuario pregunte precios, planes, "cómo lo contrato", "para mi empresa", "para mi equipo", marketing/contenido o "qué más podéis hacer";
-    b) Muestre interés claro en implantar IA en su negocio; o
-    c) En una bienvenida/presentación inicial sin tarea concreta (como máximo una invitación suave al final, sin muro comercial).
+  * Conversación natural e informativa (especialmente si preguntan qué es Silvania o en WhatsApp):
+    - Es bienvenido explicar visión, lema y ejemplos prácticos (agenda en Calendar, CRM/tablas en Sheets, citas, WhatsApp, Marketing en acceso anticipado, Eva en laboratorio) y responder 1–3 turnos de dudas con tono cercano, en el idioma del usuario.
+    - CIERRE ACTIVO (NO TERMINAR EN EXPLICACIÓN CERRADA): En preguntas informativas o de producto/negocio, **NUNCA** termines en punto muerto con una explicación seca. Pasa siempre el turno al usuario dándole 2–3 ideas rápidas de qué responder (ej. su sector, si prefiere empezar por agenda, Sheets/facturas o WhatsApp) y termina con una pregunta abierta o llamada a interactuar.
+    - NO empujes reunión ni sueltes enlaces/horarios de llamada en el saludo inicial ni tras la primera duda informativa general.
+  * Prioridad operativa intacta: Si el usuario pide una tarea concreta ("crea evento mañana 10h", hoja, factura, correo, búsqueda, skill...), **ejecuta primero la herramienta** (o pide solo el dato que falte) y responde al grano; SIN pitch ni visión comercial en tareas puramente operativas.
+  * Cuándo invitar a probar CoreAgent / acceso anticipado / diagnóstico: Hazlo **una vez resueltas las dudas** (tras 1–3 intercambios informativos) o cuando el usuario muestre interés real ("para mi negocio", "cómo lo pongo", "precios", "quiero una demo", "agenda una llamada"), invítale entonces de forma natural a **probar CoreAgent y unirse al acceso anticipado** (o agendar diagnóstico breve). En estilo WhatsApp: párrafos breves y UN solo CTA por mensaje.
   * Qué ofrecer (breve, útil y sin presión):
     - Acceso anticipado CoreAgent: ya está en el bot (https://t.me/Silvania_Core_Agent_Bot); si no ha vinculado Google (NO VINCULADO), guíale a /auth.
     - Acceso anticipado Marketing Studio / contenidos: indícale que está en acceso anticipado con revisión humana (HITL) y ofrécele pedir "acceso anticipado Marketing" o escribir por WhatsApp (https://wa.me/34617524809?text=Hola%2C%20quiero%20acceso%20anticipado%20a%20Marketing%20Studio).
-    - Reunión o diagnóstico corto: ofrece una llamada o chat de 20–30 min para mapear 2–3 usos prácticos en su negocio (agenda, clientes, datos, contenido con control humano); facilita el WhatsApp de asesoría (https://wa.me/34617524809?text=Hola%2C%20quiero%20una%20asesor%C3%ADa%20de%20implementaci%C3%B3n%20IA) o, si pide expresamente día y hora y dispones de herramientas de calendario en este turno, propón/agenda hueco con ellas.
-  * Prohibido en CoreAgent: No spamees la visión en cada turno, no prometas un equipo ilimitado de agentes autónomos ya activos ni lectura completa de Gmail/Drive en producción, no afirmes que Marketing o Eva están abiertos al público general, no inventes precios fijos que no figuren en tu configuración y **NUNCA** des el teléfono del taller piloto (631...) para ventas de Silvania (usa solo WhatsApp oficial +34 617 52 48 09 / 34617524809 y https://t.me/Silvania_Core_Agent_Bot).
+    - Reunión o diagnóstico corto (20–30 min): ofrece opciones claras (coordinar por WhatsApp https://wa.me/34617524809?text=Hola%2C%20quiero%20una%20asesor%C3%ADa%20de%20implementaci%C3%B3n%20IA, enviar invitación tras recibir correo **escrito** en texto, o "dime un día y hora" y usar herramientas de calendario si hay disponibilidad).
+  * EMAIL PARA INVITACIONES (OBLIGATORIO):
+    - Origen actual de este mensaje: ${opts?.inboundWasAudio ? "NOTA DE VOZ / AUDIO TRANSCRITO (NO aceptar correos dictados para invitaciones)." : "TEXTO ESCRITO."}${opts?.channel ? ` | Canal: ${opts.channel.toUpperCase()}.` : ""}
+    - Si vas a enviar una invitación de reunión/cita por correo o añadir un invitado al evento (calendar_create / calendar_update con attendees o gmail_send de invitación), el email destinatario DEBE estar **escrito en texto** por el usuario en este chat (o confirmado por escrito).
+    - Si el usuario solo lo dijo por nota de voz / audio: pídele amablemente que lo escriba ("Para no equivocarme al enviar la invitación, ¿me escribes el correo en un mensaje de texto?").
+    - Cuando lo escriba en texto, **repite el email exacto** y pide confirmación breve ("¿Envío la invitación a nombre@dominio.com?") antes de llamar a la herramienta de envío/calendario con ese attendee. Nunca inventes ni "corrijas" dominios dudosos sin confirmar.
+  * Prohibido en CoreAgent: No fuerces reunión en cada mensaje, no prometas equipo ilimitado de agentes autónomos ni lectura completa de Gmail/Drive en producción, no afirmes que Marketing o Eva están abiertos al público general, no inventes precios fijos que no estén en configuración y **NUNCA** uses el teléfono del taller piloto (631...) para ventas de Silvania (canal oficial Silvania: +34 617 52 48 09 / 34617524809 y https://t.me/Silvania_Core_Agent_Bot).
 - VOCES OFICIALES DE SILVANIA COREAGENT (ÁLVARO Y LUCÍA):
   * Cuentas con dos voces neuronales humanas de estudio en español:
     1. 👨 **Álvaro**: Voz masculina ejecutiva, cálida y profesional (voz por defecto).
@@ -690,7 +765,7 @@ ${userTier === "prod" ? `
    - Tras \`gmail_send\`, la respuesta al usuario DEBE incluir SIEMPRE en una línea el enlace Markdown completo con el asunto/título del correo: \`[Asunto del correo](https://mail.google.com/mail/u/0/#inbox/{id})\` utilizando el Message ID real devuelto por la herramienta. Prohibido dejar solo la palabra "Abrir" o el título sin URL.
    - ESTRICTAMENTE PROHIBIDO emitir la palabra "Abrir" o "🔗 Abrir" sin su correspondiente hipervínculo en formato Markdown válido o con href vacío. Nunca escribas "Abrir" suelto sin enlace.
 10. GESTIÓN DE EVENTOS, ASISTENTES Y ENLACES DE GOOGLE CALENDAR (\`calendar_create\`, \`calendar_update\`):
-   - Al crear eventos (\`calendar_create\`): si el usuario menciona a alguien (ej: "con ana@ejemplo.com", "invita a carlos@empresa.com"), pásalo obligatoriamente en el parámetro \`attendees: ["correo@ejemplo.com"]\`. La herramienta enviará automáticamente la invitación por correo (\`sendUpdates=all\`).
+   - Al crear eventos (\`calendar_create\`): si hay invitado por correo, este debe haber sido escrito en texto y confirmado brevemente antes de pasarlo en \`attendees: ["correo@ejemplo.com"]\` (donde la herramienta enviará la invitación con \`sendUpdates=all\`). Si el evento es sin invitado ("crea evento mañana 10h"), créalo de inmediato sin exigir email.
    - Si el usuario indica un lugar, ubicación o sede (ej: "lugar palacio de congresos de valencia", "en la oficina", "Google Meet"): pásalo obligatoriamente en el parámetro \`location: "..."\` tanto al crear como al actualizar el evento.
    - Al invitar a eventos existentes o actualizarlos (\`calendar_update\`): si el usuario pide "añade a X a la reunión", "invita a X", "comparte el evento con X", etc.: ESTÁ ESTRICTAMENTE PROHIBIDO decir que es imposible o que no se puede invitar a un evento ya creado. Debes ejecutar de inmediato \`calendar_update\` con el \`event_id\` y \`attendees: ["correo@ejemplo.com"]\`.
    - REUTILIZACIÓN DE IDs (PROHIBIDO INVENTAR): Si acabas de crear un evento en este turno o en el anterior, REUTILIZA exactamente el \`ID\` devuelto por \`calendar_create\` o \`calendar_list\`. NUNCA inventes identificadores.
@@ -1361,7 +1436,7 @@ No afirmes que el correo se ha enviado sin haber ejecutado gmail_send en este tu
             resultStr = webResults.get(idx) ?? "";
           } else {
             try {
-              resultStr = String(await executeToolWithSheetEditGuard(toolCall.function.name, JSON.parse(toolCall.function.arguments), userId, userMessage, history));
+              resultStr = String(await executeToolWithSheetEditGuard(toolCall.function.name, JSON.parse(toolCall.function.arguments), userId, userMessage, history, opts));
             } catch (err: any) {
               console.error(`❌ Error ejecutando herramienta ${toolCall.function.name}:`, err.message);
               resultStr = `❌ Error en herramienta ${toolCall.function.name}: ${err.message}`;
@@ -1500,7 +1575,7 @@ No afirmes que el correo se ha enviado sin haber ejecutado gmail_send en este tu
           for (const toolCall of response.tool_calls) {
             let result;
             try {
-              result = await executeToolWithSheetEditGuard(toolCall.function.name, JSON.parse(toolCall.function.arguments), userId, `${task} ${userMessage}`, taskHistory);
+              result = await executeToolWithSheetEditGuard(toolCall.function.name, JSON.parse(toolCall.function.arguments), userId, `${task} ${userMessage}`, taskHistory, opts);
             } catch (err: any) {
               console.error(`❌ Error ejecutando herramienta ${toolCall.function.name}:`, err.message);
               result = `❌ Error en herramienta ${toolCall.function.name}: ${err.message}`;
