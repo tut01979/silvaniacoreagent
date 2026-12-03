@@ -2852,7 +2852,8 @@ bot.command("start", async (ctx) => {
       `_Resto: háblame en lenguaje natural (agenda, sheets, prospección, etc.)._\n` +
       channelLine +
       `\n🌐 Más información y documentación: https://silvania.ai/coreagent\n` +
-      `💬 Tu feedback directo por privado es clave en esta fase. ¿Qué tarea te gustaría automatizar hoy?`;
+      `🏢 **Oficina digital Silvania (acceso anticipado):** empieza organizando agenda, datos y citas (Marketing Studio en acceso anticipado · Eva en el laboratorio).\n` +
+      `💬 Si quieres ver cómo aplicarlo en tu negocio, pide una reunión de diagnóstico breve por aquí o escríbenos por WhatsApp (https://wa.me/34617524809?text=Hola%2C%20quiero%20una%20asesor%C3%ADa%20de%20implementaci%C3%B3n%20IA). ¿Qué tarea te gustaría automatizar hoy?`;
 
     const startUserId = ctx.from?.id;
     if (startUserId) {
