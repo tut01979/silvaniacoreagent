@@ -1,0 +1,695 @@
+(function () {
+  var SUPPORTED = ["es", "en", "fr", "de"];
+  var STORAGE_KEY = "silvania_lang";
+
+  var WA_MESSAGES = {
+    hub: {
+      es: "Hola, vengo de silvania.ai y quiero información sobre CoreAgent",
+      en: "Hi, I come from silvania.ai and would like information about CoreAgent",
+      fr: "Bonjour, je viens de silvania.ai et je souhaite des informations sur CoreAgent",
+      de: "Hallo, ich komme von silvania.ai und möchte Informationen zu CoreAgent"
+    },
+    core: {
+      es: "Hola, quiero probar Silvania CoreAgent",
+      en: "Hi, I would like to try Silvania CoreAgent",
+      fr: "Bonjour, je souhaite essayer Silvania CoreAgent",
+      de: "Hallo, ich möchte Silvania CoreAgent testen"
+    },
+    marketing: {
+      es: "Hola, quiero acceso anticipado a Marketing Studio",
+      en: "Hi, I would like early access to Marketing Studio",
+      fr: "Bonjour, je souhaite un accès anticipé à Marketing Studio",
+      de: "Hallo, ich möchte frühen Zugang zu Marketing Studio"
+    },
+    asesoria: {
+      es: "Hola, quiero una asesoría de implementación IA",
+      en: "Hi, I would like an AI implementation consultation",
+      fr: "Bonjour, je souhaite un conseil pour l'implémentation IA",
+      de: "Hallo, ich möchte eine KI-Implementierungsberatung"
+    }
+  };
+
+  var TRANSLATIONS = {
+    en: {
+      "hub.meta.title": "Silvania.ai — Digital Office of Specialized AI Agents",
+      "hub.meta.desc": "Silvania.ai — Your digital office: specialized agents that empower your work, not replace it. Start with CoreAgent on Telegram, WhatsApp and Google Workspace.",
+      "hub.nav.marketing": "Marketing",
+      "hub.nav.eva": "Eva",
+      "hub.nav.ecosistema": "Ecosystem",
+      "hub.nav.vision": "Vision",
+      "hub.nav.channel": "Silvania Channel",
+      "hub.nav.tryBot": '<i class="fa-brands fa-telegram"></i> Try Bot',
+      "hub.hero.badge": '<i class="fa-solid fa-shield-halved"></i> Verified by Google · minimal permissions',
+      "hub.hero.title": "Your digital office:<br><span>agents that empower your work</span>",
+      "hub.hero.lema": "«Your digital office: specialized agents that empower your work, not replace it.»",
+      "hub.hero.subtext": "Start with one agent that organizes your schedule, data and appointments. Your digital team grows with you, module by module.",
+      "hub.hero.ctaCore": '<i class="fa-solid fa-bolt"></i> View CoreAgent',
+      "hub.hero.ctaTg": '<i class="fa-brands fa-telegram"></i> Try on Telegram',
+      "hub.hero.ctaWa": '<i class="fa-brands fa-whatsapp"></i> WhatsApp',
+      "hub.hero.ctaAgents": '<i class="fa-solid fa-compass"></i> Agents',
+      "hub.agents.heading": "Your digital office, <span>module by module</span>",
+      "hub.agents.sub": "Start with daily operations in CoreAgent and add specialized capabilities at your pace, always under human control.",
+      "hub.card.core.tag1": '<i class="fa-solid fa-bolt"></i> Entry Point · Active',
+      "hub.card.core.tag2": '<i class="fa-solid fa-shield-halved"></i> Verified by Google · minimal scopes',
+      "hub.card.core.head": "Telegram + WhatsApp + Google Workspace in your chat.",
+      "hub.card.core.desc": "Light reception, appointments and CRM in Google Sheets without leaving chat. Manage Calendar, scoped Drive and Gmail sending with your confirmation.",
+      "hub.card.core.li1": '<i class="fa-solid fa-check"></i> Real-time Google Calendar and Google Sheets',
+      "hub.card.core.li2": '<i class="fa-solid fa-check"></i> Scoped Drive (<code>drive.file</code>) &amp; <code>gmail.send</code> with confirmation',
+      "hub.card.core.li3": '<i class="fa-solid fa-check"></i> Reception, voice notes &amp; modular contextual memory',
+      "hub.card.core.btn": 'View CoreAgent <i class="fa-solid fa-arrow-right"></i>',
+      "hub.card.mkt.tag1": '<i class="fa-solid fa-bullhorn"></i> Growth &amp; Content',
+      "hub.card.mkt.tag2": '<i class="fa-solid fa-sparkles"></i> Early Access',
+      "hub.card.mkt.head": "Content and digital presence with human approval (HITL).",
+      "hub.card.mkt.desc": "Drafts posts, scripts and visuals for your business and sends them for your review. Nothing is published without your one-click sign-off.",
+      "hub.card.mkt.li1": '<i class="fa-solid fa-check"></i> Copy, scripts and assets tailored to your brand',
+      "hub.card.mkt.li2": '<i class="fa-solid fa-check"></i> Human-in-the-Loop (HITL) approval before publishing',
+      "hub.card.mkt.li3": '<i class="fa-solid fa-check"></i> Available via guided early access',
+      "hub.card.mkt.btn": '<i class="fa-brands fa-whatsapp"></i> Request Early Access',
+      "hub.card.eva.tag1": '<i class="fa-solid fa-face-smile"></i> Voice &amp; Coaching',
+      "hub.card.eva.tag2": '<i class="fa-solid fa-flask"></i> In the Lab',
+      "hub.card.eva.head": "AI speech and pronunciation practice.",
+      "hub.card.eva.desc": "Interactive speech-practice companion in the browser for families and children, using ephemeral audio and 0 Google scopes. Currently in the lab (not generally available).",
+      "hub.card.eva.li1": '<i class="fa-solid fa-flask"></i> Real-time phonetic practice in the browser',
+      "hub.card.eva.li2": '<i class="fa-solid fa-flask"></i> Playful worlds built around family privacy',
+      "hub.card.eva.li3": '<i class="fa-solid fa-flask"></i> Internal testing phase, not open to general public',
+      "hub.card.eva.btn": '<i class="fa-solid fa-flask"></i> In the Lab',
+      "hub.eco.tag": '<i class="fa-solid fa-network-wired"></i> Unified Architecture',
+      "hub.eco.head": "One tech core. Tailored modules.",
+      "hub.eco.desc": "Silvania.ai decouples artificial intelligence from closed dashboards. Each agent runs with its own privacy model, transparent scopes and specialized workflows on top of a unified execution core.",
+      "hub.eco.m1": "Data Sovereignty",
+      "hub.eco.m2": "Minimal Permissions",
+      "hub.eco.m3": "Child Privacy",
+      "hub.vision.quote": '"Your digital office: specialized agents that empower your work, not replace it."',
+      "hub.vision.sub": "Start with one agent that organizes your schedule, data and appointments. Your digital team grows with you, module by module — without blind automation or reading your private data.",
+      "hub.adv.tag": '<i class="fa-solid fa-compass-drafting"></i> AI Implementation Diagnostic',
+      "hub.adv.head": "Want to see which modules fit your business?",
+      "hub.adv.desc": "In a short 20–30 minute session we map how to organize your schedule, clients, Sheets data and content under human control — no lock-in or hidden fees.",
+      "hub.adv.ctaWa": '<i class="fa-brands fa-whatsapp"></i> Request Diagnostic on WhatsApp',
+      "hub.adv.ctaTg": '<i class="fa-brands fa-telegram"></i> Try CoreAgent First',
+      "social.tag": '<i class="fa-solid fa-satellite-dish"></i> Official Channels &amp; Community',
+      "social.heading": "Connect with the Silvania.ai Ecosystem",
+      "social.desc": "Follow hands-on demos, automation walkthroughs and live updates across our channels.",
+      "social.tgDetail": "News &amp; Demos",
+      "social.badgeOfficial": "Official",
+      "social.badgeDirect": "Direct",
+      "social.liDetail": "B2B Use Cases",
+      "social.xDetail": "News &amp; Threads",
+      "social.ytDetail": "Videos &amp; Demos",
+      "social.ttDetail": "Shorts &amp; AI Tips",
+      "social.fbDetail": "Digital Community",
+      "footer.mkt": "Marketing Studio (Early Access)",
+      "footer.eva": "Eva Agent (In the Lab)",
+      "footer.adv": "AI Advisory",
+      "footer.privacy": "Privacy Policy",
+      "footer.terms": "Terms of Service",
+      "hub.footer.copy": "&copy; 2026 Silvania.ai — Ecosystem of Intelligent Agents. Built with rigor and purpose.",
+      "float.wa": '<i class="fa-brands fa-whatsapp"></i> WhatsApp',
+      "widget.launcher": "🎙️ Talk to Silvania",
+
+      "core.meta.title": "Silvania CoreAgent — Your Digital Office on Telegram & WhatsApp",
+      "core.meta.desc": "Silvania CoreAgent: organize schedule, clients and data in Google Workspace from Telegram and WhatsApp with Google-verified minimal permissions.",
+      "core.nav.how": "How it works",
+      "core.nav.video": "Demo Video",
+      "core.nav.tools": "Tools",
+      "core.nav.security": "Security",
+      "core.nav.hub": '<i class="fa-solid fa-arrow-left"></i> Hub',
+      "core.nav.tryTg": '<i class="fa-brands fa-telegram"></i> Try on Telegram',
+      "core.hero.badge": '<i class="fa-solid fa-shield-halved"></i> Verified by Google · Minimal permissions',
+      "core.hero.title": "Your digital office on <span>Telegram &amp; WhatsApp</span>",
+      "core.hero.lead": "For freelancers and SMBs: your first operational agent in Google Workspace.",
+      "core.hero.desc": "Start organizing schedule, clients, Sheets records and appointments from chat. Operate Calendar, Sheets and scoped Drive without switching apps, and send Gmail messages only with your confirmation.",
+      "core.hero.ctaStart": '<i class="fa-brands fa-telegram"></i> Start on Telegram',
+      "core.hero.ctaWa": '<i class="fa-brands fa-whatsapp"></i> WhatsApp',
+      "core.hero.ctaHow": '<i class="fa-solid fa-arrow-down"></i> How it works',
+      "core.trust.pill": '<i class="fa-solid fa-shield-halved"></i> Verified by Google · Minimal permissions',
+      "core.trust.stmt": "Silvania CoreAgent is verified by Google for Calendar, Sheets, assisted email sending and app-created files in Drive (minimal scopes).",
+      "core.trust.sub": 'You connect via OAuth 2.0. You control what you authorize and can revoke access from your Google Account at any time. <span class="trust-links"><a href="https://silvania.ai/privacy">Privacy Policy</a> · <a href="https://silvania.ai/terms">Terms</a></span>',
+      "core.steps.head": "Real Productivity in <span>3 Steps</span>",
+      "core.steps.sub": "No complex setup. Your assistant ready to work in under 2 minutes.",
+      "core.step1.title": "Start on Telegram",
+      "core.step1.desc": "Open the official bot chat and tap <code>/start</code>. The agent welcomes you and shows its active capabilities.",
+      "core.step2.title": "Connect Google",
+      "core.step2.desc": "Send <code>/auth</code> to generate your official Google OAuth link. Grant only the scoped permissions you choose.",
+      "core.step3.title": "Ask for what you need",
+      "core.step3.desc": 'Send a voice note or text: <em>"Schedule a meeting tomorrow at 10 with David"</em> or <em>"Log this expense in my Finance sheet"</em>.',
+      "core.tools.head": "Real <span>Google Workspace</span> Tools",
+      "core.tools.sub": "Transparent permissions designed to protect your data sovereignty and privacy.",
+      "core.t1.title": "Google Calendar",
+      "core.t1.desc": "Check your daily agenda and create events or appointments with reminders directly via voice or text.",
+      "core.t2.title": "Google Sheets",
+      "core.t2.desc": "Log revenue, expenses, client lists or quotes into your spreadsheets without opening them manually.",
+      "core.t3.title": "Scoped Google Drive",
+      "core.t3.desc": "Upload receipts, photos and notes. The agent only accesses files it creates itself, never your full Drive.",
+      "core.t3.scope": "Scope: drive.file",
+      "core.t4.title": "Assisted Email Sending",
+      "core.t4.desc": "Dictate an email draft and ask Silvania to send it from your Gmail strictly after your confirmation.",
+      "core.t5.title": "Contextual Memory",
+      "core.t5.desc": "Remembers prior agreements, business preferences and working context across conversations.",
+      "core.t5.scope": "Secure SQLite / Cloud Persistence",
+      "core.t6.title": "Modular Skills",
+      "core.t6.desc": "On-demand specialized skills (document analysis, live web lookup and tailored workflows).",
+      "core.t6.scope": "Modular Skills Runtime",
+      "core.sec.title": "Security &amp; Privacy by Design",
+      "core.sec.desc": "Silvania CoreAgent is verified by Google and operates under strict Principle of Least Privilege via official OAuth 2.0.",
+      "core.sec.li1": '<i class="fa-solid fa-check"></i> <strong>YES</strong> manages Calendar events and Sheets under your explicit instruction.',
+      "core.sec.li2": '<i class="fa-solid fa-check"></i> <strong>YES</strong> stores only app-created files in Drive (scoped <code>drive.file</code>).',
+      "core.sec.li3": '<i class="fa-solid fa-check"></i> <strong>YES</strong> sends emails only after your confirmation (<code>gmail.send</code>).',
+      "core.sec.li4": '<i class="fa-solid fa-xmark"></i> <strong>NO</strong> reading your emails or accessing your Gmail inbox.',
+      "core.sec.li5": '<i class="fa-solid fa-xmark"></i> <strong>NO</strong> access to the rest of your personal files in Google Drive.',
+      "core.sec.li6": '<i class="fa-solid fa-check"></i> <strong>Instant revocation:</strong> Disconnect anytime from your Google Account security settings.',
+      "core.vid.badge": '<i class="fa-solid fa-circle-play"></i> Interactive Live Demo',
+      "core.vid.head": 'Silvania CoreAgent <span style="background: linear-gradient(135deg, #10b981, #6366f1); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">in Real Action</span>',
+      "core.vid.sub": "Step-by-step walkthrough across 16 operational use cases: Google Workspace, web research, OCR vision and document analysis. <strong>Click any chapter to jump right to it.</strong>",
+      "core.vid.restart": '<i class="fa-solid fa-arrow-rotate-left"></i> Restart video',
+      "core.vid.chapHeader": '<i class="fa-solid fa-list-ul" style="color: #10b981;"></i> Demo Chapters',
+      "core.vid.chapCount": "16 use cases",
+      "core.vid.jumpTop": '<i class="fa-solid fa-arrow-up"></i> Watch video player',
+      "core.brain.pill": '<i class="fa-solid fa-check-double"></i> Execution on Request',
+      "core.brain.head": "Your operational back-office in <span>Google Workspace</span>",
+      "core.brain.quote": "«We don't ask for another workspace. We work where you already are: chat and Google.»",
+      "core.brain.desc": "Silvania CoreAgent turns voice notes or texts into real actions inside the tools you already use. No extra dashboards to learn: ask in chat and it runs on your account under your permissions.",
+      "core.brain.li1": '<i class="fa-solid fa-check"></i> <strong>Voice, text &amp; files:</strong> Send a voice note between meetings or snap a receipt to log it.',
+      "core.brain.li2": '<i class="fa-solid fa-check"></i> <strong>Inside your Google Workspace:</strong> Events, sheets and folders live in your own account.',
+      "core.brain.li3": '<i class="fa-solid fa-check"></i> <strong>Always under human control:</strong> Sensitive actions like sending an email require your confirmation.',
+      "core.brain.cta": '<i class="fa-brands fa-telegram"></i> Try Silvania CoreAgent',
+      "core.brain.badgeTitle": "CoreAgent Active",
+      "core.faq.head": "Frequently Asked <span>Questions</span>",
+      "core.faq.sub": "Honest answers on workflow, permissions and early access.",
+      "core.faq.q1": "How does it connect to my Google account?",
+      "core.faq.a1": "It uses Google's official OAuth 2.0 flow. Type <code>/auth</code> in the bot, open Google's secure consent screen, and choose the permissions to grant.",
+      "core.faq.q2": "Can Silvania read all my emails or full Drive?",
+      "core.faq.a2": "No. In public production, CoreAgent only uses <code>gmail.send</code> (sending on your confirmation, never reading your inbox) and <code>drive.file</code> (only files created or opened by the app).",
+      "core.faq.q3": "Can I use it for appointments, client sheets and SMB WhatsApp?",
+      "core.faq.a3": "Yes. CoreAgent organizes Calendar slots, client tables and quotes in Sheets, and supports light reception/appointments via Telegram or WhatsApp under human control.",
+      "core.faq.q4": "How do I test the bot or add other modules later?",
+      "core.faq.a4": 'Start directly on Telegram with <code>/start</code> and <code>/auth</code>. If you also want early access to Marketing Studio or a 20–30 min implementation diagnostic for your business, <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20una%20asesor%C3%ADa%20de%20implementaci%C3%B3n%20IA" data-wa-kind="asesoria" target="_blank" rel="noopener noreferrer" style="color: #25D366; text-decoration: underline;">message us on WhatsApp</a>.',
+      "core.faq.q5": "Can I disconnect my account at any time?",
+      "core.faq.a5": "Yes. You can unlink your account via the bot or revoke access in one click from your Google Account security page.",
+      "core.bot.head": "Start with schedule, data and bookings. Your team grows module by module.",
+      "core.bot.sub": "Built for SMBs and freelancers who want real results in Google Workspace without losing human oversight.",
+      "core.bot.diag": '<i class="fa-solid fa-calendar-check"></i> Request AI Diagnostic',
+      "core.footer.copy": "&copy; 2026 Silvania.ai — All rights reserved. Modular AI Agent Architecture."
+    },
+
+    fr: {
+      "hub.meta.title": "Silvania.ai — Votre bureau numérique d'agents IA spécialisés",
+      "hub.meta.desc": "Silvania.ai — Votre bureau numérique : des agents spécialisés qui amplifient votre travail sans le remplacer. Commencez avec CoreAgent sur Telegram, WhatsApp et Google Workspace.",
+      "hub.nav.marketing": "Marketing",
+      "hub.nav.eva": "Eva",
+      "hub.nav.ecosistema": "Écosystème",
+      "hub.nav.vision": "Vision",
+      "hub.nav.channel": "Chaîne Silvania",
+      "hub.nav.tryBot": '<i class="fa-brands fa-telegram"></i> Tester le Bot',
+      "hub.hero.badge": '<i class="fa-solid fa-shield-halved"></i> Vérifié par Google · autorisations minimales',
+      "hub.hero.title": "Votre bureau numérique :<br><span>des agents qui amplifient votre travail</span>",
+      "hub.hero.lema": "« Votre bureau numérique : des agents spécialisés qui amplifient votre travail sans le remplacer. »",
+      "hub.hero.subtext": "Vous commencez avec un agent qui organise votre agenda, vos données et vos rendez-vous. L'équipe numérique grandit avec vous, module par module.",
+      "hub.hero.ctaCore": '<i class="fa-solid fa-bolt"></i> Voir CoreAgent',
+      "hub.hero.ctaTg": '<i class="fa-brands fa-telegram"></i> Tester sur Telegram',
+      "hub.hero.ctaWa": '<i class="fa-brands fa-whatsapp"></i> WhatsApp',
+      "hub.hero.ctaAgents": '<i class="fa-solid fa-compass"></i> Agents',
+      "hub.agents.heading": "Votre bureau numérique, <span>module par module</span>",
+      "hub.agents.sub": "Commencez par la gestion quotidienne avec CoreAgent et ajoutez des modules spécialisés à votre rythme, toujours sous contrôle humain.",
+      "hub.card.core.tag1": '<i class="fa-solid fa-bolt"></i> Porte d\'entrée · Actif',
+      "hub.card.core.tag2": '<i class="fa-solid fa-shield-halved"></i> Vérifié par Google · scopes minimaux',
+      "hub.card.core.head": "Telegram + WhatsApp + Google Workspace dans votre chat.",
+      "hub.card.core.desc": "Accueil léger, rendez-vous et CRM dans Google Sheets sans quitter le chat. Gérez Calendar, Drive restreint et l'envoi d'e-mails avec votre confirmation.",
+      "hub.card.core.li1": '<i class="fa-solid fa-check"></i> Google Calendar et Sheets en temps réel',
+      "hub.card.core.li2": '<i class="fa-solid fa-check"></i> Drive restreint (<code>drive.file</code>) et <code>gmail.send</code> confirmé',
+      "hub.card.core.li3": '<i class="fa-solid fa-check"></i> Accueil client, notes vocales et mémoire modulaire',
+      "hub.card.core.btn": 'Voir CoreAgent <i class="fa-solid fa-arrow-right"></i>',
+      "hub.card.mkt.tag1": '<i class="fa-solid fa-bullhorn"></i> Croissance &amp; Contenu',
+      "hub.card.mkt.tag2": '<i class="fa-solid fa-sparkles"></i> Accès anticipé',
+      "hub.card.mkt.head": "Contenus et visibilité avec validation humaine (HITL).",
+      "hub.card.mkt.desc": "Prépare des brouillons, scripts et visuels pour votre activité et vous les envoie pour validation. Rien n'est publié sans votre accord en un clic.",
+      "hub.card.mkt.li1": '<i class="fa-solid fa-check"></i> Textes, scripts et formats adaptés à votre marque',
+      "hub.card.mkt.li2": '<i class="fa-solid fa-check"></i> Supervision Human-in-the-Loop (HITL) avant publication',
+      "hub.card.mkt.li3": '<i class="fa-solid fa-check"></i> Disponible sur accès anticipé accompagné',
+      "hub.card.mkt.btn": '<i class="fa-brands fa-whatsapp"></i> Demander l\'accès anticipé',
+      "hub.card.eva.tag1": '<i class="fa-solid fa-face-smile"></i> Voix &amp; Orthophonie',
+      "hub.card.eva.tag2": '<i class="fa-solid fa-flask"></i> En laboratoire',
+      "hub.card.eva.head": "Entraînement vocal et phonétique par IA.",
+      "hub.card.eva.desc": "Compagnon interactif d'éveil vocal sur navigateur pour familles et enfants, avec audio éphémère et 0 scope Google. En laboratoire (pas d'ouverture générale).",
+      "hub.card.eva.li1": '<i class="fa-solid fa-flask"></i> Exercices phonétiques en direct dans le navigateur',
+      "hub.card.eva.li2": '<i class="fa-solid fa-flask"></i> Univers ludiques centrés sur la vie privée familiale',
+      "hub.card.eva.li3": '<i class="fa-solid fa-flask"></i> En tests internes, sans ouverture au grand public',
+      "hub.card.eva.btn": '<i class="fa-solid fa-flask"></i> En laboratoire',
+      "hub.eco.tag": '<i class="fa-solid fa-network-wired"></i> Architecture Unifiée',
+      "hub.eco.head": "Un seul noyau technologique. Des modules sur mesure.",
+      "hub.eco.desc": "Silvania.ai libère l'IA des tableaux fermés. Chaque agent applique sa propre confidentialité, des droits transparents et des flux dédiés sur un socle commun.",
+      "hub.eco.m1": "Souveraineté des données",
+      "hub.eco.m2": "Droits minimaux",
+      "hub.eco.m3": "Vie privée enfants",
+      "hub.vision.quote": '"Votre bureau numérique : des agents spécialisés qui amplifient votre travail sans le remplacer."',
+      "hub.vision.sub": "Vous commencez avec un agent qui organise agenda, données et rendez-vous. L'équipe grandit module par module — sans automatismes aveugles ni lecture privée.",
+      "hub.adv.tag": '<i class="fa-solid fa-compass-drafting"></i> Diagnostic d\'implémentation IA',
+      "hub.adv.head": "Envie de voir quels modules conviennent à votre entreprise ?",
+      "hub.adv.desc": "En 20–30 minutes, nous analysons comment structurer agenda, clients, tableaux Sheets et contenus sous contrôle humain — sans engagement.",
+      "hub.adv.ctaWa": '<i class="fa-brands fa-whatsapp"></i> Demander un diagnostic WhatsApp',
+      "hub.adv.ctaTg": '<i class="fa-brands fa-telegram"></i> Tester CoreAgent d\'abord',
+      "social.tag": '<i class="fa-solid fa-satellite-dish"></i> Communauté &amp; Chaînes Officielles',
+      "social.heading": "Connectez-vous à l'écosystème Silvania.ai",
+      "social.desc": "Suivez nos démos pratiques, tutoriels et nouveautés sur nos réseaux officiels.",
+      "social.tgDetail": "Actus &amp; Démos",
+      "social.badgeOfficial": "Officiel",
+      "social.badgeDirect": "Direct",
+      "social.liDetail": "Cas B2B",
+      "social.xDetail": "Actus &amp; Fils",
+      "social.ytDetail": "Vidéos &amp; Démos",
+      "social.ttDetail": "Shorts &amp; Astuces IA",
+      "social.fbDetail": "Communauté",
+      "footer.mkt": "Marketing Studio (Accès anticipé)",
+      "footer.eva": "Eva Agent (En laboratoire)",
+      "footer.adv": "Conseil IA",
+      "footer.privacy": "Confidentialité",
+      "footer.terms": "Conditions",
+      "hub.footer.copy": "&copy; 2026 Silvania.ai — Écosystème d'agents intelligents. Conçu avec rigueur.",
+      "float.wa": '<i class="fa-brands fa-whatsapp"></i> WhatsApp',
+      "widget.launcher": "🎙️ Parler à Silvania",
+
+      "core.meta.title": "Silvania CoreAgent — Votre bureau numérique sur Telegram & WhatsApp",
+      "core.meta.desc": "Silvania CoreAgent : organisez agenda, clients et données Google Workspace depuis Telegram et WhatsApp avec autorisations minimales vérifiées.",
+      "core.nav.how": "Fonctionnement",
+      "core.nav.video": "Vidéo Démo",
+      "core.nav.tools": "Outils",
+      "core.nav.security": "Sécurité",
+      "core.nav.hub": '<i class="fa-solid fa-arrow-left"></i> Hub',
+      "core.nav.tryTg": '<i class="fa-brands fa-telegram"></i> Tester sur Telegram',
+      "core.hero.badge": '<i class="fa-solid fa-shield-halved"></i> Vérifié par Google · Autorisations minimales',
+      "core.hero.title": "Votre bureau numérique sur <span>Telegram &amp; WhatsApp</span>",
+      "core.hero.lead": "Pour indépendants et PME : votre premier agent opérationnel sur Google Workspace.",
+      "core.hero.desc": "Organisez agenda, clients, tableaux Sheets et rendez-vous depuis le chat. Pilotez Calendar, Sheets et Drive restreint sans changer d'outils, et envoyez vos e-mails Gmail uniquement après confirmation.",
+      "core.hero.ctaStart": '<i class="fa-brands fa-telegram"></i> Démarrer sur Telegram',
+      "core.hero.ctaWa": '<i class="fa-brands fa-whatsapp"></i> WhatsApp',
+      "core.hero.ctaHow": '<i class="fa-solid fa-arrow-down"></i> Comment ça marche',
+      "core.trust.pill": '<i class="fa-solid fa-shield-halved"></i> Vérifié par Google · Autorisations minimales',
+      "core.trust.stmt": "Silvania CoreAgent est vérifié par Google pour Calendar, Sheets, l'envoi assisté d'e-mails et les fichiers créés par l'application dans Drive.",
+      "core.trust.sub": 'Connexion via OAuth 2.0 officiel. Vous contrôlez les autorisations et pouvez révoquer l\'accès à tout moment depuis votre compte Google. <span class="trust-links"><a href="https://silvania.ai/privacy">Confidentialité</a> · <a href="https://silvania.ai/terms">Conditions</a></span>',
+      "core.steps.head": "Productivité réelle en <span>3 étapes</span>",
+      "core.steps.sub": "Sans configuration complexe. Votre assistant est prêt en moins de 2 minutes.",
+      "core.step1.title": "Démarrez sur Telegram",
+      "core.step1.desc": "Ouvrez le chat du bot officiel et envoyez <code>/start</code>. L'agent vous présente ses fonctions actives.",
+      "core.step2.title": "Connectez Google",
+      "core.step2.desc": "Tapez <code>/auth</code> pour recevoir votre lien officiel Google OAuth. Accordez uniquement les accès voulus.",
+      "core.step3.title": "Demandez en langage naturel",
+      "core.step3.desc": 'Envoyez un vocal ou un message : <em>"Planifie une réunion demain à 10h avec David"</em> ou <em>"Ajoute cette dépense dans Finances"</em>.',
+      "core.tools.head": "De vrais outils <span>Google Workspace</span>",
+      "core.tools.sub": "Des droits transparents pensés pour protéger la souveraineté de vos données.",
+      "core.t1.title": "Google Calendar",
+      "core.t1.desc": "Consultez votre agenda et planifiez réunions ou rendez-vous avec rappels par voix ou texte.",
+      "core.t2.title": "Google Sheets",
+      "core.t2.desc": "Enregistrez revenus, dépenses, fiches clients ou devis dans vos feuilles sans les ouvrir à la main.",
+      "core.t3.title": "Google Drive restreint",
+      "core.t3.desc": "Enregistrez factures, photos et notes. L'agent n'accède qu'aux fichiers qu'il crée, jamais à tout votre Drive.",
+      "core.t3.scope": "Scope : drive.file",
+      "core.t4.title": "Envoi assisté d'e-mails",
+      "core.t4.desc": "Dictez un brouillon d'e-mail et demandez l'envoi via Gmail uniquement après votre validation.",
+      "core.t5.title": "Mémoire contextuelle",
+      "core.t5.desc": "Retient vos accords, consignes métier et contexte de travail d'une conversation à l'autre.",
+      "core.t5.scope": "Persistance sécurisée SQLite / Cloud",
+      "core.t6.title": "Compétences modulaires",
+      "core.t6.desc": "Activation à la demande de capacités spécialisées (analyse de documents, recherche web en direct, flux).",
+      "core.t6.scope": "Moteur Skills Modulaire",
+      "core.sec.title": "Sécurité et confidentialité dès la conception",
+      "core.sec.desc": "Silvania CoreAgent est vérifié par Google selon le principe du moindre privilège via OAuth 2.0 officiel.",
+      "core.sec.li1": '<i class="fa-solid fa-check"></i> <strong>OUI</strong> gère Calendar et Sheets uniquement à votre demande.',
+      "core.sec.li2": '<i class="fa-solid fa-check"></i> <strong>OUI</strong> stocke dans Drive uniquement les fichiers créés par l\'app (<code>drive.file</code>).',
+      "core.sec.li3": '<i class="fa-solid fa-check"></i> <strong>OUI</strong> envoie des e-mails uniquement avec votre confirmation (<code>gmail.send</code>).',
+      "core.sec.li4": '<i class="fa-solid fa-xmark"></i> <strong>NON</strong> ne lit pas vos e-mails et n\'accède pas à votre boîte Gmail.',
+      "core.sec.li5": '<i class="fa-solid fa-xmark"></i> <strong>NON</strong> n\'a pas accès au reste de vos documents personnels sur Drive.',
+      "core.sec.li6": '<i class="fa-solid fa-check"></i> <strong>Révocation immédiate :</strong> déconnectez l\'accès à tout moment depuis votre compte Google.',
+      "core.vid.badge": '<i class="fa-solid fa-circle-play"></i> Démonstration interactive',
+      "core.vid.head": 'Silvania CoreAgent <span style="background: linear-gradient(135deg, #10b981, #6366f1); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">en action réelle</span>',
+      "core.vid.sub": "Parcours guidé sur 16 cas d'usage concrets : Google Workspace, recherche web, vision OCR et analyse PDF. <strong>Cliquez sur un chapitre pour y accéder.</strong>",
+      "core.vid.restart": '<i class="fa-solid fa-arrow-rotate-left"></i> Redémarrer la vidéo',
+      "core.vid.chapHeader": '<i class="fa-solid fa-list-ul" style="color: #10b981;"></i> Chapitres de la démo',
+      "core.vid.chapCount": "16 cas d'usage",
+      "core.vid.jumpTop": '<i class="fa-solid fa-arrow-up"></i> Voir la vidéo',
+      "core.brain.pill": '<i class="fa-solid fa-check-double"></i> Exécution sur demande',
+      "core.brain.head": "Votre secrétariat opérationnel sur <span>Google Workspace</span>",
+      "core.brain.quote": "« Nous n'imposons aucun nouvel outil. Nous travaillons là où vous êtes déjà : le chat et Google. »",
+      "core.brain.desc": "Silvania CoreAgent transforme vos messages vocaux ou écrits en actions réelles dans vos outils quotidiens, directement sur votre compte et sous vos autorisations.",
+      "core.brain.li1": '<i class="fa-solid fa-check"></i> <strong>Voix, texte et fichiers :</strong> envoyez une note vocale entre deux rendez-vous ou la photo d\'un reçu.',
+      "core.brain.li2": '<i class="fa-solid fa-check"></i> <strong>Dans votre Google Workspace :</strong> événements, tableaux et dossiers restent chez vous.',
+      "core.brain.li3": '<i class="fa-solid fa-check"></i> <strong>Contrôle humain permanent :</strong> chaque action sensible (envoi d\'e-mail) demande votre feu vert.',
+      "core.brain.cta": '<i class="fa-brands fa-telegram"></i> Tester Silvania CoreAgent',
+      "core.brain.badgeTitle": "CoreAgent Actif",
+      "core.faq.head": "Questions <span>fréquentes</span>",
+      "core.faq.sub": "Réponses honnêtes sur le fonctionnement, la confidentialité et l'accès.",
+      "core.faq.q1": "Comment le connecter à mon compte Google ?",
+      "core.faq.a1": "Via le protocole officiel Google OAuth 2.0. Écrivez <code>/auth</code> dans le bot pour recevoir le lien sécurisé Google et choisir votre compte.",
+      "core.faq.q2": "Silvania peut-elle lire tous mes e-mails ou tout mon Drive ?",
+      "core.faq.a2": "Non. En production publique, l'agent n'utilise que <code>gmail.send</code> (envoi après votre accord, sans lecture de boîte) et <code>drive.file</code> (uniquement les fichiers créés par l'application).",
+      "core.faq.q3": "Puis-je l'utiliser pour les rendez-vous, clients et WhatsApp de ma PME ?",
+      "core.faq.a3": "Oui. CoreAgent gère vos créneaux Calendar, tableaux clients et devis sur Sheets, ainsi que l'accueil léger et la prise de rendez-vous par Telegram ou WhatsApp.",
+      "core.faq.q4": "Comment tester le bot ou ajouter d'autres modules ensuite ?",
+      "core.faq.a4": 'Démarrez sur Telegram avec <code>/start</code> et <code>/auth</code>. Pour un accès anticipé à Marketing Studio ou un diagnostic de 20–30 min, <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20una%20asesor%C3%ADa%20de%20implementaci%C3%B3n%20IA" data-wa-kind="asesoria" target="_blank" rel="noopener noreferrer" style="color: #25D366; text-decoration: underline;">écrivez-nous sur WhatsApp</a>.',
+      "core.faq.q5": "Puis-je révoquer l'accès à tout moment ?",
+      "core.faq.a5": "Oui, directement depuis le bot ou en un clic dans les paramètres de sécurité de votre compte Google.",
+      "core.bot.head": "Commencez par l'agenda, les données et les rendez-vous. L'équipe grandit module par module.",
+      "core.bot.sub": "Conçu pour les PME et indépendants qui veulent des résultats dans Google Workspace en gardant la main.",
+      "core.bot.diag": '<i class="fa-solid fa-calendar-check"></i> Demander un diagnostic IA',
+      "core.footer.copy": "&copy; 2026 Silvania.ai — Tous droits réservés. Architecture modulaire d'agents IA."
+    },
+
+    de: {
+      "hub.meta.title": "Silvania.ai — Ihr digitales Büro mit spezialisierten KI-Agenten",
+      "hub.meta.desc": "Silvania.ai — Ihr digitales Büro: spezialisierte Agenten, die Ihre Arbeit stärken statt ersetzen. Starten Sie mit CoreAgent in Telegram, WhatsApp und Google Workspace.",
+      "hub.nav.marketing": "Marketing",
+      "hub.nav.eva": "Eva",
+      "hub.nav.ecosistema": "Ökosystem",
+      "hub.nav.vision": "Vision",
+      "hub.nav.channel": "Silvania-Kanal",
+      "hub.nav.tryBot": '<i class="fa-brands fa-telegram"></i> Bot testen',
+      "hub.hero.badge": '<i class="fa-solid fa-shield-halved"></i> Von Google verifiziert · minimale Berechtigungen',
+      "hub.hero.title": "Ihr digitales Büro:<br><span>Agenten, die Ihre Arbeit stärken</span>",
+      "hub.hero.lema": "«Ihr digitales Büro: spezialisierte Agenten, die Ihre Arbeit stärken, nicht ersetzen.»",
+      "hub.hero.subtext": "Sie starten mit einem Agenten, der Termine, Daten und Buchungen ordnet. Ihr digitales Team wächst Modul für Modul mit Ihnen.",
+      "hub.hero.ctaCore": '<i class="fa-solid fa-bolt"></i> CoreAgent ansehen',
+      "hub.hero.ctaTg": '<i class="fa-brands fa-telegram"></i> In Telegram testen',
+      "hub.hero.ctaWa": '<i class="fa-brands fa-whatsapp"></i> WhatsApp',
+      "hub.hero.ctaAgents": '<i class="fa-solid fa-compass"></i> Agenten',
+      "hub.agents.heading": "Ihr digitales Büro, <span>Modul für Modul</span>",
+      "hub.agents.sub": "Beginnen Sie im Alltag mit CoreAgent und ergänzen Sie spezialisierte Module in Ihrem Tempo – immer unter menschlicher Kontrolle.",
+      "hub.card.core.tag1": '<i class="fa-solid fa-bolt"></i> Einstiegspunkt · Aktiv',
+      "hub.card.core.tag2": '<i class="fa-solid fa-shield-halved"></i> Google-verifiziert · minimale Scopes',
+      "hub.card.core.head": "Telegram + WhatsApp + Google Workspace direkt im Chat.",
+      "hub.card.core.desc": "Schlanker Empfang, Terminbuchung und leichtes CRM in Google Sheets direkt aus dem Chat. Calendar, begrenztes Drive und E-Mail-Versand nur nach Freigabe.",
+      "hub.card.core.li1": '<i class="fa-solid fa-check"></i> Google Calendar &amp; Sheets in Echtzeit',
+      "hub.card.core.li2": '<i class="fa-solid fa-check"></i> Begrenztes Drive (<code>drive.file</code>) &amp; bestätigtes <code>gmail.send</code>',
+      "hub.card.core.li3": '<i class="fa-solid fa-check"></i> Empfang, Sprachnachrichten &amp; modulares Gedächtnis',
+      "hub.card.core.btn": 'CoreAgent öffnen <i class="fa-solid fa-arrow-right"></i>',
+      "hub.card.mkt.tag1": '<i class="fa-solid fa-bullhorn"></i> Wachstum &amp; Content',
+      "hub.card.mkt.tag2": '<i class="fa-solid fa-sparkles"></i> Früher Zugang',
+      "hub.card.mkt.head": "Content &amp; Präsenz mit menschlicher Freigabe (HITL).",
+      "hub.card.mkt.desc": "Erstellt Entwürfe, Skripte und Beiträge für Ihr Unternehmen und sendet sie zur Prüfung. Nichts geht ohne Ihren Ein-Klick-Check online.",
+      "hub.card.mkt.li1": '<i class="fa-solid fa-check"></i> Texte, Skripte und Assets passend zu Ihrer Marke',
+      "hub.card.mkt.li2": '<i class="fa-solid fa-check"></i> Human-in-the-Loop (HITL) vor jeder Veröffentlichung',
+      "hub.card.mkt.li3": '<i class="fa-solid fa-check"></i> Im begleiteten Early Access verfügbar',
+      "hub.card.mkt.btn": '<i class="fa-brands fa-whatsapp"></i> Early Access anfragen',
+      "hub.card.eva.tag1": '<i class="fa-solid fa-face-smile"></i> Sprache &amp; Training',
+      "hub.card.eva.tag2": '<i class="fa-solid fa-flask"></i> Im Labor',
+      "hub.card.eva.head": "KI-gestütztes Stimm- und Aussprachetraining.",
+      "hub.card.eva.desc": "Interaktiver Browser-Begleiter für Familien und Kinder mit flüchtigem Audio und 0 Google-Scopes. Derzeit im Labor (noch nicht allgemein geöffnet).",
+      "hub.card.eva.li1": '<i class="fa-solid fa-flask"></i> Echtzeit-Ausspracheübung direkt im Browser',
+      "hub.card.eva.li2": '<i class="fa-solid fa-flask"></i> Spielerische Welten mit starkem Datenschutz',
+      "hub.card.eva.li3": '<i class="fa-solid fa-flask"></i> Interne Testphase, noch keine öffentliche Freigabe',
+      "hub.card.eva.btn": '<i class="fa-solid fa-flask"></i> Im Labor',
+      "hub.eco.tag": '<i class="fa-solid fa-network-wired"></i> Einheitliche Architektur',
+      "hub.eco.head": "Ein Technologie-Kern. Passgenaue Module.",
+      "hub.eco.desc": "Silvania.ai löst KI aus geschlossenen Oberflächen. Jeder Agent arbeitet mit eigenem Datenschutzmodell, transparenten Rechten und klaren Abläufen.",
+      "hub.eco.m1": "Datensouveränität",
+      "hub.eco.m2": "Minimale Rechte",
+      "hub.eco.m3": "Kinderschutz lokal",
+      "hub.vision.quote": '"Ihr digitales Büro: spezialisierte Agenten, die Ihre Arbeit stärken, nicht ersetzen."',
+      "hub.vision.sub": "Sie starten mit einem Agenten für Termine, Daten und Buchungen. Ihr digitales Team wächst Modul für Modul — ehrlich, ohne blinde Automatik.",
+      "hub.adv.tag": '<i class="fa-solid fa-compass-drafting"></i> KI-Implementierungsberatung',
+      "hub.adv.head": "Prüfen, welche Module zu Ihrem Betrieb passen?",
+      "hub.adv.desc": "In einem kurzen 20–30-Minuten-Gespräch zeigen wir, wie Sie Termine, Kunden, Sheets-Daten und Content unter menschlicher Kontrolle strukturieren – unverbindlich.",
+      "hub.adv.ctaWa": '<i class="fa-brands fa-whatsapp"></i> Beratung per WhatsApp anfragen',
+      "hub.adv.ctaTg": '<i class="fa-brands fa-telegram"></i> CoreAgent zuerst testen',
+      "social.tag": '<i class="fa-solid fa-satellite-dish"></i> Community &amp; Offizielle Kanäle',
+      "social.heading": "Mit dem Silvania.ai-Ökosystem verbinden",
+      "social.desc": "Verfolgen Sie Praxis-Demos, Automatisierungs-Guides und Live-Updates über unsere Kanäle.",
+      "social.tgDetail": "News &amp; Demos",
+      "social.badgeOfficial": "Offiziell",
+      "social.badgeDirect": "Direkt",
+      "social.liDetail": "B2B-Beispiele",
+      "social.xDetail": "News &amp; Threads",
+      "social.ytDetail": "Videos &amp; Demos",
+      "social.ttDetail": "Shorts &amp; KI-Tipps",
+      "social.fbDetail": "Community",
+      "footer.mkt": "Marketing Studio (Früher Zugang)",
+      "footer.eva": "Eva Agent (Im Labor)",
+      "footer.adv": "KI-Beratung",
+      "footer.privacy": "Datenschutz",
+      "footer.terms": "Nutzungsbedingungen",
+      "hub.footer.copy": "&copy; 2026 Silvania.ai — Ökosystem intelligenter Agenten. Mit Präzision entwickelt.",
+      "float.wa": '<i class="fa-brands fa-whatsapp"></i> WhatsApp',
+      "widget.launcher": "🎙️ Mit Silvania sprechen",
+
+      "core.meta.title": "Silvania CoreAgent — Ihr digitales Büro in Telegram & WhatsApp",
+      "core.meta.desc": "Silvania CoreAgent: Termine, Kunden und Daten in Google Workspace über Telegram und WhatsApp verwalten – mit Google-geprüften Minimalrechten.",
+      "core.nav.how": "Ablauf",
+      "core.nav.video": "Demo-Video",
+      "core.nav.tools": "Tools",
+      "core.nav.security": "Sicherheit",
+      "core.nav.hub": '<i class="fa-solid fa-arrow-left"></i> Hub',
+      "core.nav.tryTg": '<i class="fa-brands fa-telegram"></i> In Telegram testen',
+      "core.hero.badge": '<i class="fa-solid fa-shield-halved"></i> Von Google verifiziert · Minimale Rechte',
+      "core.hero.title": "Ihr digitales Büro in <span>Telegram &amp; WhatsApp</span>",
+      "core.hero.lead": "Für Selbstständige & KMU: Ihr erster operativer KI-Agent für Google Workspace.",
+      "core.hero.desc": "Ordnen Sie Termine, Kunden, Sheets-Listen und Buchungen direkt im Chat. Nutzen Sie Calendar, Sheets und begrenztes Drive weiter wie gewohnt – E-Mails werden erst nach Ihrer Freigabe gesendet.",
+      "core.hero.ctaStart": '<i class="fa-brands fa-telegram"></i> In Telegram starten',
+      "core.hero.ctaWa": '<i class="fa-brands fa-whatsapp"></i> WhatsApp',
+      "core.hero.ctaHow": '<i class="fa-solid fa-arrow-down"></i> So funktioniert\'s',
+      "core.trust.pill": '<i class="fa-solid fa-shield-halved"></i> Von Google verifiziert · Minimale Rechte',
+      "core.trust.stmt": "Silvania CoreAgent ist von Google für Calendar, Sheets, bestätigten E-Mail-Versand und App-eigene Dateien in Drive (minimale Scopes) verifiziert.",
+      "core.trust.sub": 'Anmeldung per offiziellem OAuth 2.0. Sie behalten volle Kontrolle und können den Zugriff jederzeit in Ihrem Google-Konto widerrufen. <span class="trust-links"><a href="https://silvania.ai/privacy">Datenschutz</a> · <a href="https://silvania.ai/terms">Bedingungen</a></span>',
+      "core.steps.head": "Echte Produktivität in <span>3 Schritten</span>",
+      "core.steps.sub": "Ohne komplexe Einrichtung. In unter 2 Minuten einsatzbereit.",
+      "core.step1.title": "In Telegram starten",
+      "core.step1.desc": "Öffnen Sie den offiziellen Bot-Chat und tippen Sie <code>/start</code>. Der Agent stellt seine aktiven Funktionen vor.",
+      "core.step2.title": "Google verbinden",
+      "core.step2.desc": "Mit <code>/auth</code> erhalten Sie den offiziellen Google-OAuth-Link und erteilen nur die gewünschten Minimalrechte.",
+      "core.step3.title": "Einfach anfragen",
+      "core.step3.desc": 'Per Sprache oder Text: <em>"Plane morgen um 10 Uhr einen Termin mit David"</em> oder <em>"Trage diese Ausgabe in Finanzen ein"</em>.',
+      "core.tools.head": "Echte <span>Google Workspace</span>-Tools",
+      "core.tools.sub": "Transparente Berechtigungen für maximale Datensouveränität.",
+      "core.t1.title": "Google Calendar",
+      "core.t1.desc": "Prüfen Sie Ihren Tagesplan und erstellen Sie Termine inklusive Erinnerungen per Sprache oder Chat.",
+      "core.t2.title": "Google Sheets",
+      "core.t2.desc": "Erfassen Sie Einnahmen, Ausgaben, Kundendaten oder Angebote direkt in Ihren Tabellen.",
+      "core.t3.title": "Begrenztes Google Drive",
+      "core.t3.desc": "Legen Sie Belege, Fotos und Notizen ab. Der Agent sieht nur selbst erstellte Dateien, niemals Ihr gesamtes Drive.",
+      "core.t3.scope": "Scope: drive.file",
+      "core.t4.title": "Bestätigter E-Mail-Versand",
+      "core.t4.desc": "Diktieren Sie einen Entwurf – der Versand über Gmail erfolgt ausschließlich nach Ihrer ausdrücklichen Freigabe.",
+      "core.t5.title": "Kontextgedächtnis",
+      "core.t5.desc": "Merkt sich Absprachen, Arbeitsregeln und Ihren Unternehmenskontext über Gespräche hinweg.",
+      "core.t5.scope": "Sichere SQLite / Cloud-Speicherung",
+      "core.t6.title": "Modulare Skills",
+      "core.t6.desc": "Bedarfsweise ladbare Fähigkeiten (Dokumentenanalyse, Live-Webrecherche und Automatisierungen).",
+      "core.t6.scope": "Modulare Skills Runtime",
+      "core.sec.title": "Sicherheit &amp; Datenschutz ab Werk",
+      "core.sec.desc": "Silvania CoreAgent ist Google-verifiziert und arbeitet strikt nach dem Prinzip minimaler Rechte via OAuth 2.0.",
+      "core.sec.li1": '<i class="fa-solid fa-check"></i> <strong>JA</strong> verwaltet Calendar-Termine und Sheets auf Ihren Wunsch.',
+      "core.sec.li2": '<i class="fa-solid fa-check"></i> <strong>JA</strong> speichert nur App-eigene Dateien in Drive (<code>drive.file</code>).',
+      "core.sec.li3": '<i class="fa-solid fa-check"></i> <strong>JA</strong> sendet E-Mails nur nach Ihrer Bestätigung (<code>gmail.send</code>).',
+      "core.sec.li4": '<i class="fa-solid fa-xmark"></i> <strong>NEIN</strong> liest keine E-Mails und hat keinen Zugriff auf Ihren Posteingang.',
+      "core.sec.li5": '<i class="fa-solid fa-xmark"></i> <strong>NEIN</strong> greift nicht auf Ihre übrigen persönlichen Drive-Dateien zu.',
+      "core.sec.li6": '<i class="fa-solid fa-check"></i> <strong>Sofort widerrufbar:</strong> jederzeit per Klick im Google-Konto trennen.',
+      "core.vid.badge": '<i class="fa-solid fa-circle-play"></i> Interaktive Live-Demo',
+      "core.vid.head": 'Silvania CoreAgent <span style="background: linear-gradient(135deg, #10b981, #6366f1); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">im Praxiseinsatz</span>',
+      "core.vid.sub": "Geführter Rundgang durch 16 reale Anwendungsfälle: Google Workspace, Web-Recherche, OCR-Vision und PDF-Analyse. <strong>Klicken Sie auf ein Kapitel.</strong>",
+      "core.vid.restart": '<i class="fa-solid fa-arrow-rotate-left"></i> Video neu starten',
+      "core.vid.chapHeader": '<i class="fa-solid fa-list-ul" style="color: #10b981;"></i> Demo-Kapitel',
+      "core.vid.chapCount": "16 Anwendungsfälle",
+      "core.vid.jumpTop": '<i class="fa-solid fa-arrow-up"></i> Zum Videoplayer',
+      "core.brain.pill": '<i class="fa-solid fa-check-double"></i> Ausführung auf Abruf',
+      "core.brain.head": "Ihr digitales Sekretariat für <span>Google Workspace</span>",
+      "core.brain.quote": "«Kein neues Dashboard nötig. Wir arbeiten dort, wo Sie schon sind: Chat und Google.»",
+      "core.brain.desc": "Silvania CoreAgent wandelt Sprach- und Textnachrichten direkt in Aktionen innerhalb Ihres bestehenden Google-Kontos um – genau im Rahmen Ihrer Rechte.",
+      "core.brain.li1": '<i class="fa-solid fa-check"></i> <strong>Sprache, Text &amp; Dateien:</strong> Sprachnotiz zwischen Terminen oder Belegfoto direkt verbuchen.',
+      "core.brain.li2": '<i class="fa-solid fa-check"></i> <strong>In Ihrem eigenen Google Workspace:</strong> Termine, Tabellen und Ordner bleiben bei Ihnen.',
+      "core.brain.li3": '<i class="fa-solid fa-check"></i> <strong>Menschliche Kontrolle:</strong> Kritische Schritte wie E-Mail-Versand erfordern Ihre Freigabe.',
+      "core.brain.cta": '<i class="fa-brands fa-telegram"></i> Silvania CoreAgent testen',
+      "core.brain.badgeTitle": "CoreAgent Aktiv",
+      "core.faq.head": "Häufige <span>Fragen</span>",
+      "core.faq.sub": "Klare Antworten zu Funktion, Datenschutz und frühem Zugang.",
+      "core.faq.q1": "Wie verbinde ich mein Google-Konto?",
+      "core.faq.a1": "Über Googles offizielles OAuth 2.0-Verfahren. Schreiben Sie <code>/auth</code> im Bot und bestätigen Sie die gewünschten Rechte direkt bei Google.",
+      "core.faq.q2": "Kann Silvania meine E-Mails oder mein ganzes Drive lesen?",
+      "core.faq.a2": "Nein. In der öffentlichen Produktion nutzt CoreAgent nur <code>gmail.send</code> (Versand erst nach Freigabe, kein Lesen des Posteingangs) und <code>drive.file</code> (nur App-erstellte Dateien).",
+      "core.faq.q3": "Eignet es sich für Termine, Kundenlisten und KMU-WhatsApp?",
+      "core.faq.a3": "Ja. CoreAgent koordiniert Calendar-Zeiten, Kundentabellen und Angebote in Sheets und unterstützt leichten Empfang per Telegram oder WhatsApp unter menschlicher Kontrolle.",
+      "core.faq.q4": "Wie teste ich den Bot oder ergänze weitere Module?",
+      "core.faq.a4": 'Starten Sie in Telegram mit <code>/start</code> und <code>/auth</code>. Für Early Access zu Marketing Studio oder ein 20–30-Minuten-Erstgespräch <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20una%20asesor%C3%ADa%20de%20implementaci%C3%B3n%20IA" data-wa-kind="asesoria" target="_blank" rel="noopener noreferrer" style="color: #25D366; text-decoration: underline;">schreiben Sie uns auf WhatsApp</a>.',
+      "core.faq.q5": "Kann ich die Verbindung jederzeit trennen?",
+      "core.faq.a5": "Ja, direkt über den Bot oder mit einem Klick in den Sicherheitseinstellungen Ihres Google-Kontos.",
+      "core.bot.head": "Starten Sie mit Kalender, Daten und Terminen. Ihr Team wächst Modul für Modul.",
+      "core.bot.sub": "Für KMU und Selbstständige, die echte Ergebnisse in Google Workspace wollen – bei voller Kontrolle.",
+      "core.bot.diag": '<i class="fa-solid fa-calendar-check"></i> KI-Diagnose anfragen',
+      "core.footer.copy": "&copy; 2026 Silvania.ai — Alle Rechte vorbehalten. Modulare KI-Agenten-Architektur."
+    }
+  };
+
+  var baselines = { text: {}, html: {} };
+  var metaEs = {
+    title: document.title,
+    desc: "",
+    ogTitle: "",
+    ogDesc: ""
+  };
+
+  function captureEsBaselines() {
+    var descEl = document.querySelector('meta[name="description"]');
+    var ogTitleEl = document.querySelector('meta[property="og:title"]');
+    var ogDescEl = document.querySelector('meta[property="og:description"]');
+    metaEs.desc = descEl ? descEl.getAttribute("content") || "" : "";
+    metaEs.ogTitle = ogTitleEl ? ogTitleEl.getAttribute("content") || "" : "";
+    metaEs.ogDesc = ogDescEl ? ogDescEl.getAttribute("content") || "" : "";
+
+    var els = document.querySelectorAll("[data-i18n]");
+    for (var i = 0; i < els.length; i++) {
+      var k = els[i].getAttribute("data-i18n");
+      if (k && baselines.text[k] === undefined) {
+        baselines.text[k] = els[i].textContent;
+      }
+    }
+    var htmlEls = document.querySelectorAll("[data-i18n-html]");
+    for (var j = 0; j < htmlEls.length; j++) {
+      var hk = htmlEls[j].getAttribute("data-i18n-html");
+      if (hk && baselines.html[hk] === undefined) {
+        baselines.html[hk] = htmlEls[j].innerHTML;
+      }
+    }
+    var botEls = document.querySelectorAll("[data-i18n-bot-open]");
+    for (var b = 0; b < botEls.length; b++) {
+      if (baselines.html["__bot_open_" + b] === undefined) {
+        baselines.html["__bot_open_" + b] = botEls[b].innerHTML;
+      }
+    }
+  }
+
+  function detectInitialLang() {
+    try {
+      var urlParams = new URLSearchParams(window.location.search);
+      var qLang = (urlParams.get("lang") || "").trim().toLowerCase().slice(0, 2);
+      if (SUPPORTED.indexOf(qLang) !== -1) return qLang;
+    } catch (e) {}
+    try {
+      var saved = (window.localStorage && window.localStorage.getItem(STORAGE_KEY) || "").toLowerCase();
+      if (SUPPORTED.indexOf(saved) !== -1) return saved;
+    } catch (e) {}
+    return "es";
+  }
+
+  function updateWhatsAppLinks(lang) {
+    var links = document.querySelectorAll("a[data-wa-kind]");
+    for (var i = 0; i < links.length; i++) {
+      var kind = links[i].getAttribute("data-wa-kind");
+      var msgMap = WA_MESSAGES[kind];
+      if (!msgMap) continue;
+      var msg = msgMap[lang] || msgMap.es;
+      try {
+        var u = new URL(links[i].href);
+        u.searchParams.set("text", msg);
+        links[i].href = u.toString();
+      } catch (e) {}
+    }
+  }
+
+  function updateWidgetLauncher(lang) {
+    var launcher = document.getElementById("silvania-launcher");
+    if (!launcher) return false;
+    var spans = launcher.querySelectorAll("span");
+    var labelSpan = spans.length >= 2 ? spans[1] : null;
+    if (!labelSpan) return false;
+    if (baselines.text["__widget_launcher"] === undefined) {
+      baselines.text["__widget_launcher"] = labelSpan.textContent;
+    }
+    if (lang === "es") {
+      labelSpan.textContent = baselines.text["__widget_launcher"];
+    } else if (TRANSLATIONS[lang] && TRANSLATIONS[lang]["widget.launcher"]) {
+      labelSpan.textContent = TRANSLATIONS[lang]["widget.launcher"];
+    }
+    return true;
+  }
+
+  function applyLanguage(lang) {
+    if (SUPPORTED.indexOf(lang) === -1) lang = "es";
+    try {
+      if (window.localStorage) window.localStorage.setItem(STORAGE_KEY, lang);
+    } catch (e) {}
+
+    document.documentElement.lang = lang;
+
+    var pagePrefix = document.body && document.body.getAttribute("data-i18n-page");
+    var dict = lang === "es" ? null : TRANSLATIONS[lang];
+
+    if (pagePrefix && dict && dict[pagePrefix + ".meta.title"]) {
+      document.title = dict[pagePrefix + ".meta.title"];
+    } else {
+      document.title = metaEs.title;
+    }
+
+    var descEl = document.querySelector('meta[name="description"]');
+    var ogTitleEl = document.querySelector('meta[property="og:title"]');
+    var ogDescEl = document.querySelector('meta[property="og:description"]');
+    if (descEl) descEl.setAttribute("content", (pagePrefix && dict && dict[pagePrefix + ".meta.desc"]) || metaEs.desc);
+    if (ogTitleEl) ogTitleEl.setAttribute("content", (pagePrefix && dict && dict[pagePrefix + ".meta.title"]) || metaEs.ogTitle);
+    if (ogDescEl) ogDescEl.setAttribute("content", (pagePrefix && dict && dict[pagePrefix + ".meta.desc"]) || metaEs.ogDesc);
+
+    var els = document.querySelectorAll("[data-i18n]");
+    for (var i = 0; i < els.length; i++) {
+      var k = els[i].getAttribute("data-i18n");
+      if (!k) continue;
+      els[i].textContent = (dict && dict[k]) || baselines.text[k] || els[i].textContent;
+    }
+
+    var htmlEls = document.querySelectorAll("[data-i18n-html]");
+    for (var j = 0; j < htmlEls.length; j++) {
+      var hk = htmlEls[j].getAttribute("data-i18n-html");
+      if (!hk) continue;
+      htmlEls[j].innerHTML = (dict && dict[hk]) || baselines.html[hk] || htmlEls[j].innerHTML;
+    }
+
+    var botEls = document.querySelectorAll("[data-i18n-bot-open]");
+    for (var b = 0; b < botEls.length; b++) {
+      if (lang === "es") {
+        if (baselines.html["__bot_open_" + b]) botEls[b].innerHTML = baselines.html["__bot_open_" + b];
+      } else {
+        var href = botEls[b].getAttribute("href") || "";
+        var handleMatch = href.match(/t\.me\/([^/?#]+)/);
+        var handle = handleMatch && handleMatch[1] ? "@" + handleMatch[1] : "@Silvania_Core_Agent_Bot";
+        var label = lang === "en"
+          ? "Open " + handle + " on Telegram"
+          : lang === "fr"
+            ? "Ouvrir " + handle + " sur Telegram"
+            : handle + " auf Telegram öffnen";
+        botEls[b].innerHTML = '<i class="fa-brands fa-telegram"></i> ' + label;
+      }
+    }
+
+    updateWhatsAppLinks(lang);
+    updateWidgetLauncher(lang);
+
+    var btns = document.querySelectorAll(".lang-btn[data-lang]");
+    for (var idx = 0; idx < btns.length; idx++) {
+      var isActive = btns[idx].getAttribute("data-lang") === lang;
+      btns[idx].classList.toggle("active", isActive);
+      btns[idx].setAttribute("aria-pressed", isActive ? "true" : "false");
+    }
+  }
+
+  function init() {
+    captureEsBaselines();
+
+    var btns = document.querySelectorAll(".lang-btn[data-lang]");
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener("click", function () {
+        applyLanguage(this.getAttribute("data-lang"));
+      });
+    }
+
+    var initialLang = detectInitialLang();
+    applyLanguage(initialLang);
+
+    // Ensure floating launcher label updates if widget initializes right after DOM load
+    var attempts = 0;
+    var timer = setInterval(function () {
+      attempts++;
+      var current = (window.localStorage && window.localStorage.getItem(STORAGE_KEY)) || initialLang;
+      if (updateWidgetLauncher(current) || attempts > 20) {
+        clearInterval(timer);
+      }
+    }, 150);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();

@@ -202,6 +202,41 @@
       box-shadow: 0 8px 25px rgba(16, 185, 129, 0.35);
     }
 
+    .lang-switcher {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 3px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      flex-shrink: 0;
+    }
+
+    .lang-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 0.74rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      padding: 0.32rem 0.52rem;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background-color 0.18s ease, color 0.18s ease;
+    }
+
+    .lang-btn:hover {
+      color: #fff;
+    }
+
+    .lang-btn.active {
+      background: rgba(16, 185, 129, 0.22);
+      color: #f8fafc;
+      box-shadow: inset 0 0 0 1px rgba(16, 185, 129, 0.45);
+    }
+
     .mobile-menu-toggle {
       display: none;
       background: rgba(255, 255, 255, 0.05);
@@ -1537,7 +1572,7 @@
     }
   </style>
 </head>
-<body>
+<body data-i18n-page="core">
   <div class="bg-glows">
     <div class="glow-circle glow-1"></div>
     <div class="glow-circle glow-2"></div>
@@ -1554,15 +1589,21 @@
       </button>
       <nav id="core-nav">
         <div class="nav-center">
-          <a href="#como-funciona">Cómo funciona</a>
-          <a href="#demo-video">Vídeo Demo</a>
-          <a href="#herramientas">Herramientas</a>
-          <a href="#seguridad">Seguridad</a>
+          <a href="#como-funciona" data-i18n="core.nav.how">Cómo funciona</a>
+          <a href="#demo-video" data-i18n="core.nav.video">Vídeo Demo</a>
+          <a href="#herramientas" data-i18n="core.nav.tools">Herramientas</a>
+          <a href="#seguridad" data-i18n="core.nav.security">Seguridad</a>
           <a href="#faq">FAQ</a>
         </div>
         <div class="nav-right">
-          <a href="/" class="nav-hub"><i class="fa-solid fa-arrow-left"></i> Hub</a>
-          <a href="https://t.me/Silvania_Core_Agent_Bot" target="_blank" rel="noopener noreferrer" class="nav-btn">
+          <div class="lang-switcher" role="group" aria-label="Idioma / Language">
+            <button type="button" class="lang-btn active" data-lang="es" aria-pressed="true">ES</button>
+            <button type="button" class="lang-btn" data-lang="en" aria-pressed="false">EN</button>
+            <button type="button" class="lang-btn" data-lang="fr" aria-pressed="false">FR</button>
+            <button type="button" class="lang-btn" data-lang="de" aria-pressed="false">DE</button>
+          </div>
+          <a href="/" class="nav-hub" data-i18n-html="core.nav.hub"><i class="fa-solid fa-arrow-left"></i> Hub</a>
+          <a href="https://t.me/Silvania_Core_Agent_Bot" target="_blank" rel="noopener noreferrer" class="nav-btn" data-i18n-html="core.nav.tryTg">
             <i class="fa-brands fa-telegram"></i> Probar en Telegram
           </a>
         </div>
@@ -1578,31 +1619,31 @@
         <img src="/logo_core_emblem.png" alt="">
       </div>
 
-      <span class="hero-tag"><i class="fa-solid fa-shield-halved"></i> Verificado por Google · Permisos mínimos</span>
-      <h1>Tu oficina digital en <span>Telegram y WhatsApp</span></h1>
-      <p style="color: #e2e8f0; font-weight: 600; margin-bottom: 0.75rem;">Para autónomos y pymes: tu primer agente operativo en Google Workspace.</p>
-      <p>Empiezas organizando agenda, clientes, datos en Sheets y citas desde el chat. Opera Calendar, Sheets y Drive acotado sin cambiar de herramientas, y envía correos con Gmail solo bajo tu confirmación.</p>
+      <span class="hero-tag" data-i18n-html="core.hero.badge"><i class="fa-solid fa-shield-halved"></i> Verificado por Google · Permisos mínimos</span>
+      <h1 data-i18n-html="core.hero.title">Tu oficina digital en <span>Telegram y WhatsApp</span></h1>
+      <p data-i18n="core.hero.lead" style="color: #e2e8f0; font-weight: 600; margin-bottom: 0.75rem;">Para autónomos y pymes: tu primer agente operativo en Google Workspace.</p>
+      <p data-i18n="core.hero.desc">Empiezas organizando agenda, clientes, datos en Sheets y citas desde el chat. Opera Calendar, Sheets y Drive acotado sin cambiar de herramientas, y envía correos con Gmail solo bajo tu confirmación.</p>
       <div class="cta-container">
-        <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" class="btn-main">
+        <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" class="btn-main" data-i18n-html="core.hero.ctaStart">
           <i class="fa-brands fa-telegram"></i> Iniciar en Telegram
         </a>
-        <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20probar%20Silvania%20CoreAgent" target="_blank" rel="noopener noreferrer" class="btn-whatsapp-core" aria-label="Escribir a Silvania por WhatsApp">
+        <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20probar%20Silvania%20CoreAgent" data-wa-kind="core" target="_blank" rel="noopener noreferrer" class="btn-whatsapp-core" data-i18n-html="core.hero.ctaWa" aria-label="Escribir a Silvania por WhatsApp">
           <i class="fa-brands fa-whatsapp"></i> WhatsApp
         </a>
-        <a href="#como-funciona" class="btn-secondary">
+        <a href="#como-funciona" class="btn-secondary" data-i18n-html="core.hero.ctaHow">
           <i class="fa-solid fa-arrow-down"></i> Cómo funciona
         </a>
       </div>
 
       <!-- Bloque de Confianza: Verificación Google OAuth -->
       <div class="oauth-trust-box">
-        <div class="trust-badge-pill">
+        <div class="trust-badge-pill" data-i18n-html="core.trust.pill">
           <i class="fa-solid fa-shield-halved"></i> Verificado por Google · Permisos mínimos
         </div>
-        <p class="trust-statement">
+        <p class="trust-statement" data-i18n="core.trust.stmt">
           Silvania CoreAgent está verificado por Google para Calendar, Sheets, envío de correo y archivos de la app en Drive (permisos mínimos).
         </p>
-        <p class="trust-subtext">
+        <p class="trust-subtext" data-i18n-html="core.trust.sub">
           Conectas tu cuenta con OAuth 2.0. Tú controlas qué autorizas; puedes revocar el acceso en tu Cuenta de Google en cualquier momento.
           <span class="trust-links">
             <a href="https://silvania.ai/privacy">Política de Privacidad</a> · <a href="https://silvania.ai/terms">Términos</a>
@@ -1618,24 +1659,24 @@
   <!-- 3 Pasos Claros -->
   <section class="section-container" id="como-funciona">
     <div class="section-title">
-      <h2>Productividad Real en <span>3 Pasos</span></h2>
-      <p>Sin configuraciones complejas. Tu asistente listo para trabajar en menos de 2 minutos.</p>
+      <h2 data-i18n-html="core.steps.head">Productividad Real en <span>3 Pasos</span></h2>
+      <p data-i18n="core.steps.sub">Sin configuraciones complejas. Tu asistente listo para trabajar en menos de 2 minutos.</p>
     </div>
     <div class="steps-grid">
       <div class="step-card">
         <div class="step-badge">1</div>
-        <h3>Inicia en Telegram</h3>
-        <p>Abre el chat con el bot oficial y pulsa <code>/start</code>. El agente te dará la bienvenida y te explicará sus funciones activas.</p>
+        <h3 data-i18n="core.step1.title">Inicia en Telegram</h3>
+        <p data-i18n-html="core.step1.desc">Abre el chat con el bot oficial y pulsa <code>/start</code>. El agente te dará la bienvenida y te explicará sus funciones activas.</p>
       </div>
       <div class="step-card">
         <div class="step-badge">2</div>
-        <h3>Conecta con Google</h3>
-        <p>Escribe <code>/auth</code> para generar tu enlace oficial de OAuth de Google. Autoriza únicamente los permisos acotados que tú decidas.</p>
+        <h3 data-i18n="core.step2.title">Conecta con Google</h3>
+        <p data-i18n-html="core.step2.desc">Escribe <code>/auth</code> para generar tu enlace oficial de OAuth de Google. Autoriza únicamente los permisos acotados que tú decidas.</p>
       </div>
       <div class="step-card">
         <div class="step-badge">3</div>
-        <h3>Pide lo que necesites</h3>
-        <p>Dicta un audio o escribe: <em>"Agenda reunión mañana a las 10 con David"</em> o <em>"Anota este gasto en la hoja de Finanzas"</em>. Silvania lo ejecuta.</p>
+        <h3 data-i18n="core.step3.title">Pide lo que necesites</h3>
+        <p data-i18n-html="core.step3.desc">Dicta un audio o escribe: <em>"Agenda reunión mañana a las 10 con David"</em> o <em>"Anota este gasto en la hoja de Finanzas"</em>. Silvania lo ejecuta.</p>
       </div>
     </div>
   </section>
@@ -1645,45 +1686,45 @@
   <!-- Herramientas Reales (Sin Inventar) -->
   <section class="section-container" id="herramientas">
     <div class="section-title">
-      <h2>Herramientas <span>Google Workspace</span> Reales</h2>
-      <p>Permisos transparentes diseñados para proteger la soberanía y privacidad de tus datos.</p>
+      <h2 data-i18n-html="core.tools.head">Herramientas <span>Google Workspace</span> Reales</h2>
+      <p data-i18n="core.tools.sub">Permisos transparentes diseñados para proteger la soberanía y privacidad de tus datos.</p>
     </div>
     <div class="features-grid">
       <div class="feature-card">
         <div class="feature-icon f-green"><i class="fa-solid fa-calendar-days"></i></div>
-        <h3>Google Calendar</h3>
-        <p>Consulta tu agenda del día, programa eventos y citas con recordatorios directos desde tu chat de voz o texto.</p>
+        <h3 data-i18n="core.t1.title">Google Calendar</h3>
+        <p data-i18n="core.t1.desc">Consulta tu agenda del día, programa eventos y citas con recordatorios directos desde tu chat de voz o texto.</p>
         <span class="feature-scope">Scope: calendar.events</span>
       </div>
       <div class="feature-card">
         <div class="feature-icon f-blue"><i class="fa-solid fa-table"></i></div>
-        <h3>Google Sheets</h3>
-        <p>Registra ingresos, gastos o listados de tareas en tus hojas de cálculo sin abrirlas manualmente.</p>
+        <h3 data-i18n="core.t2.title">Google Sheets</h3>
+        <p data-i18n="core.t2.desc">Registra ingresos, gastos o listados de tareas en tus hojas de cálculo sin abrirlas manualmente.</p>
         <span class="feature-scope">Scope: spreadsheets</span>
       </div>
       <div class="feature-card">
         <div class="feature-icon f-cyan"><i class="fa-solid fa-folder-open"></i></div>
-        <h3>Google Drive Acotado</h3>
-        <p>Sube facturas, fotos y notas. El agente solo tiene acceso a los archivos creados por él mismo, nunca a tu disco completo.</p>
-        <span class="feature-scope">Scope: drive.file</span>
+        <h3 data-i18n="core.t3.title">Google Drive Acotado</h3>
+        <p data-i18n="core.t3.desc">Sube facturas, fotos y notas. El agente solo tiene acceso a los archivos creados por él mismo, nunca a tu disco completo.</p>
+        <span class="feature-scope" data-i18n="core.t3.scope">Scope: drive.file</span>
       </div>
       <div class="feature-card">
         <div class="feature-icon f-purple"><i class="fa-solid fa-paper-plane"></i></div>
-        <h3>Envío Asistido de Correo</h3>
-        <p>Dicta el borrador de un correo y pide a Silvania que lo envíe desde tu Gmail siempre bajo tu previa confirmación.</p>
+        <h3 data-i18n="core.t4.title">Envío Asistido de Correo</h3>
+        <p data-i18n="core.t4.desc">Dicta el borrador de un correo y pide a Silvania que lo envíe desde tu Gmail siempre bajo tu previa confirmación.</p>
         <span class="feature-scope">Scope: gmail.send</span>
       </div>
       <div class="feature-card">
         <div class="feature-icon f-amber"><i class="fa-solid fa-brain"></i></div>
-        <h3>Memoria Contextual</h3>
-        <p>Recuerda acuerdos previos, instrucciones de trabajo y contexto de tu negocio a lo largo de las conversaciones.</p>
-        <span class="feature-scope">Persistencia Segura SQLite / Cloud</span>
+        <h3 data-i18n="core.t5.title">Memoria Contextual</h3>
+        <p data-i18n="core.t5.desc">Recuerda acuerdos previos, instrucciones de trabajo y contexto de tu negocio a lo largo de las conversaciones.</p>
+        <span class="feature-scope" data-i18n="core.t5.scope">Persistencia Segura SQLite / Cloud</span>
       </div>
       <div class="feature-card">
         <div class="feature-icon f-red"><i class="fa-solid fa-puzzle-piece"></i></div>
-        <h3>Habilidades Modulares</h3>
-        <p>Carga de habilidades específicas bajo demanda (análisis documental, búsqueda web en vivo y automatizaciones).</p>
-        <span class="feature-scope">Skills Runtime Modular</span>
+        <h3 data-i18n="core.t6.title">Habilidades Modulares</h3>
+        <p data-i18n="core.t6.desc">Carga de habilidades específicas bajo demanda (análisis documental, búsqueda web en vivo y automatizaciones).</p>
+        <span class="feature-scope" data-i18n="core.t6.scope">Skills Runtime Modular</span>
       </div>
     </div>
   </section>
@@ -1692,17 +1733,17 @@
   <div class="section-container" id="seguridad" style="padding-top: 0;">
     <div class="transparency-box">
       <div>
-        <h3>Seguridad y Privacidad por Diseño</h3>
-        <p>Silvania CoreAgent está verificado por Google y opera bajo una estricta política de permisos mínimos (*Principle of Least Privilege*). Conexión directa mediante OAuth 2.0 oficial.</p>
+        <h3 data-i18n-html="core.sec.title">Seguridad y Privacidad por Diseño</h3>
+        <p data-i18n="core.sec.desc">Silvania CoreAgent está verificado por Google y opera bajo una estricta política de permisos mínimos (*Principle of Least Privilege*). Conexión directa mediante OAuth 2.0 oficial.</p>
       </div>
       <div>
         <ul class="check-list">
-          <li><i class="fa-solid fa-check"></i> <strong>SÍ</strong> gestiona eventos en Calendar y hojas en Sheets bajo tu solicitud.</li>
-          <li><i class="fa-solid fa-check"></i> <strong>SÍ</strong> almacena en Drive únicamente los archivos creados por la app (<code>drive.file</code> acotado).</li>
-          <li><i class="fa-solid fa-check"></i> <strong>SÍ</strong> envía correos únicamente cuando tú lo confirmas expresamente (<code>gmail.send</code>).</li>
-          <li><i class="fa-solid fa-xmark"></i> <strong>NO</strong> lee tus correos ni accede a tu bandeja de entrada de Gmail.</li>
-          <li><i class="fa-solid fa-xmark"></i> <strong>NO</strong> tiene acceso al resto de tus documentos o archivos previos de Google Drive.</li>
-          <li><i class="fa-solid fa-check"></i> <strong>Revocación inmediata:</strong> Desvincula el acceso en cualquier momento desde tu Cuenta de Google.</li>
+          <li data-i18n-html="core.sec.li1"><i class="fa-solid fa-check"></i> <strong>SÍ</strong> gestiona eventos en Calendar y hojas en Sheets bajo tu solicitud.</li>
+          <li data-i18n-html="core.sec.li2"><i class="fa-solid fa-check"></i> <strong>SÍ</strong> almacena en Drive únicamente los archivos creados por la app (<code>drive.file</code> acotado).</li>
+          <li data-i18n-html="core.sec.li3"><i class="fa-solid fa-check"></i> <strong>SÍ</strong> envía correos únicamente cuando tú lo confirmas expresamente (<code>gmail.send</code>).</li>
+          <li data-i18n-html="core.sec.li4"><i class="fa-solid fa-xmark"></i> <strong>NO</strong> lee tus correos ni accede a tu bandeja de entrada de Gmail.</li>
+          <li data-i18n-html="core.sec.li5"><i class="fa-solid fa-xmark"></i> <strong>NO</strong> tiene acceso al resto de tus documentos o archivos previos de Google Drive.</li>
+          <li data-i18n-html="core.sec.li6"><i class="fa-solid fa-check"></i> <strong>Revocación inmediata:</strong> Desvincula el acceso en cualquier momento desde tu Cuenta de Google.</li>
         </ul>
       </div>
     </div>
@@ -1711,13 +1752,13 @@
   <!-- Sección: Vídeo Demo Completo con Capítulos y Píldoras -->
   <section class="section-container" id="demo-video">
     <div style="text-align: center; max-width: 800px; margin: 0 auto 3.5rem auto;">
-      <div class="video-section-badge">
+      <div class="video-section-badge" data-i18n-html="core.vid.badge">
         <i class="fa-solid fa-circle-play"></i> Demostración Interactiva en Vivo
       </div>
-      <h2 style="font-family: var(--font-title); font-size: clamp(2rem, 3.5vw, 2.8rem); font-weight: 800; line-height: 1.2; margin-bottom: 1rem; color: #fff;">
+      <h2 data-i18n-html="core.vid.head" style="font-family: var(--font-title); font-size: clamp(2rem, 3.5vw, 2.8rem); font-weight: 800; line-height: 1.2; margin-bottom: 1rem; color: #fff;">
         Silvania CoreAgent <span style="background: linear-gradient(135deg, #10b981, #6366f1); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">en Acción Real</span>
       </h2>
-      <p style="color: var(--text-muted); font-size: 1.05rem; line-height: 1.7;">
+      <p data-i18n-html="core.vid.sub" style="color: var(--text-muted); font-size: 1.05rem; line-height: 1.7;">
         Recorrido guiado paso a paso con los 16 casos de uso operativos: Google Workspace, investigación web, visión OCR y gestión documental. 
         <strong>Haz clic en cualquier capítulo para saltar directamente a ese caso de uso.</strong>
       </p>
@@ -1751,13 +1792,13 @@
           </p>
 
           <div class="video-actions">
-            <button type="button" class="btn-main" onclick="restartDemoVideo()" style="padding: 0.65rem 1.25rem; font-size: 0.9rem; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #fff; box-shadow: none;">
+            <button type="button" class="btn-main" data-i18n-html="core.vid.restart" onclick="restartDemoVideo()" style="padding: 0.65rem 1.25rem; font-size: 0.9rem; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); color: #fff; box-shadow: none;">
               <i class="fa-solid fa-arrow-rotate-left"></i> Reiniciar vídeo
             </button>
-            <a href="https://t.me/Silvania_Core_Agent_Bot" target="_blank" rel="noopener noreferrer" class="btn-main" style="padding: 0.65rem 1.4rem; font-size: 0.9rem;">
+            <a href="https://t.me/Silvania_Core_Agent_Bot" target="_blank" rel="noopener noreferrer" class="btn-main" data-i18n-html="core.nav.tryTg" style="padding: 0.65rem 1.4rem; font-size: 0.9rem;">
               <i class="fa-brands fa-telegram"></i> Probar en Telegram
             </a>
-            <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20probar%20Silvania%20CoreAgent" target="_blank" rel="noopener noreferrer" class="btn-whatsapp-core" style="padding: 0.65rem 1.4rem; font-size: 0.9rem;" aria-label="Escribir a Silvania por WhatsApp">
+            <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20probar%20Silvania%20CoreAgent" data-wa-kind="core" target="_blank" rel="noopener noreferrer" class="btn-whatsapp-core" data-i18n-html="core.hero.ctaWa" style="padding: 0.65rem 1.4rem; font-size: 0.9rem;" aria-label="Escribir a Silvania por WhatsApp">
               <i class="fa-brands fa-whatsapp"></i> WhatsApp
             </a>
           </div>
@@ -1767,10 +1808,10 @@
       <!-- Playlist de Capítulos / Píldoras -->
       <div style="display: flex; flex-direction: column;">
         <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.85rem; padding: 0 0.5rem;">
-          <span class="playlist-header">
+          <span class="playlist-header" data-i18n-html="core.vid.chapHeader">
             <i class="fa-solid fa-list-ul" style="color: #10b981;"></i> Capítulos de la Demo
           </span>
-          <span style="font-size: 0.75rem; color: #94a3b8; font-weight: 600;">16 casos de uso</span>
+          <span data-i18n="core.vid.chapCount" style="font-size: 0.75rem; color: #94a3b8; font-weight: 600;">16 casos de uso</span>
         </div>
 
         <div class="video-playlist" id="demo-chapters-list">
@@ -1903,7 +1944,7 @@
             <span class="playlist-time">11:53</span>
           </div>
         </div>
-        <button type="button" class="mobile-jump-player-btn" onclick="scrollToPlayer()">
+        <button type="button" class="mobile-jump-player-btn" data-i18n-html="core.vid.jumpTop" onclick="scrollToPlayer()">
           <i class="fa-solid fa-arrow-up"></i> Ver vídeo en reproducción
         </button>
       </div>
@@ -1914,19 +1955,19 @@
   <section class="section-container" id="cerebro" style="padding-top: 1rem;">
     <div class="brain-card-grid">
       <div class="brain-text">
-        <span class="badge-pill" style="background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.3); color: var(--primary); margin-bottom: 1rem; display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.35rem 0.9rem; border-radius: 50px; font-size: 0.82rem; font-weight: 700; text-transform: uppercase;">
+        <span class="badge-pill" data-i18n-html="core.brain.pill" style="background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.3); color: var(--primary); margin-bottom: 1rem; display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.35rem 0.9rem; border-radius: 50px; font-size: 0.82rem; font-weight: 700; text-transform: uppercase;">
           <i class="fa-solid fa-check-double"></i> Ejecución Bajo Petición
         </span>
-        <h2>Tu secretaría operativa en <span>Google Workspace</span></h2>
-        <p style="color: #e2e8f0; font-weight: 600; margin-bottom: 0.75rem;">«No te pedimos otro workspace. Trabajamos donde ya estás: el chat y Google.»</p>
-        <p>Silvania CoreAgent traduce tus mensajes de voz o texto en acciones concretas dentro de las herramientas que ya utilizas. No necesitas aprender un nuevo panel ni cambiar tu forma de trabajar: pides una tarea en el chat y el asistente la ejecuta directamente en tu cuenta bajo tus permisos.</p>
+        <h2 data-i18n-html="core.brain.head">Tu secretaría operativa en <span>Google Workspace</span></h2>
+        <p data-i18n="core.brain.quote" style="color: #e2e8f0; font-weight: 600; margin-bottom: 0.75rem;">«No te pedimos otro workspace. Trabajamos donde ya estás: el chat y Google.»</p>
+        <p data-i18n="core.brain.desc">Silvania CoreAgent traduce tus mensajes de voz o texto en acciones concretas dentro de las herramientas que ya utilizas. No necesitas aprender un nuevo panel ni cambiar tu forma de trabajar: pides una tarea en el chat y el asistente la ejecuta directamente en tu cuenta bajo tus permisos.</p>
         <ul class="check-list" style="margin-top: 1.5rem;">
-          <li><i class="fa-solid fa-check"></i> <strong>Voz, texto y archivos:</strong> Envía una nota de voz entre reuniones o la foto de un recibo para registrarlo.</li>
-          <li><i class="fa-solid fa-check"></i> <strong>En tu propio Google Workspace:</strong> Los eventos, hojas y carpetas viven en tu cuenta, sin plataformas intermedias.</li>
-          <li><i class="fa-solid fa-check"></i> <strong>Control humano siempre:</strong> Las acciones sensibles, como el envío de un correo, requieren tu confirmación expresa.</li>
+          <li data-i18n-html="core.brain.li1"><i class="fa-solid fa-check"></i> <strong>Voz, texto y archivos:</strong> Envía una nota de voz entre reuniones o la foto de un recibo para registrarlo.</li>
+          <li data-i18n-html="core.brain.li2"><i class="fa-solid fa-check"></i> <strong>En tu propio Google Workspace:</strong> Los eventos, hojas y carpetas viven en tu cuenta, sin plataformas intermedias.</li>
+          <li data-i18n-html="core.brain.li3"><i class="fa-solid fa-check"></i> <strong>Control humano siempre:</strong> Las acciones sensibles, como el envío de un correo, requieren tu confirmación expresa.</li>
         </ul>
         <div style="margin-top: 2rem;">
-          <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" class="btn-main">
+          <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" class="btn-main" data-i18n-html="core.brain.cta">
             <i class="fa-brands fa-telegram"></i> Probar Silvania CoreAgent
           </a>
         </div>
@@ -1938,7 +1979,7 @@
           <div class="robot-floating-badge">
             <span class="pulse-dot"></span>
             <div>
-              <strong>CoreAgent Activo</strong>
+              <strong data-i18n="core.brain.badgeTitle">CoreAgent Activo</strong>
               <span>Google Workspace 24/7</span>
             </div>
           </div>
@@ -1950,45 +1991,45 @@
   <!-- FAQ -->
   <section class="section-container" id="faq">
     <div class="section-title">
-      <h2>Preguntas <span>Frecuentes</span></h2>
-      <p>Resolvemos tus dudas sobre funcionamiento, privacidad y acceso.</p>
+      <h2 data-i18n-html="core.faq.head">Preguntas <span>Frecuentes</span></h2>
+      <p data-i18n="core.faq.sub">Resolvemos tus dudas sobre funcionamiento, privacidad y acceso.</p>
     </div>
     <div class="faq-list">
       <div class="faq-item">
-        <h4>¿Cómo se conecta con mi cuenta de Google?</h4>
-        <p>Utiliza el protocolo oficial OAuth 2.0 de Google. Escribes <code>/auth</code> en el bot, se te entrega un enlace directo a los servidores de Google y allí eliges tu cuenta de forma completamente segura.</p>
+        <h4 data-i18n="core.faq.q1">¿Cómo se conecta con mi cuenta de Google?</h4>
+        <p data-i18n-html="core.faq.a1">Utiliza el protocolo oficial OAuth 2.0 de Google. Escribes <code>/auth</code> en el bot, se te entrega un enlace directo a los servidores de Google y allí eliges tu cuenta de forma completamente segura.</p>
       </div>
       <div class="faq-item">
-        <h4>¿Silvania puede leer todos mis correos electrónicos?</h4>
-        <p>No. El cliente de producción solo solicita el permiso <code>gmail.send</code>, que permite únicamente redactar y enviar los correos que tú le ordenes expresamente, sin leer los mensajes de tu bandeja.</p>
+        <h4 data-i18n="core.faq.q2">¿Silvania puede leer todos mis correos electrónicos?</h4>
+        <p data-i18n-html="core.faq.a2">No. El cliente de producción solo solicita el permiso <code>gmail.send</code>, que permite únicamente redactar y enviar los correos que tú le ordenes expresamente, sin leer los mensajes de tu bandeja.</p>
       </div>
       <div class="faq-item">
-        <h4>¿Puedo usarlo para citas, clientes y WhatsApp de mi pyme?</h4>
-        <p>Sí. CoreAgent organiza agenda en Calendar, tablas de clientes y presupuestos en Sheets, y puede conectarse a atención ligera y citas por Telegram o WhatsApp manteniendo siempre control humano.</p>
+        <h4 data-i18n="core.faq.q3">¿Puedo usarlo para citas, clientes y WhatsApp de mi pyme?</h4>
+        <p data-i18n="core.faq.a3">Sí. CoreAgent organiza agenda en Calendar, tablas de clientes y presupuestos en Sheets, y puede conectarse a atención ligera y citas por Telegram o WhatsApp manteniendo siempre control humano.</p>
       </div>
       <div class="faq-item">
-        <h4>¿Cómo puedo probar el bot o ampliar más adelante a otros módulos?</h4>
-        <p>Empiezas directamente en <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" rel="noopener noreferrer" style="color: #34d399; text-decoration: underline;">Telegram</a> con <code>/start</code> y <code>/auth</code>. Si además quieres acceso anticipado a Marketing Studio o un diagnóstico de 20–30 minutos para tu negocio, <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20una%20asesor%C3%ADa%20de%20implementaci%C3%B3n%20IA" target="_blank" rel="noopener noreferrer" style="color: #25D366; text-decoration: underline;">escríbenos por WhatsApp</a>.</p>
+        <h4 data-i18n="core.faq.q4">¿Cómo puedo probar el bot o ampliar más adelante a otros módulos?</h4>
+        <p data-i18n-html="core.faq.a4">Empiezas directamente en <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" rel="noopener noreferrer" style="color: #34d399; text-decoration: underline;">Telegram</a> con <code>/start</code> y <code>/auth</code>. Si además quieres acceso anticipado a Marketing Studio o un diagnóstico de 20–30 minutos para tu negocio, <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20una%20asesor%C3%ADa%20de%20implementaci%C3%B3n%20IA" data-wa-kind="asesoria" target="_blank" rel="noopener noreferrer" style="color: #25D366; text-decoration: underline;">escríbenos por WhatsApp</a>.</p>
       </div>
       <div class="faq-item">
-        <h4>¿Puedo desvincular mi cuenta en cualquier momento?</h4>
-        <p>Sí. Puedes desconectar tu cuenta desde el bot o revocar el acceso en un clic desde la configuración de seguridad de tu Cuenta de Google.</p>
+        <h4 data-i18n="core.faq.q5">¿Puedo desvincular mi cuenta en cualquier momento?</h4>
+        <p data-i18n="core.faq.a5">Sí. Puedes desconectar tu cuenta desde el bot o revocar el acceso en un clic desde la configuración de seguridad de tu Cuenta de Google.</p>
       </div>
     </div>
   </section>
 
   <!-- CTA Inferior -->
   <div class="bottom-cta">
-    <h2>Empiezas con agenda, datos y citas. El equipo crece módulo a módulo.</h2>
-    <p>Pensado para pymes y autónomos que quieren resultados en su Google Workspace sin perder el control humano.</p>
+    <h2 data-i18n="core.bot.head">Empiezas con agenda, datos y citas. El equipo crece módulo a módulo.</h2>
+    <p data-i18n="core.bot.sub">Pensado para pymes y autónomos que quieren resultados en su Google Workspace sin perder el control humano.</p>
     <div class="cta-container" style="justify-content: center;">
-      <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" class="btn-main">
+      <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" class="btn-main" data-i18n-bot-open="true">
         <i class="fa-brands fa-telegram"></i> Abrir @{{BOT_USERNAME}} en Telegram
       </a>
-      <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20probar%20Silvania%20CoreAgent" target="_blank" rel="noopener noreferrer" class="btn-whatsapp-core" aria-label="Escribir a Silvania por WhatsApp">
+      <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20probar%20Silvania%20CoreAgent" data-wa-kind="core" target="_blank" rel="noopener noreferrer" class="btn-whatsapp-core" data-i18n-html="core.hero.ctaWa" aria-label="Escribir a Silvania por WhatsApp">
         <i class="fa-brands fa-whatsapp"></i> WhatsApp
       </a>
-      <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20una%20asesor%C3%ADa%20de%20implementaci%C3%B3n%20IA" target="_blank" rel="noopener noreferrer" class="btn-secondary" aria-label="Solicitar diagnóstico IA para tu negocio">
+      <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20una%20asesor%C3%ADa%20de%20implementaci%C3%B3n%20IA" data-wa-kind="asesoria" target="_blank" rel="noopener noreferrer" class="btn-secondary" data-i18n-html="core.bot.diag" aria-label="Solicitar diagnóstico IA para tu negocio">
         <i class="fa-solid fa-calendar-check"></i> Pedir diagnóstico IA
       </a>
     </div>
@@ -1997,29 +2038,29 @@
   <footer>
     <!-- Sección de Redes y Canales Oficiales -->
     <div class="footer-social-section">
-      <div class="social-tag"><i class="fa-solid fa-satellite-dish"></i> Redes & Canales Oficiales</div>
-      <h3 class="social-heading">Únete a la Comunidad de Silvania.ai</h3>
-      <p class="social-desc">Descubre demostraciones prácticas en vídeo, tutoriales paso a paso y avisos de nuevas funciones.</p>
+      <div class="social-tag" data-i18n-html="social.tag"><i class="fa-solid fa-satellite-dish"></i> Redes & Canales Oficiales</div>
+      <h3 class="social-heading" data-i18n="social.heading">Únete a la Comunidad de Silvania.ai</h3>
+      <p class="social-desc" data-i18n="social.desc">Descubre demostraciones prácticas en vídeo, tutoriales paso a paso y avisos de nuevas funciones.</p>
       
       <div class="social-grid">
         <!-- Canal de Silvania (Destacado Principal) -->
         <a href="https://t.me/silvania_ai" target="_blank" rel="noopener noreferrer" class="social-card social-telegram" title="Canal Oficial de Silvania en Telegram">
           <div class="social-icon"><i class="fa-brands fa-telegram"></i></div>
           <div class="social-info">
-            <span class="social-name">Canal Silvania</span>
-            <span class="social-detail">Novedades & Demos</span>
+            <span class="social-name" data-i18n="hub.nav.channel">Canal Silvania</span>
+            <span class="social-detail" data-i18n-html="social.tgDetail">Novedades & Demos</span>
           </div>
-          <span class="social-badge">Oficial</span>
+          <span class="social-badge" data-i18n="social.badgeOfficial">Oficial</span>
         </a>
 
         <!-- WhatsApp Silvania (617 52 48 09) -->
-        <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20probar%20Silvania%20CoreAgent" target="_blank" rel="noopener noreferrer" class="social-card social-whatsapp" aria-label="Escribir a Silvania por WhatsApp" title="WhatsApp Silvania 617 52 48 09">
+        <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20probar%20Silvania%20CoreAgent" data-wa-kind="core" target="_blank" rel="noopener noreferrer" class="social-card social-whatsapp" aria-label="Escribir a Silvania por WhatsApp" title="WhatsApp Silvania 617 52 48 09">
           <div class="social-icon"><i class="fa-brands fa-whatsapp"></i></div>
           <div class="social-info">
             <span class="social-name">WhatsApp</span>
             <span class="social-detail">617 52 48 09</span>
           </div>
-          <span class="social-badge" style="color:#25D366;border-color:rgba(37,211,102,0.4);background:rgba(37,211,102,0.12);">Directo</span>
+          <span class="social-badge" data-i18n="social.badgeDirect" style="color:#25D366;border-color:rgba(37,211,102,0.4);background:rgba(37,211,102,0.12);">Directo</span>
         </a>
 
         <!-- LinkedIn -->
@@ -2027,7 +2068,7 @@
           <div class="social-icon"><i class="fa-brands fa-linkedin-in"></i></div>
           <div class="social-info">
             <span class="social-name">LinkedIn</span>
-            <span class="social-detail">Casos de Uso B2B</span>
+            <span class="social-detail" data-i18n="social.liDetail">Casos de Uso B2B</span>
           </div>
         </a>
 
@@ -2036,7 +2077,7 @@
           <div class="social-icon"><i class="fa-brands fa-x-twitter"></i></div>
           <div class="social-info">
             <span class="social-name">X (Twitter)</span>
-            <span class="social-detail">Noticias & Hilos</span>
+            <span class="social-detail" data-i18n-html="social.xDetail">Noticias & Hilos</span>
           </div>
         </a>
 
@@ -2045,7 +2086,7 @@
           <div class="social-icon"><i class="fa-brands fa-youtube"></i></div>
           <div class="social-info">
             <span class="social-name">YouTube</span>
-            <span class="social-detail">Vídeos & Demos</span>
+            <span class="social-detail" data-i18n-html="social.ytDetail">Vídeos & Demos</span>
           </div>
         </a>
 
@@ -2054,7 +2095,7 @@
           <div class="social-icon"><i class="fa-brands fa-tiktok"></i></div>
           <div class="social-info">
             <span class="social-name">TikTok</span>
-            <span class="social-detail">Shorts & Tips de IA</span>
+            <span class="social-detail" data-i18n-html="social.ttDetail">Shorts & Tips de IA</span>
           </div>
         </a>
 
@@ -2063,7 +2104,7 @@
           <div class="social-icon"><i class="fa-brands fa-facebook-f"></i></div>
           <div class="social-info">
             <span class="social-name">Facebook</span>
-            <span class="social-detail">Comunidad Digital</span>
+            <span class="social-detail" data-i18n="social.fbDetail">Comunidad Digital</span>
           </div>
         </a>
       </div>
@@ -2071,13 +2112,13 @@
 
     <div class="footer-links">
       <a href="/">Silvania.ai Hub</a>
-      <a href="/#marketing">Marketing Studio (Acceso anticipado)</a>
-      <a href="/#eva">Eva Agent (En el laboratorio)</a>
-      <a href="/#asesoria">Asesoría IA</a>
-      <a href="/privacy">Política de Privacidad</a>
-      <a href="/terms">Términos de Servicio</a>
+      <a href="/#marketing" data-i18n="footer.mkt">Marketing Studio (Acceso anticipado)</a>
+      <a href="/#eva" data-i18n="footer.eva">Eva Agent (En el laboratorio)</a>
+      <a href="/#asesoria" data-i18n="footer.adv">Asesoría IA</a>
+      <a href="/privacy" data-i18n="footer.privacy">Política de Privacidad</a>
+      <a href="/terms" data-i18n="footer.terms">Términos de Servicio</a>
     </div>
-    <p>&copy; 2026 Silvania.ai — Todos los derechos reservados. Arquitectura de agentes de IA modular.</p>
+    <p data-i18n-html="core.footer.copy">&copy; 2026 Silvania.ai — Todos los derechos reservados. Arquitectura de agentes de IA modular.</p>
   </footer>
 
   <script>
@@ -2336,8 +2377,9 @@
     }
   </script>
 
-  <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20probar%20Silvania%20CoreAgent" target="_blank" rel="noopener noreferrer" class="mobile-wa-float" aria-label="Escribir a Silvania por WhatsApp">
+  <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20probar%20Silvania%20CoreAgent" data-wa-kind="core" target="_blank" rel="noopener noreferrer" class="mobile-wa-float" data-i18n-html="float.wa" aria-label="Escribir a Silvania por WhatsApp">
     <i class="fa-brands fa-whatsapp"></i> WhatsApp
   </a>
+  <script src="/i18n-silvania.js"></script>
 </body>
 </html>
