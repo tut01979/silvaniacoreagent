@@ -358,7 +358,7 @@ export async function buildPdfBuffer(
 
     const pageWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right;
     const leftX = doc.page.margins.left;
-    const bottomLimit = doc.page.height - doc.page.margins.bottom - 26;
+    const bottomLimit = doc.page.height - doc.page.margins.bottom - 30;
 
     const ensureSpace = (neededHeight: number) => {
       if (doc.y + neededHeight > bottomLimit) {
@@ -489,20 +489,23 @@ export async function buildPdfBuffer(
       }
     }
 
-    // Pies de página enumerados
+    // Pies de página enumerados (sin provocar salto a una página en blanco extra)
     const range = doc.bufferedPageRange();
     for (let p = 0; p < range.count; p++) {
       doc.switchToPage(range.start + p);
+      const savedBottom = doc.page.margins.bottom;
+      doc.page.margins.bottom = 0;
       doc
         .fillColor("#64748b")
         .font("Helvetica")
         .fontSize(8.5)
         .text(
-          `Silvania CoreAgent  |  Pagina ${p + 1} de ${range.count}`,
+          `Silvania CoreAgent  |  Página ${p + 1} de ${range.count}`,
           leftX,
-          doc.page.height - doc.page.margins.bottom + 4,
-          { width: pageWidth, align: "right" }
+          doc.page.height - savedBottom - 14,
+          { width: pageWidth, align: "right", lineBreak: false }
         );
+      doc.page.margins.bottom = savedBottom;
     }
 
     doc.end();
@@ -646,12 +649,14 @@ export async function buildPptxBuffer(params: {
           fill: { color: palette.cardBg },
           line: { color: palette.border, width: 1 },
         });
-        slide.addText(String(m.value), {
+        const valStr = String(m.value);
+        const valFontSize = valStr.length > 12 ? 15 : valStr.length > 7 ? 19 : 24;
+        slide.addText(valStr, {
           x: cx + 0.18,
           y: topY + 0.16,
           w: cardW - 0.36,
           h: 0.58,
-          fontSize: 24,
+          fontSize: valFontSize,
           bold: true,
           color: palette.accent,
           fontFace: "Arial",
@@ -697,7 +702,11 @@ export async function buildPptxBuffer(params: {
     if (Array.isArray(s.bullets) && s.bullets.length > 0 && topY < 6.4) {
       const bullets = s.bullets;
       const useTwoCols = s.layout === "two_column" || (bullets.length >= 6 && !s.table);
-      const boxH = Math.max(1.5, 6.55 - topY);
+      const maxAvailH = Math.max(1.5, 6.55 - topY);
+      const boxH =
+        !useTwoCols && !s.table && !s.metrics?.length && bullets.length <= 4
+          ? Math.min(maxAvailH, Math.max(2.4, bullets.length * 0.95 + 0.65))
+          : maxAvailH;
 
       const renderBulletCol = (items: string[], x: number, w: number) => {
         slide.addShape(pptx.ShapeType.roundRect, {
@@ -711,14 +720,14 @@ export async function buildPptxBuffer(params: {
         slide.addText(
           items.map((txt) => ({
             text: txt,
-            options: { bullet: { indent: 16 }, breakLine: true, paraSpaceAfter: 8 },
+            options: { bullet: { indent: 16 }, breakLine: true, paraSpaceAfter: items.length <= 3 ? 12 : 8 },
           })),
           {
             x: x + 0.25,
-            y: topY + 0.22,
+            y: topY + 0.24,
             w: w - 0.5,
-            h: boxH - 0.4,
-            fontSize: items.length > 5 ? 14 : 16,
+            h: boxH - 0.44,
+            fontSize: items.length <= 3 ? 18 : items.length > 5 ? 14 : 16,
             color: palette.text,
             fontFace: "Arial",
             valign: "top",
