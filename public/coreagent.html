@@ -312,19 +312,28 @@
       flex-wrap: wrap;
     }
 
+    .btn-main,
+    .btn-secondary,
+    .btn-whatsapp-core {
+      padding: 0.9rem 1.5rem;
+      border-radius: 13px;
+      font-size: 0.98rem;
+      line-height: 1.2;
+      min-height: 48px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.55rem;
+      text-decoration: none;
+      white-space: nowrap;
+      transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
     .btn-main {
       background: linear-gradient(135deg, var(--primary), #059669);
       color: white;
-      text-decoration: none;
-      padding: 0.95rem 2rem;
-      border-radius: 14px;
       font-weight: 700;
-      font-size: 1rem;
-      display: inline-flex;
-      align-items: center;
-      gap: 0.6rem;
       box-shadow: 0 10px 25px var(--primary-glow);
-      transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
       border: 1px solid rgba(255, 255, 255, 0.15);
     }
 
@@ -336,16 +345,8 @@
     .btn-secondary {
       background: rgba(255, 255, 255, 0.05);
       color: var(--text-main);
-      text-decoration: none;
-      padding: 0.95rem 1.8rem;
-      border-radius: 14px;
       font-weight: 600;
-      font-size: 1rem;
-      display: inline-flex;
-      align-items: center;
-      gap: 0.6rem;
       border: 1px solid var(--card-border);
-      transition: all 0.2s ease;
     }
 
     .btn-secondary:hover {
@@ -356,16 +357,8 @@
     .btn-whatsapp-core {
       background: linear-gradient(135deg, #25D366, #128C7E);
       color: #ffffff;
-      text-decoration: none;
-      padding: 0.95rem 1.85rem;
-      border-radius: 14px;
       font-weight: 700;
-      font-size: 1rem;
-      display: inline-flex;
-      align-items: center;
-      gap: 0.6rem;
       box-shadow: 0 10px 25px rgba(37, 211, 102, 0.28);
-      transition: all 0.25s ease;
       border: 1px solid rgba(255, 255, 255, 0.2);
     }
 
@@ -376,7 +369,29 @@
     }
 
     .mobile-wa-float {
-      display: none;
+      position: fixed;
+      left: 22px;
+      bottom: 24px;
+      z-index: 2147482000;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 18px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, #25D366, #128C7E);
+      color: #ffffff;
+      font-size: 14.5px;
+      font-weight: 700;
+      text-decoration: none;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      box-shadow: 0 10px 26px rgba(18, 140, 126, 0.42);
+      transition: transform 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .mobile-wa-float:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 14px 32px rgba(37, 211, 102, 0.48);
+      color: #ffffff;
     }
 
     /* Bloque de Confianza: Verificación Google OAuth */
@@ -1322,22 +1337,10 @@
       }
       .cta-container { justify-content: center; }
       .mobile-wa-float {
-        position: fixed;
         left: 16px;
         bottom: 20px;
-        z-index: 9999;
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        padding: 11px 16px;
-        border-radius: 999px;
-        background: linear-gradient(135deg, #25D366, #128C7E);
-        color: #ffffff;
-        font-size: 14px;
-        font-weight: 700;
-        text-decoration: none;
-        border: 1px solid rgba(255, 255, 255, 0.24);
-        box-shadow: 0 10px 26px rgba(18, 140, 126, 0.42);
+        padding: 10px 15px;
+        font-size: 13.5px;
       }
       .oauth-trust-box { margin: 2rem auto 0 auto; text-align: left; }
       .steps-grid { grid-template-columns: 1fr; }
@@ -1584,7 +1587,7 @@
           <i class="fa-brands fa-telegram"></i> Iniciar en Telegram
         </a>
         <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20probar%20Silvania%20CoreAgent" target="_blank" rel="noopener noreferrer" class="btn-whatsapp-core" aria-label="Escribir a Silvania por WhatsApp">
-          <i class="fa-brands fa-whatsapp"></i> Escríbenos por WhatsApp
+          <i class="fa-brands fa-whatsapp"></i> WhatsApp
         </a>
         <a href="#como-funciona" class="btn-secondary">
           <i class="fa-solid fa-arrow-down"></i> Cómo funciona
@@ -1983,7 +1986,7 @@
         <i class="fa-brands fa-telegram"></i> Abrir @{{BOT_USERNAME}} en Telegram
       </a>
       <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20probar%20Silvania%20CoreAgent" target="_blank" rel="noopener noreferrer" class="btn-whatsapp-core" aria-label="Escribir a Silvania por WhatsApp">
-        <i class="fa-brands fa-whatsapp"></i> Escríbenos por WhatsApp
+        <i class="fa-brands fa-whatsapp"></i> WhatsApp
       </a>
       <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20una%20asesor%C3%ADa%20de%20implementaci%C3%B3n%20IA" target="_blank" rel="noopener noreferrer" class="btn-secondary" aria-label="Solicitar diagnóstico IA para tu negocio">
         <i class="fa-solid fa-calendar-check"></i> Pedir diagnóstico IA
