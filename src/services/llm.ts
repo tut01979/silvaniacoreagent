@@ -578,6 +578,65 @@ export const llmService = {
           }
         }
       },
+      {
+        type: "function",
+        function: {
+          name: "create_motion_summary_video",
+          description: "Genera un vídeo resumen ejecutivo corto en MP4 con Motion Graphics 2D ligeros (Canvas + FFmpeg Ken Burns/transiciones + locución opcional), acotado a máx. 6 escenas y 10-30 s en formato horizontal 16:9 o vertical 9:16 para WhatsApp/Telegram. Ejecuta con cola única (1 render a la vez) para no disparar CPU ni costes.",
+          parameters: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "Título principal del vídeo resumen" },
+              subtitle: { type: "string", description: "Subtítulo o contexto ejecutivo breve (opcional)" },
+              aspect_ratio: {
+                type: "string",
+                enum: ["16:9", "9:16"],
+                description: "'16:9' (horizontal presentación/demo) o '9:16' (vertical móvil para WhatsApp/Telegram)"
+              },
+              theme: {
+                type: "string",
+                enum: ["dark_executive", "clean_light"],
+                description: "Estilo visual corporativo"
+              },
+              scenes: {
+                type: "array",
+                description: "Entre 2 y 6 escenas visuales cortas (títulos, KPIs o bullets ejecutivos)",
+                items: {
+                  type: "object",
+                  properties: {
+                    title: { type: "string", description: "Titular de la escena" },
+                    subtitle: { type: "string", description: "Subtítulo breve (opcional)" },
+                    on_screen_text: { type: "string", description: "Texto destacado en pantalla (opcional)" },
+                    bullets: { type: "array", items: { type: "string" }, description: "Hasta 5 puntos breves" },
+                    metrics: {
+                      type: "array",
+                      items: {
+                        type: "object",
+                        properties: {
+                          label: { type: "string" },
+                          value: { type: "string" }
+                        },
+                        required: ["label", "value"]
+                      },
+                      description: "Hasta 4 tarjetas KPI para animar en la escena"
+                    },
+                    narration: { type: "string", description: "Frase corta locutada para esta escena (máx. ~100 caracteres)" }
+                  },
+                  required: ["title"]
+                }
+              },
+              narration_script: { type: "string", description: "Guion completo unificado de locución (máx. 520 caracteres, ~20-25 s)" },
+              include_voiceover: { type: "boolean", description: "Incluir voz neural gratuita (Edge-TTS). Por defecto true" },
+              include_music: { type: "boolean", description: "Añadir música corporativa suave de fondo. Por defecto true" },
+              target_duration_seconds: { type: "number", description: "Duración objetivo si no hay locución (entre 10 y 30 segundos; por defecto 20)" },
+              filename: { type: "string", description: "Nombre de archivo MP4 personalizado (opcional)" },
+              parent_id: { type: "string", description: "Carpeta de Google Drive (opcional, por defecto silvania/presentaciones)" },
+              send_telegram: { type: "boolean", description: "Enviar el MP4 directamente como vídeo en Telegram (por defecto true)" }
+            },
+            required: ["title", "scenes"]
+          }
+        }
+      },
       // ─── CALENDAR ───
       {
         type: "function",

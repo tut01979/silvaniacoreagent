@@ -2128,13 +2128,19 @@ async function sendPendingGeneratedDocuments(ctx: any, userId: number) {
   for (const doc of pendingDocs) {
     try {
       if (fs.existsSync(doc.filePath)) {
-        await ctx.replyWithDocument(
-          new InputFile(doc.filePath, doc.filename),
-          doc.caption ? { caption: doc.caption.slice(0, 900) } : undefined
-        );
+        const captionOpt = doc.caption ? { caption: doc.caption.slice(0, 900) } : undefined;
+        if (doc.kind === "video") {
+          try {
+            await ctx.replyWithVideo(new InputFile(doc.filePath, doc.filename), captionOpt);
+          } catch {
+            await ctx.replyWithDocument(new InputFile(doc.filePath, doc.filename), captionOpt);
+          }
+        } else {
+          await ctx.replyWithDocument(new InputFile(doc.filePath, doc.filename), captionOpt);
+        }
       }
     } catch (err: any) {
-      console.error(`⚠️ Error adjuntando documento en Telegram (${doc.filename}):`, err?.message || err);
+      console.error(`⚠️ Error adjuntando archivo en Telegram (${doc.filename}):`, err?.message || err);
     } finally {
       try {
         if (fs.existsSync(doc.filePath)) fs.unlinkSync(doc.filePath);

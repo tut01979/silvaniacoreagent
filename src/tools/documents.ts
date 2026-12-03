@@ -80,6 +80,7 @@ export interface PendingTelegramDocument {
   filePath: string;
   filename: string;
   caption?: string;
+  kind?: "document" | "video";
   createdAt: number;
 }
 
@@ -114,12 +115,13 @@ export function queuePendingTelegramDocument(
   userId: number,
   filePath: string,
   filename: string,
-  caption?: string
+  caption?: string,
+  kind: "document" | "video" = "document"
 ): void {
   if (!userId || !filePath) return;
   pruneStalePendingTelegramDocuments();
   const list = pendingTelegramDocsByUser.get(userId) || [];
-  list.push({ filePath, filename, caption, createdAt: Date.now() });
+  list.push({ filePath, filename, caption, kind, createdAt: Date.now() });
   pendingTelegramDocsByUser.set(userId, list.slice(-5));
 }
 
@@ -131,13 +133,13 @@ export function consumePendingTelegramDocuments(userId: number): PendingTelegram
   return list;
 }
 
-function ensureTempDir(): string {
+export function ensureTempDir(): string {
   const dir = path.join(process.cwd(), "temp");
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
 
-function sanitizeSafeSlug(raw: string, fallback: string = "documento"): string {
+export function sanitizeSafeSlug(raw: string, fallback: string = "documento"): string {
   const clean = String(raw || "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
@@ -147,7 +149,7 @@ function sanitizeSafeSlug(raw: string, fallback: string = "documento"): string {
   return clean || fallback;
 }
 
-function ensureExt(baseName: string, extWithDot: string): string {
+export function ensureExt(baseName: string, extWithDot: string): string {
   const lower = baseName.toLowerCase();
   return lower.endsWith(extWithDot.toLowerCase()) ? baseName : `${baseName}${extWithDot}`;
 }
@@ -764,7 +766,7 @@ export async function buildPptxBuffer(params: {
   return Buffer.isBuffer(out) ? out : Buffer.from(out);
 }
 
-async function uploadBufferToDrive(opts: {
+export async function uploadBufferToDrive(opts: {
   userId: number;
   name: string;
   targetMimeType: string;

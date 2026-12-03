@@ -5,6 +5,7 @@ import { checkMaliciousPattern, handleSecurityAlert } from "../services/security
 import { config } from "../config/config.js";
 import { driveList, driveSearch, driveMkdir, driveMove, driveUpload, driveRemove, driveReadFile, resolveOrCreateParentId } from "./drive.js";
 import { createDocumentTool, createPresentationTool, convertOrEditDriveDocumentTool } from "./documents.js";
+import { createMotionSummaryVideoTool } from "./motionVideo.js";
 import { calendarList, calendarCreate, calendarDelete, calendarUpdate, calendarFindFreeSlots } from "./calendar.js";
 import { userContextStore } from "../services/context.js";
 import { sheetsList, sheetsCreate, sheetsRead, sheetsWrite, sheetsAppend, sheetsCreateInvoice, sheetsCreateBudget } from "./sheets.js";
@@ -172,6 +173,10 @@ export const tools = {
   convert_or_edit_drive_document: async (params: any) => {
     const uId = params?.userId || userContextStore.getStore()?.userId || 0;
     return await convertOrEditDriveDocumentTool({ ...params, userId: uId });
+  },
+  create_motion_summary_video: async (params: any) => {
+    const uId = params?.userId || userContextStore.getStore()?.userId || 0;
+    return await createMotionSummaryVideoTool({ ...params, userId: uId });
   },
 
   // ─── CALENDAR ───
