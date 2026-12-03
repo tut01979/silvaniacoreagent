@@ -1,8 +1,15 @@
 import Groq from "groq-sdk";
 import OpenAI from "openai";
 import fs from "fs";
+import path from "path";
 import { config, resolveActiveModel } from "../config/config.js";
 import { isBetaUser } from "./authHelper.js";
+import {
+  classifyWorkload,
+  computeBufferSha256,
+  getCachedVisionDescription,
+  setCachedVisionDescription,
+} from "./capacityManager.js";
 
 const groq = new Groq({ apiKey: config.llm.groqKey });
 const openRouter = new OpenAI({
@@ -88,6 +95,18 @@ export const llmService = {
 
   async analyzeImage(messages: any[], imagePath: string) {
     const imageBuffer = fs.readFileSync(imagePath);
+    const workloadCheck = classifyWorkload({
+      kind: "image",
+      fileName: path.basename(imagePath),
+      fileSizeBytes: imageBuffer.length,
+    });
+    if (!workloadCheck.allowVisionOrLlm) {
+      return {
+        role: "assistant",
+        content: workloadCheck.userMessage || "La imagen supera el límite permitido para análisis visual.",
+      };
+    }
+
     const base64Image = imageBuffer.toString("base64");
     const ext = imagePath.split(".").pop()?.toLowerCase();
     let mimeType = "image/jpeg";
@@ -95,12 +114,28 @@ export const llmService = {
     else if (ext === "webp") mimeType = "image/webp";
     else if (ext === "gif") mimeType = "image/gif";
 
+    const extraPrompt = Array.isArray(messages)
+      ? messages
+          .map((m: any) => (typeof m?.content === "string" ? m.content.trim() : ""))
+          .filter(Boolean)
+          .join("\n")
+      : "";
+    const promptText =
+      extraPrompt ||
+      "¿Qué ves en esta imagen? Describe el contenido de forma detallada para poder generar un nombre de archivo profesional y descriptivo.";
+
+    const cacheKey = `${computeBufferSha256(imageBuffer)}::${promptText}`;
+    const cached = getCachedVisionDescription(cacheKey);
+    if (cached) {
+      console.log(`⚡ [Vision Cache Hit] Reutilizando descripción previa (${path.basename(imagePath)})`);
+      return { role: "assistant", content: cached };
+    }
+
     const payloadMessages: any[] = [
-      ...messages,
       {
         role: "user",
         content: [
-          { type: "text", text: "¿Qué ves en esta imagen? Describe el contenido de forma detallada para poder generar un nombre de archivo profesional y descriptivo." },
+          { type: "text", text: promptText },
           {
             type: "image_url",
             image_url: { url: `data:${mimeType};base64,${base64Image}` },
@@ -117,7 +152,11 @@ export const llmService = {
           messages: payloadMessages,
           model: vModel,
         });
-        return response.choices[0].message;
+        const resultMsg = response.choices[0].message;
+        if (resultMsg?.content) {
+          setCachedVisionDescription(cacheKey, String(resultMsg.content));
+        }
+        return resultMsg;
       } catch (error: any) {
         console.warn(`⚠️ Vision (${vModel}) falló:`, error.message);
       }
@@ -387,6 +426,153 @@ export const llmService = {
             type: "object",
             properties: {
               file_id: { type: "string", description: "El ID del archivo de Google Drive que se desea leer" }
+            },
+            required: ["file_id"]
+          }
+        }
+      },
+      {
+        type: "function",
+        function: {
+          name: "create_document",
+          description: "Crea documentos ejecutivos profesionales con diseño limpio y los guarda en Google Drive (y opcionalmente los adjunta en Telegram). Soporta PDF maquetado ('pdf'), Google Docs nativo editable ('gdoc'), Word editable ('docx') y Markdown ('md'). Úsalo para contratos, informes, propuestas, minutas, cartas o resúmenes.",
+          parameters: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "Título principal del documento" },
+              subtitle: { type: "string", description: "Subtítulo, cliente o contexto breve (opcional)" },
+              format: {
+                type: "string",
+                enum: ["pdf", "gdoc", "docx", "md"],
+                description: "Formato de salida: 'pdf' (maquetado ejecutivo), 'gdoc' (Google Docs nativo editable), 'docx' (Word editable), 'md' (Markdown)"
+              },
+              sections: {
+                type: "array",
+                description: "Secciones estructuradas del documento (recomendado para informes y propuestas profesionales)",
+                items: {
+                  type: "object",
+                  properties: {
+                    heading: { type: "string", description: "Título de la sección" },
+                    body: { type: "string", description: "Párrafo principal de la sección" },
+                    bullets: {
+                      type: "array",
+                      items: { type: "string" },
+                      description: "Lista de puntos clave"
+                    },
+                    table: {
+                      type: "object",
+                      properties: {
+                        headers: { type: "array", items: { type: "string" } },
+                        rows: { type: "array", items: { type: "array", items: { type: "string" } } }
+                      },
+                      required: ["headers", "rows"]
+                    }
+                  }
+                }
+              },
+              content: { type: "string", description: "Texto completo o Markdown alternativo si no se envían sections estructuradas" },
+              filename: { type: "string", description: "Nombre de archivo personalizado (opcional)" },
+              parent_id: { type: "string", description: "ID o nombre de carpeta en Google Drive (opcional, por defecto 'Documentos Silvania')" },
+              send_telegram: { type: "boolean", description: "Adjuntar el archivo directamente en el chat de Telegram además de subirlo a Drive (por defecto true si es archivo binario)" }
+            },
+            required: ["title"]
+          }
+        }
+      },
+      {
+        type: "function",
+        function: {
+          name: "create_presentation",
+          description: "Genera una presentación ejecutiva en PowerPoint (.pptx) con diseño visual corporativo (portada, diapositivas de bullets, dos columnas, KPIs o tablas) y opcionalmente crea también versión editable en Google Slides.",
+          parameters: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "Título principal de la presentación" },
+              subtitle: { type: "string", description: "Subtítulo de portada (opcional)" },
+              theme: {
+                type: "string",
+                enum: ["dark_executive", "clean_light"],
+                description: "Estilo visual: 'dark_executive' (elegante fondo oscuro) o 'clean_light' (corporativo claro)"
+              },
+              also_google_slides: { type: "boolean", description: "Si es true y Drive está conectado, convierte una copia editable a Google Slides además del .pptx" },
+              slides: {
+                type: "array",
+                description: "Lista ordenada de diapositivas de contenido (además de la portada automática)",
+                items: {
+                  type: "object",
+                  properties: {
+                    title: { type: "string", description: "Título de la diapositiva" },
+                    subtitle: { type: "string", description: "Subtítulo breve de la diapositiva (opcional)" },
+                    layout: {
+                      type: "string",
+                      enum: ["bullets", "two_column", "metrics", "closing"],
+                      description: "Diseño visual de la diapositiva"
+                    },
+                    bullets: { type: "array", items: { type: "string" }, description: "Puntos clave concisos" },
+                    metrics: {
+                      type: "array",
+                      items: {
+                        type: "object",
+                        properties: {
+                          label: { type: "string" },
+                          value: { type: "string" }
+                        },
+                        required: ["label", "value"]
+                      },
+                      description: "Tarjetas KPI / métricas destacadas"
+                    },
+                    table: {
+                      type: "object",
+                      properties: {
+                        headers: { type: "array", items: { type: "string" } },
+                        rows: { type: "array", items: { type: "array", items: { type: "string" } } }
+                      },
+                      required: ["headers", "rows"]
+                    },
+                    notes: { type: "string", description: "Notas del orador (opcional)" }
+                  },
+                  required: ["title"]
+                }
+              },
+              filename: { type: "string", description: "Nombre de archivo .pptx personalizado (opcional)" },
+              parent_id: { type: "string", description: "ID o nombre de carpeta en Google Drive (opcional)" },
+              send_telegram: { type: "boolean", description: "Adjuntar el .pptx directamente en Telegram (por defecto true)" }
+            },
+            required: ["title", "slides"]
+          }
+        }
+      },
+      {
+        type: "function",
+        function: {
+          name: "convert_or_edit_drive_document",
+          description: "Convierte o edita de forma rápida y con mínimo consumo computacional un documento existente de Google Drive (por ejemplo PDF -> Google Docs editable / Word / nuevo PDF maquetado). Extrae texto localmente sin gastar tokens extra de visión y aplica reemplazos exactos de texto o anexos.",
+          parameters: {
+            type: "object",
+            properties: {
+              file_id: { type: "string", description: "ID del archivo en Google Drive a convertir o editar" },
+              output_format: {
+                type: "string",
+                enum: ["gdoc", "pdf", "docx", "md"],
+                description: "Formato de destino: 'gdoc' (Google Docs editable), 'pdf' (nuevo PDF regenerado con cambios), 'docx' (Word), 'md' (Markdown)"
+              },
+              replacements: {
+                type: "array",
+                description: "Lista de sustituciones puntuales de texto a aplicar sin reescribir todo el documento",
+                items: {
+                  type: "object",
+                  properties: {
+                    find: { type: "string", description: "Texto exacto a buscar" },
+                    replace: { type: "string", description: "Texto nuevo de sustitución" },
+                    case_sensitive: { type: "boolean", description: "Distinguir mayúsculas/minúsculas (opcional)" }
+                  },
+                  required: ["find", "replace"]
+                }
+              },
+              append_text: { type: "string", description: "Párrafo o cláusula adicional para añadir al final del documento (opcional)" },
+              new_title: { type: "string", description: "Nuevo nombre del archivo resultante (opcional)" },
+              parent_id: { type: "string", description: "Carpeta destino en Google Drive (opcional)" },
+              send_telegram: { type: "boolean", description: "Adjuntar también por Telegram si el formato de salida es binario (pdf/docx/md)" }
             },
             required: ["file_id"]
           }

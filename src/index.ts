@@ -12,6 +12,8 @@ import express from "express";
 import path from "path";
 import { userContextStore } from "./services/context.js";
 import { executeTool } from "./tools/index.js";
+import { consumePendingTelegramDocuments } from "./tools/documents.js";
+import { classifyWorkload, registerTelegramImageTurn } from "./services/capacityManager.js";
 import { MOTIVATIONAL_QUOTES } from "./config/quotes.js";
 import { 
   checkMaliciousPattern, 
@@ -2117,6 +2119,28 @@ async function safeSendMessage(botInstance: Bot, userId: number, text: string) {
 
 async function safeReply(ctx: any, text: string) {
   await safeSendMessage(bot, ctx.chat.id, text);
+}
+
+async function sendPendingGeneratedDocuments(ctx: any, userId: number) {
+  const pendingDocs = consumePendingTelegramDocuments(userId);
+  if (!pendingDocs.length) return;
+
+  for (const doc of pendingDocs) {
+    try {
+      if (fs.existsSync(doc.filePath)) {
+        await ctx.replyWithDocument(
+          new InputFile(doc.filePath, doc.filename),
+          doc.caption ? { caption: doc.caption.slice(0, 900) } : undefined
+        );
+      }
+    } catch (err: any) {
+      console.error(`⚠️ Error adjuntando documento en Telegram (${doc.filename}):`, err?.message || err);
+    } finally {
+      try {
+        if (fs.existsSync(doc.filePath)) fs.unlinkSync(doc.filePath);
+      } catch {}
+    }
+  }
 }
 
 /**
@@ -4389,6 +4413,7 @@ bot.on("message:text", async (ctx) => {
     
     // Enviar respuesta de texto
     await safeReply(ctx, response);
+    await sendPendingGeneratedDocuments(ctx, userId);
 
     // OPCIONAL: Enviar también audio (TTS) si se solicita o hay palabras clave y el bot no está silenciado
     const isMuted = await dbService.getMuteVoice(userId);
@@ -4516,6 +4541,14 @@ bot.on("message:photo", async (ctx) => {
     return await handleTelegramMarketingImageUpload(ctx, userId, photo.file_id, caption, ".jpg");
   }
 
+  const burst = registerTelegramImageTurn(userId, ctx.message.media_group_id, photo.file_size);
+  if (!burst.allowed) {
+    if (burst.shouldNotify && burst.assessment.userMessage) {
+      await safeReply(ctx, `⚠️ ${burst.assessment.userMessage}`);
+    }
+    return;
+  }
+
   await ctx.replyWithChatAction("typing");
   const typingInterval = setInterval(() => {
     ctx.replyWithChatAction("typing").catch(() => {});
@@ -4527,23 +4560,30 @@ bot.on("message:photo", async (ctx) => {
     const originalName = `photo_${Date.now()}.jpg`;
 
     // Subir la foto automáticamente a Drive, pero pasando saveDescriptionFile = false
-    const { descriptiveName, description, fileId } = await userContextStore.run({ userId }, () =>
+    const { descriptiveName, description, fileId, capacityAssessment } = await userContextStore.run({ userId }, () =>
       fileManager.processAndUpload(userId, fileUrl, originalName, true, undefined, false)
     );
     clearInterval(typingInterval);
+
+    if (capacityAssessment && !capacityAssessment.allowVisionOrLlm) {
+      await safeReply(ctx, `⚠️ ${capacityAssessment.userMessage || description}`);
+      return;
+    }
     
     const fileLink = generateDriveLink(fileId, false);
+    const batchNotice = burst.assessment.userMessage ? `\nControl de capacidad: ${burst.assessment.userMessage}` : "";
     const agentContext = `El usuario ha enviado una imagen que ya he subido automáticamente a su Google Drive como "${descriptiveName}" (ID: ${fileId || "no disponible"}).
     Enlace de visualización directa: ${fileLink}
     
-    Descripción visual de lo que hay en la imagen: "${description}".
+    Descripción visual de lo que hay en la imagen: "${description}".${caption ? `\nInstrucción adjunta del usuario: "${caption}".` : ""}${batchNotice}
     
-    Por favor, informa al usuario que has guardado el archivo en su Google Drive (dándole el enlace directo de apertura), describe la imagen en pantalla y pregúntale qué desea que hagas a continuación con ella (ej. transcribirla, analizar datos, etc.).
+    Por favor, informa al usuario que has guardado el archivo en su Google Drive (dándole el enlace directo de apertura), describe la imagen en pantalla y, si incluyó una instrucción (como replicar una factura o tabla en Google Sheets), ejecútala directamente; si no pidió acción concreta, pregúntale qué desea hacer a continuación.
     
     REGLA: NO guardes la descripción en un archivo de texto en Drive ni crees ningún documento de descripción a menos que el usuario te lo pida explícitamente.`;
 
     const response = await runAgent(userId, agentContext);
     await safeReply(ctx, response);
+    await sendPendingGeneratedDocuments(ctx, userId);
   } catch (error) {
     console.error("Error procesando foto:", error);
     await ctx.reply("❌ No pude procesar o subir la imagen.");
@@ -4568,11 +4608,34 @@ bot.on("message:document", async (ctx) => {
   const docCaption = (ctx.message.caption || "").trim();
   const docName = doc.file_name || "";
   const docMime = String(doc.mime_type || "").toLowerCase();
+  const docSizeBytes = Number(doc.file_size || 0);
   const isImageDoc = docMime.startsWith("image/") || /\.(png|jpe?g|webp|gif|svg)$/i.test(docName);
+  const isPdfDoc = docMime === "application/pdf" || /\.pdf$/i.test(docName);
   if (/^\/marketing\b/i.test(docCaption) && isImageDoc) {
     const extMatch = docName.match(/\.(png|jpe?g|webp|gif|svg)$/i);
     const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : (docMime.includes("png") ? ".png" : ".jpg");
     return await handleTelegramMarketingImageUpload(ctx, userId, doc.file_id, docCaption, ext);
+  }
+
+  if (isImageDoc) {
+    const imgBurst = registerTelegramImageTurn(userId, ctx.message.media_group_id, docSizeBytes);
+    if (!imgBurst.allowed) {
+      if (imgBurst.shouldNotify && imgBurst.assessment.userMessage) {
+        await safeReply(ctx, `⚠️ ${imgBurst.assessment.userMessage}`);
+      }
+      return;
+    }
+  } else {
+    const preDocCheck = classifyWorkload({
+      kind: isPdfDoc ? "pdf" : "document",
+      fileName: docName || "documento",
+      fileSizeBytes: docSizeBytes,
+      userText: docCaption,
+    });
+    if (!preDocCheck.allowVisionOrLlm) {
+      await safeReply(ctx, `⚠️ ${preDocCheck.userMessage}`);
+      return;
+    }
   }
 
   await ctx.replyWithChatAction("typing");
@@ -4585,19 +4648,29 @@ bot.on("message:document", async (ctx) => {
     const fileUrl = `https://api.telegram.org/file/bot${config.telegram.token}/${file.file_path}`;
     const originalName = doc.file_name || `doc_${Date.now()}`;
 
-    const { descriptiveName, description, fileId, descriptionFileId } = await userContextStore.run({ userId }, () =>
+    const { descriptiveName, description, fileId, descriptionFileId, capacityAssessment } = await userContextStore.run({ userId }, () =>
       fileManager.processAndUpload(userId, fileUrl, originalName, false)
     );
     clearInterval(typingInterval);
+
+    if (capacityAssessment && !capacityAssessment.allowVisionOrLlm && !docCaption) {
+      const fileLink = fileId ? `\n🔗 [Abrir archivo en Drive](${generateDriveLink(fileId, false)})` : "";
+      await safeReply(ctx, `⚠️ ${capacityAssessment.userMessage || description}${fileLink}`);
+      return;
+    }
     
     const descFileLink = descriptionFileId ? generateDriveLink(descriptionFileId, false) : "";
+    const capacityLine = capacityAssessment?.userMessage
+      ? `\nEstado de capacidad detectado: "${capacityAssessment.userMessage}".`
+      : "";
     const agentContext = `He subido un documento llamado "${descriptiveName}" (ID: ${fileId || "no disponible"}). Descripción: ${description}. 
-    ${descriptionFileId ? `Se ha generado una nota persistente (ID: ${descriptionFileId}, Enlace: ${descFileLink}).` : ""}
-    Infórmale al usuario y pregúntale qué quiere hacer con él.`;
+    ${descriptionFileId ? `Se ha generado una nota persistente (ID: ${descriptionFileId}, Enlace: ${descFileLink}).` : ""}${docCaption ? `\nInstrucción adicional adjunta del usuario: "${docCaption}".` : ""}${capacityLine}
+    Infórmale al usuario (incluyendo cualquier aviso de capacidad si aplica) y pregúntale qué quiere hacer con él (o ejecuta directamente su instrucción adjunta si está dentro de los límites).`;
     
     const response = await runAgent(userId, agentContext);
     
     await safeReply(ctx, response);
+    await sendPendingGeneratedDocuments(ctx, userId);
   } catch (error) {
     console.error("Error procesando documento:", error);
     await ctx.reply("❌ No pude procesar o subir el documento.");
@@ -4680,6 +4753,7 @@ bot.on("message:voice", async (ctx) => {
     
     // 3. Responder con texto
     await safeReply(ctx, response);
+    await sendPendingGeneratedDocuments(ctx, userId);
 
     // 4. Responder con voz (TTS) - Siempre en respuesta a un audio (si no está silenciado ni es prospección/tabla)
     const isMuted = await dbService.getMuteVoice(userId);
@@ -4762,6 +4836,7 @@ bot.on("message:video_note", async (ctx) => {
 
     // 3. Responder con texto
     await safeReply(ctx, response);
+    await sendPendingGeneratedDocuments(ctx, userId);
 
     // 4. Responder con voz si no está silenciado ni es prospección/tabla
     const isMuted = await dbService.getMuteVoice(userId);
@@ -4890,6 +4965,7 @@ bot.on("message:video", async (ctx) => {
 
     // 3. Responder con texto
     await safeReply(ctx, response);
+    await sendPendingGeneratedDocuments(ctx, userId);
   } catch (error) {
     console.error("Error procesando video:", error);
     await ctx.reply("❌ No pude transcribir el audio del video.");

@@ -587,8 +587,8 @@ export async function runAgent(
     const { calendarText, offsetStr, todayIso: isoLocal, nowStr } = getMadridRelativeCalendar(now);
 
     const googleToolsStr = userTier === "prod"
-      ? `\`gmail_send\`, \`drive_list\`, \`drive_search\`, \`drive_mkdir\`, \`drive_move\`, \`drive_upload\`, \`drive_remove\`, \`drive_create_text_file\`, \`drive_read_file\`, \`calendar_list\`, \`calendar_create\`, \`calendar_delete\`, \`calendar_update\`, \`sheets_list\`, \`sheets_create\`, \`sheets_read\`, \`sheets_write\`, \`sheets_append\`, \`sheets_create_invoice\`, \`sheets_create_budget\``
-      : `\`gmail_list\`, \`gmail_search\`, \`gmail_thread\`, \`gmail_send\`, \`drive_list\`, \`drive_search\`, \`drive_mkdir\`, \`drive_move\`, \`drive_upload\`, \`drive_remove\`, \`drive_create_text_file\`, \`drive_read_file\`, \`calendar_list\`, \`calendar_create\`, \`calendar_delete\`, \`calendar_update\`, \`sheets_list\`, \`sheets_create\`, \`sheets_read\`, \`sheets_write\`, \`sheets_append\`, \`sheets_create_invoice\`, \`sheets_create_budget\`, \`google_workspace\``;
+      ? `\`gmail_send\`, \`drive_list\`, \`drive_search\`, \`drive_mkdir\`, \`drive_move\`, \`drive_upload\`, \`drive_remove\`, \`drive_create_text_file\`, \`drive_read_file\`, \`create_document\`, \`create_presentation\`, \`convert_or_edit_drive_document\`, \`calendar_list\`, \`calendar_create\`, \`calendar_delete\`, \`calendar_update\`, \`sheets_list\`, \`sheets_create\`, \`sheets_read\`, \`sheets_write\`, \`sheets_append\`, \`sheets_create_invoice\`, \`sheets_create_budget\``
+      : `\`gmail_list\`, \`gmail_search\`, \`gmail_thread\`, \`gmail_send\`, \`drive_list\`, \`drive_search\`, \`drive_mkdir\`, \`drive_move\`, \`drive_upload\`, \`drive_remove\`, \`drive_create_text_file\`, \`drive_read_file\`, \`create_document\`, \`create_presentation\`, \`convert_or_edit_drive_document\`, \`calendar_list\`, \`calendar_create\`, \`calendar_delete\`, \`calendar_update\`, \`sheets_list\`, \`sheets_create\`, \`sheets_read\`, \`sheets_write\`, \`sheets_append\`, \`sheets_create_invoice\`, \`sheets_create_budget\`, \`google_workspace\``;
 
     const gmailHandlingStr = userTier === "prod"
       ? `━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -951,12 +951,25 @@ ${gmailHandlingStr}
 - Si no hay eventos: dilo claramente.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-## 🔷 MANEJO DE OCR
+## 🔷 DOCUMENTOS E IMÁGENES (FACTURAS, PDFs Y LÍMITES DE CAPACIDAD)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-- Si el PDF tiene texto → lectura nativa.
-- Si no tiene texto → OCR.
-- Si está vacío → dilo.
-- Nunca inventes contenido.
+- **Facturas / tickets por foto (1–2 imágenes claras):** extrae comercio, fecha, conceptos, importes, IVA y total y replica/registra la tabla en **Google Sheets** (\`sheets_create\`, \`sheets_append\` o \`sheets_create_invoice\`). Si algún dígito o importe está borroso en la imagen, avisa y pide confirmación breve antes de darlo por definitivo.
+- **Imágenes por turno:** máximo **3 fotos** por bloque. Si el usuario manda o pide analizar un lote largo (p. ej. 10–20 fotos de un contrato o sentencia), explica el límite de 3 fotos por turno y pídele el PDF digital o entregas de 3 en 3; nunca lances OCR masivo automático ni inventes texto no legible.
+- **PDFs con texto digital vs escaneados:**
+  - En PDFs digitales (incluidos largos), prioriza resumen ejecutivo, fechas, importes o tablas estructuradas sin volcar 40+ páginas literales al chat.
+  - En PDFs escaneados sin texto digital extraíble, dilo claramente y pide el PDF digital o 1–2 páginas/zonas concretas en lugar de inventar o prometer OCR masivo.
+  - Si el documento es **legal** (sentencia, contrato, demanda), añade un aviso breve indicando que el resumen es informativo y no sustituye asesoramiento jurídico profesional.
+- **Plantillas en este hilo:** si el usuario indica columnas concretas o comparte una referencia visual en esta conversación para crear una hoja o PDF puntual, síguelas en el turno actual; aclara con honestidad que las plantillas persistentes complejas (Excel con estilos/fórmulas aprendidas entre sesiones) no forman parte de esta versión MVP.
+- Nunca inventes contenido ni cifras que no figuren en el documento o imagen.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+## 📄 MANEJO DE DOCUMENTOS EJECUTIVOS (PDF, DOCS, WORD, POWERPOINT / SLIDES)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+- Para generar **PDFs maquetados**, **Google Docs nativos editables**, **Word (.docx)** o **Markdown (.md)** usa \`create_document\` (preferentemente con \`sections\` estructuradas: \`heading\`, \`body\`, \`bullets\` y \`table\`).
+- Para generar **presentaciones PowerPoint (.pptx)** ejecutivas (portada, KPIs, dos columnas, bullets o tablas) usa \`create_presentation\` (con \`also_google_slides: true\` si el usuario pide también versión Google Slides editable).
+- Si el usuario entrega o referencia un documento en Drive para **convertirlo o aplicar cambios concretos** (por ejemplo PDF → Google Docs / Word / nuevo PDF editado), usa \`convert_or_edit_drive_document\` con \`replacements\` y/o \`append_text\`: extrae el texto localmente en milisegundos sin gastar tokens extra de visión ni reescribir el archivo entero con el modelo.
+- Devuelve siempre los enlaces reales de Google Drive devueltos por la herramienta (y para archivos binarios \`pdf\`, \`pptx\`, \`docx\`, \`md\` confirma que se adjunta el archivo en Telegram si aplica).
+- Si preguntan por descargar herramientas o librerías gratuitas en su Google Drive para ahorrar cómputo: aclara con honestidad que las skills en Drive (\`silvania/skills/\`) son plantillas de instrucciones (\`SKILL.md\`), nunca código binario o ejecutable descargado desde Drive por seguridad; los motores ligeros (\`pdfkit\`, \`pptxgenjs\`, \`pdf-parse\`) corren precompilados en el servidor para gastar mínimo cómputo y casi cero tokens.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ## 🔷 MANEJO DE PROSPECCIÓN COMERCIAL E INVESTIGACIÓN EMPRESARIAL
@@ -1091,7 +1104,7 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
 
       // Detección de IDs de Google Drive (ej. 1lwnmyCvSwjvjpHtXlvNCFWohThg9VLaj) y operaciones con documentos / PDFs
       const hasDriveFileId = /\b[a-zA-Z0-9_-]{25,65}\b/.test(userMessage);
-      const isDocOrFile = /\b(pdf|documento|documentos|doc|docx|archivo|archivos|analiza|analizar|analisis|análisis|analyze|adjunto|adjuntos)\b/i.test(userMessage);
+      const isDocOrFile = /\b(pdf|documento|documentos|doc|docx|word|gdoc|md|markdown|archivo|archivos|analiza|analizar|analisis|análisis|analyze|adjunto|adjuntos|pptx|ppt|powerpoint|presentaci[oó]n|presentaciones|diapositivas|slides|informe|propuesta|contrato|sentencia|convierte|convertir|convertirlo|edita|editar|imagen|im[aá]genes|foto|fotos|ticket|recibo|albar[aá]n)\b/i.test(userMessage);
       if (hasDriveFileId || isDocOrFile) {
         requiresTools = true;
       }
@@ -1784,7 +1797,7 @@ export function hasTaskOrQuestionIntent(text: string): boolean {
   if (!text) return false;
   const clean = text.trim();
   if (
-    /\b(crea|crear|agendar|agenda|programa|programar|apunta|apuntar|anota|anotar|pon|poner|evento|eventos|cita|citas|reuni[oó]n|reuniones|recordatorio|calendar|calendario|factura|facturas|presupuesto|presupuestos|proforma|proformas|cotizacion|cotizaciones|budget|hoja|hojas|sheet|sheets|excel|tabla|parte|taller|correo|correos|email|emails|gmail|env[ií]a|enviar|manda|mandar|redacta|redactar|drive|carpeta|archivo|archivos|documento|documentos|pdf|sube|subir|descarga|descargar|busca|buscar|investiga|investigar|lista|listar|lee|leer|analiza|analizar|resumen|resume|resumir|borra|borrar|elimina|eliminar|mueve|mover|actualiza|actualizar|modifica|modificar|cambia|cambiar|skill|skills|habilidad|web|url|link|enlace|auth|vincular|conectar|transcribe|transcribir|youtube|video|noticias|ayer|mañana|manana|pasado\s+mañana|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\b/i.test(clean)
+    /\b(crea|crear|genera|generar|agendar|agenda|programa|programar|apunta|apuntar|anota|anotar|pon|poner|evento|eventos|cita|citas|reuni[oó]n|reuniones|recordatorio|calendar|calendario|factura|facturas|ticket|recibo|albar[aá]n|presupuesto|presupuestos|proforma|proformas|cotizacion|cotizaciones|budget|hoja|hojas|sheet|sheets|excel|tabla|parte|taller|correo|correos|email|emails|gmail|env[ií]a|enviar|manda|mandar|redacta|redactar|drive|carpeta|archivo|archivos|documento|documentos|pdf|word|docx|gdoc|pptx|ppt|powerpoint|presentaci[oó]n|presentaciones|diapositivas|slides|informe|propuesta|contrato|sentencia|imagen|im[aá]genes|foto|fotos|convierte|convertir|edita|editar|sube|subir|descarga|descargar|busca|buscar|investiga|investigar|lista|listar|lee|leer|analiza|analizar|resumen|resume|resumir|borra|borrar|elimina|eliminar|mueve|mover|actualiza|actualizar|modifica|modificar|cambia|cambiar|skill|skills|habilidad|web|url|link|enlace|auth|vincular|conectar|transcribe|transcribir|youtube|video|noticias|ayer|mañana|manana|pasado\s+mañana|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\b/i.test(clean)
   ) {
     return true;
   }

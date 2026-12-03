@@ -2,6 +2,7 @@ import { runGog } from "./gogWrapper.js";
 import { llmService } from "../services/llm.js";
 import { config } from "../config/config.js";
 import { userContextStore } from "../services/context.js";
+import { classifyWorkload, inspectPdfBufferQuick } from "../services/capacityManager.js";
 import fs from "fs";
 import path from "path";
 
@@ -26,6 +27,18 @@ export async function analyzeDocument({ file_id, prompt, userId }: { file_id: st
     const meta = JSON.parse(metaRaw);
     const mimeType = meta.mimeType || meta.file?.mimeType || "";
     const name = meta.name || meta.file?.name || "documento";
+    const metaSizeBytes = Number(meta.size || meta.file?.size || 0);
+    const looksLikePdf = mimeType === "application/pdf" || name.toLowerCase().endsWith(".pdf");
+
+    const preSizeCheck = classifyWorkload({
+      kind: looksLikePdf ? "pdf" : "document",
+      fileName: name,
+      fileSizeBytes: metaSizeBytes,
+      userText: prompt,
+    });
+    if (!preSizeCheck.allowVisionOrLlm) {
+      return `⚠️ ${preSizeCheck.userMessage}`;
+    }
     
     let downloadPath = tempPath;
     const isGoogleDoc = mimeType.startsWith("application/vnd.google-apps.");
@@ -45,33 +58,44 @@ export async function analyzeDocument({ file_id, prompt, userId }: { file_id: st
     }
 
     let textContent = "";
+    let pdfCapacityWarning = "";
     const extension = path.extname(downloadPath).toLowerCase();
     const isPdf = extension === ".pdf" || mimeType === "application/pdf" || name.toLowerCase().includes("pdf");
-    
+    const actualSize = fs.statSync(downloadPath).size;
+
+    const dlCheck = classifyWorkload({
+      kind: isPdf ? "pdf" : "document",
+      fileName: name,
+      fileSizeBytes: actualSize,
+      userText: prompt,
+    });
+    if (!dlCheck.allowVisionOrLlm) {
+      try { if (fs.existsSync(downloadPath)) fs.unlinkSync(downloadPath); } catch {}
+      return `⚠️ ${dlCheck.userMessage}`;
+    }
+
     if ([".txt", ".csv", ".json", ".md"].includes(extension)) {
       textContent = fs.readFileSync(downloadPath, "utf-8");
     } else if (isPdf) {
       try {
-        const pdfParseModule = (await import("pdf-parse")) as any;
-        const PDFParseClass = pdfParseModule.PDFParse || pdfParseModule.default?.PDFParse;
         const dataBuffer = fs.readFileSync(downloadPath);
-        if (typeof PDFParseClass === "function") {
-          const parser = new PDFParseClass({ data: dataBuffer });
-          const textResult = await parser.getText();
-          const extracted = (textResult.text || "").trim();
-          textContent = extracted.length >= 10
-            ? extracted
-            : "ATENCIÓN: Este PDF no contiene capa de texto digital legible porque está formado por páginas con imágenes o documentos escaneados. NO afirmes que el archivo está vacío; indica claramente que contiene páginas escaneadas sin texto OCR extraíble.";
-          if (parser.destroy) await parser.destroy();
-        } else if (typeof pdfParseModule.default === "function") {
-          const textResult = await pdfParseModule.default(dataBuffer);
-          const extracted = (textResult.text || "").trim();
-          textContent = extracted.length >= 10
-            ? extracted
-            : "ATENCIÓN: Este PDF no contiene capa de texto digital legible porque está formado por páginas con imágenes o documentos escaneados. NO afirmes que el archivo está vacío; indica claramente que contiene páginas escaneadas sin texto OCR extraíble.";
-        } else {
-          textContent = "[PDF text extraction error: No se encontró un motor compatible para parsear el PDF]";
+        const inspected = await inspectPdfBufferQuick(dataBuffer);
+        const pdfAssessment = classifyWorkload({
+          kind: "pdf",
+          fileName: name,
+          fileSizeBytes: actualSize,
+          pageCount: inspected.pageCount,
+          extractableChars: inspected.trimmedChars,
+          userText: prompt,
+        });
+        if (!pdfAssessment.allowVisionOrLlm) {
+          try { if (fs.existsSync(downloadPath)) fs.unlinkSync(downloadPath); } catch {}
+          return `⚠️ ${pdfAssessment.userMessage}`;
         }
+        if (pdfAssessment.userMessage) {
+          pdfCapacityWarning = `\n> ℹ️ _${pdfAssessment.userMessage}_\n`;
+        }
+        textContent = inspected.text;
       } catch (pdfErr: any) {
         console.error("Error parseando PDF en analyzeDocument:", pdfErr.message);
         textContent = `[PDF text extraction error: ${pdfErr.message}]`;
@@ -86,7 +110,6 @@ export async function analyzeDocument({ file_id, prompt, userId }: { file_id: st
     if (textContent.startsWith("[PDF text extraction error:") || textContent.includes("no legible directamente")) {
       return `❌ No pude leer el archivo "${name}" (ID: ${file_id}): ${textContent}`;
     }
-    try { if (fs.existsSync(downloadPath)) fs.unlinkSync(downloadPath); } catch {}
 
     console.log(`🤖 [Document Analyzer] Enviando contenido del documento a ${config.llm.openRouterVisionModel}...`);
     const analysisPrompt = prompt || "Analiza el siguiente documento y resume su contenido de forma detallada.";
@@ -100,7 +123,7 @@ export async function analyzeDocument({ file_id, prompt, userId }: { file_id: st
 
     const response = await llmService.chatWithoutTools(messages, config.llm.openRouterVisionModel);
     
-    return `📄 **Análisis de Documento "${name}" (ID: ${file_id}):**\n\n${response}`;
+    return `📄 **Análisis de Documento "${name}" (ID: ${file_id}):**${pdfCapacityWarning}\n\n${response}`;
   } catch (error: any) {
     try {
       const files = fs.readdirSync(path.join(process.cwd(), "temp"));

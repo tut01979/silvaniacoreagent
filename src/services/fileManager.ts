@@ -5,6 +5,7 @@ import { config } from "../config/config.js";
 import { llmService } from "./llm.js";
 import { executeTool } from "../tools/index.js";
 import { runGog } from "../tools/gogWrapper.js";
+import { classifyWorkload, inspectPdfBufferQuick, WorkloadAssessment } from "./capacityManager.js";
 
 // ID permanente de la carpeta de subidas (la principal, no los duplicados)
 const UPLOADS_FOLDER_ID = "1rNNiFnS7XlzsUvdNTykTQY09So3b3eLo";
@@ -160,7 +161,7 @@ export const fileManager = {
     isPhoto: boolean,
     targetFolderId?: string,
     saveDescriptionFile: boolean = false
-  ): Promise<{ descriptiveName: string; description: string; fileId: string; descriptionFileId?: string }> {
+  ): Promise<{ descriptiveName: string; description: string; fileId: string; descriptionFileId?: string; capacityAssessment?: WorkloadAssessment }> {
     const extension = path.extname(originalName).toLowerCase() || (isPhoto ? ".jpg" : "");
     
     // 1. Descargar localmente con nombre temporal
@@ -171,8 +172,26 @@ export const fileManager = {
     try {
       let descriptiveName: string;
       let description = "Archivo sin descripción detallada.";
+      let capacityAssessment: WorkloadAssessment | undefined;
+      const actualSize = fs.statSync(localPath).size;
+      const isImageFile = isPhoto || [".jpg", ".jpeg", ".png", ".webp"].includes(extension);
 
-      if (isPhoto || [".jpg", ".jpeg", ".png", ".webp"].includes(extension)) {
+      const sizeAssessment = classifyWorkload({
+        kind: isImageFile ? "image" : extension === ".pdf" ? "pdf" : "document",
+        fileName: originalName,
+        fileSizeBytes: actualSize,
+      });
+      if (!sizeAssessment.allowVisionOrLlm) {
+        try { if (fs.existsSync(localPath)) fs.unlinkSync(localPath); } catch {}
+        return {
+          descriptiveName: originalName,
+          description: sizeAssessment.userMessage || "El archivo supera el límite permitido.",
+          fileId: "",
+          capacityAssessment: sizeAssessment,
+        };
+      }
+
+      if (isImageFile) {
         // Generar nombre descriptivo mediante visión del LLM
         const visionResponse = await llmService.analyzeImage([], localPath);
         description = (visionResponse.content || "").trim();
@@ -180,16 +199,35 @@ export const fileManager = {
         const baseName = await this.generateDescriptiveName(localPath, originalName, extension, description);
         descriptiveName = `${baseName}${extension}`;
       } else {
+        if (extension === ".pdf") {
+          try {
+            const inspected = await inspectPdfBufferQuick(fs.readFileSync(localPath));
+            capacityAssessment = classifyWorkload({
+              kind: "pdf",
+              fileName: originalName,
+              fileSizeBytes: actualSize,
+              pageCount: inspected.pageCount,
+              extractableChars: inspected.trimmedChars,
+            });
+            const pageLabel = inspected.pageCount ? `${inspected.pageCount} página(s)` : "páginas no especificadas";
+            description = inspected.trimmedChars >= 15
+              ? `PDF digital (${pageLabel}, ${inspected.trimmedChars} caracteres de texto seleccionable).`
+              : `PDF sin capa de texto digital (${pageLabel}; parece documento escaneado).`;
+          } catch {
+            description = `Documento PDF: ${originalName}`;
+          }
+        }
+
         // Documentos (PDF, etc): mejorar nombre si es genérico
         const isGeneric = /^(file_|document_|doc_|\d+\.|untitled|telegram)/i.test(originalName);
         if (isGeneric) {
           const prompt = `El usuario envió un documento llamado "${originalName}". Genera un nombre profesional y descriptivo en español (sin espacios, usando guiones bajos) basado en el nombre original. Responde SOLO con el nombre incluyendo la extensión.`;
           const nameResp = await llmService.chat([{ role: "user", content: prompt }]);
           descriptiveName = (nameResp.content || originalName).trim().replace(/ /g, "_");
-          description = `Documento procesado: ${descriptiveName}`;
+          if (extension !== ".pdf") description = `Documento procesado: ${descriptiveName}`;
         } else {
           descriptiveName = originalName.replace(/ /g, "_");
-          description = `Documento: ${descriptiveName}`;
+          if (extension !== ".pdf") description = `Documento: ${descriptiveName}`;
         }
       }
 
@@ -253,7 +291,7 @@ export const fileManager = {
       // 6. Limpiar archivo local
       try { if (fs.existsSync(finalLocalPath)) fs.unlinkSync(finalLocalPath); } catch {}
 
-      return { descriptiveName, description, fileId, descriptionFileId };
+      return { descriptiveName, description, fileId, descriptionFileId, capacityAssessment };
     } catch (error) {
       // Limpiar cualquier archivo temporal que quede
       try { 

@@ -2,6 +2,7 @@ import { runGog, stripAnsi } from "./gogWrapper.js";
 import { generateDriveLink, generateDriveSearchLink } from "../services/linkGenerator.js";
 import { formatFolderLink, formatFileLink } from "../services/linkFormatter.js";
 import { driveMemoryService } from "../services/driveMemory.js";
+import { classifyWorkload, inspectPdfBufferQuick } from "../services/capacityManager.js";
 import fs from "fs";
 import path from "path";
 
@@ -399,6 +400,15 @@ export const driveReadFile = async (fileId: string, userId?: number) => {
     const meta = JSON.parse(metaRaw);
     const mimeType = meta.mimeType || meta.file?.mimeType || "";
     const name = meta.name || meta.file?.name || "archivo";
+    const metaSizeBytes = Number(meta.size || meta.file?.size || 0);
+    const preCheck = classifyWorkload({
+      kind: mimeType === "application/pdf" || name.toLowerCase().endsWith(".pdf") ? "pdf" : "document",
+      fileName: name,
+      fileSizeBytes: metaSizeBytes,
+    });
+    if (!preCheck.allowVisionOrLlm) {
+      return `⚠️ ${preCheck.userMessage}`;
+    }
     
     let downloadPath = tempPath;
     let isGoogleDoc = mimeType.startsWith("application/vnd.google-apps.");
@@ -420,26 +430,39 @@ export const driveReadFile = async (fileId: string, userId?: number) => {
     }
 
     let content = "";
+    let capacityNote = "";
     const extension = path.extname(downloadPath).toLowerCase();
     const isPdf = extension === ".pdf" || mimeType === "application/pdf" || name.toLowerCase().includes("pdf");
-    
+    const actualSize = fs.statSync(downloadPath).size;
+
+    const dlCheck = classifyWorkload({
+      kind: isPdf ? "pdf" : "document",
+      fileName: name,
+      fileSizeBytes: actualSize,
+    });
+    if (!dlCheck.allowVisionOrLlm) {
+      try { if (fs.existsSync(downloadPath)) fs.unlinkSync(downloadPath); } catch {}
+      return `⚠️ ${dlCheck.userMessage}`;
+    }
+
     if (extension === ".txt" || extension === ".csv" || extension === ".json" || extension === ".md") {
       content = fs.readFileSync(downloadPath, "utf-8");
     } else if (isPdf) {
       try {
-        const pdfParseModule = (await import("pdf-parse")) as any;
-        const PDFParseClass = pdfParseModule.PDFParse || pdfParseModule.default?.PDFParse;
         const dataBuffer = fs.readFileSync(downloadPath);
-        if (typeof PDFParseClass === "function") {
-          const parser = new PDFParseClass({ data: dataBuffer });
-          const textResult = await parser.getText();
-          content = textResult.text || "El PDF no contiene texto extraíble.";
-          if (parser.destroy) await parser.destroy();
-        } else if (typeof pdfParseModule.default === "function") {
-          const textResult = await pdfParseModule.default(dataBuffer);
-          content = textResult.text || "El PDF no contiene texto extraíble.";
+        const inspected = await inspectPdfBufferQuick(dataBuffer);
+        const pdfCheck = classifyWorkload({
+          kind: "pdf",
+          fileName: name,
+          fileSizeBytes: actualSize,
+          pageCount: inspected.pageCount,
+          extractableChars: inspected.trimmedChars,
+        });
+        if (!pdfCheck.allowVisionOrLlm) {
+          content = pdfCheck.userMessage || "El PDF no contiene texto digital extraíble (parece escaneado).";
         } else {
-          content = "⚠️ No se encontró un motor compatible para parsear el PDF.";
+          content = inspected.text || "El PDF no contiene texto extraíble.";
+          if (pdfCheck.userMessage) capacityNote = `\n> ℹ️ _${pdfCheck.userMessage}_`;
         }
       } catch (pdfErr: any) {
         console.error("Error parseando PDF con pdf-parse:", pdfErr.message);
@@ -451,7 +474,7 @@ export const driveReadFile = async (fileId: string, userId?: number) => {
 
     try { if (fs.existsSync(downloadPath)) fs.unlinkSync(downloadPath); } catch {}
     
-    return `📄 **Contenido de "${name}" (ID: ${fileId}):**\n\n${content.substring(0, 8000)}${content.length > 8000 ? "\n\n... (truncado por longitud)" : ""}`;
+    return `📄 **Contenido de "${name}" (ID: ${fileId}):**${capacityNote}\n\n${content.substring(0, 8000)}${content.length > 8000 ? "\n\n... (truncado por longitud)" : ""}`;
   } catch (e: any) {
     try {
       const files = fs.readdirSync(path.join(process.cwd(), "temp"));

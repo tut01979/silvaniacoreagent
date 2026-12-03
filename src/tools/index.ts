@@ -4,6 +4,7 @@ import { gmailSearch, gmailList, gmailThread, gmailSend } from "./gmail.js";
 import { checkMaliciousPattern, handleSecurityAlert } from "../services/security.js";
 import { config } from "../config/config.js";
 import { driveList, driveSearch, driveMkdir, driveMove, driveUpload, driveRemove, driveReadFile, resolveOrCreateParentId } from "./drive.js";
+import { createDocumentTool, createPresentationTool, convertOrEditDriveDocumentTool } from "./documents.js";
 import { calendarList, calendarCreate, calendarDelete, calendarUpdate, calendarFindFreeSlots } from "./calendar.js";
 import { userContextStore } from "../services/context.js";
 import { sheetsList, sheetsCreate, sheetsRead, sheetsWrite, sheetsAppend, sheetsCreateInvoice, sheetsCreateBudget } from "./sheets.js";
@@ -159,6 +160,18 @@ export const tools = {
     } catch {
       return `✅ **Archivo de texto subido**\n\n*Resultado:* ${result}`;
     }
+  },
+  create_document: async (params: any) => {
+    const uId = params?.userId || userContextStore.getStore()?.userId || 0;
+    return await createDocumentTool({ ...params, userId: uId });
+  },
+  create_presentation: async (params: any) => {
+    const uId = params?.userId || userContextStore.getStore()?.userId || 0;
+    return await createPresentationTool({ ...params, userId: uId });
+  },
+  convert_or_edit_drive_document: async (params: any) => {
+    const uId = params?.userId || userContextStore.getStore()?.userId || 0;
+    return await convertOrEditDriveDocumentTool({ ...params, userId: uId });
   },
 
   // ─── CALENDAR ───
@@ -412,7 +425,7 @@ export const tools = {
       console.log(`📥 Descargando archivo ${file_id} para análisis...`);
       await runGog(`drive download ${file_id} --out="${tempPath}"`, uId);
 
-      // 2. Analizar con visión
+      // 2. Verificar peso seguro de imagen y analizar con visión (con caché SHA-256)
       const visionPrompt = prompt || "¿Qué ves en esta imagen? Describe el contenido detalladamente.";
       const visionResponse = await llmService.analyzeImage([{ role: "user", content: visionPrompt }], tempPath);
       
