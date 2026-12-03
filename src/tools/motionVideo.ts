@@ -1,12 +1,11 @@
-import { exec } from "child_process";
+import { exec, spawn } from "child_process";
 import fs from "fs";
 import path from "path";
 import { promisify } from "util";
 import { createCanvas, GlobalFonts } from "@napi-rs/canvas";
 import { dbService } from "../database/db.js";
-import { slideRenderer } from "../marketing/services/slideRenderer.js";
-import { getFfmpegBinary, SceneMediaInput, videoAssembler } from "../marketing/services/videoAssembler.js";
 import { resolveVoiceName, saveEdgeTts } from "../marketing/services/edgeTtsHelper.js";
+import { getAudioDuration, getFfmpegBinary } from "../marketing/services/videoAssembler.js";
 import {
   ensureExt,
   ensureTempDir,
@@ -26,6 +25,7 @@ export const MOTION_LIMITS = {
   MAX_DURATION_SEC: 30,
   DEFAULT_DURATION_SEC: 20,
   MAX_NARRATION_CHARS: 520,
+  STREAM_FPS: 18, // Tasa fluida en Canvas pipe -> codificada por FFmpeg a 24 fps
   FPS: 24,
   LOCK_STALE_MS: 180_000,
 } as const;
@@ -84,17 +84,39 @@ export function isMotionRenderActive(): boolean {
   return true;
 }
 
+function clamp01(v: number): number {
+  return v <= 0 ? 0 : v >= 1 ? 1 : v;
+}
+
+function easeOutCubic(p: number): number {
+  const x = clamp01(p);
+  return 1 - Math.pow(1 - x, 3);
+}
+
+function easeOutBack(p: number): number {
+  const x = clamp01(p);
+  const c1 = 1.4;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+}
+
+function windowProgress(tSec: number, startSec: number, durationSec: number): number {
+  if (durationSec <= 0) return 1;
+  return clamp01((tSec - startSec) / durationSec);
+}
+
 function drawRoundedRect(ctx: any, x: number, y: number, w: number, h: number, r: number): void {
+  const radius = Math.max(0, Math.min(r, w / 2, h / 2));
   ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-  ctx.lineTo(x + w, y + h - r);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  ctx.lineTo(x + r, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-  ctx.lineTo(x, y + r);
-  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
   ctx.closePath();
 }
 
@@ -115,32 +137,114 @@ function wrapCanvasText(ctx: any, text: string, maxW: number): string[] {
   return lines;
 }
 
+/** Anima numéricamente valores KPI (ej. "12 h/semana" -> "0..12 h/semana", "24/7" -> "0..24/7"). */
+export function formatAnimatedKpiValue(rawValue: string, progress: number): string {
+  const raw = String(rawValue || "-").trim();
+  const p = clamp01(progress);
+  if (p >= 0.995) return raw;
+
+  const match = raw.match(/^(.*?)(\d+(?:[.,]\d+)?)(.*)$/);
+  if (!match) return raw;
+
+  const [, prefix, numStr, suffix] = match;
+  const usesComma = numStr.includes(",") && !numStr.includes(".");
+  const normalizedNum = parseFloat(numStr.replace(",", "."));
+  if (!Number.isFinite(normalizedNum)) return raw;
+
+  const currentVal = normalizedNum * easeOutCubic(p);
+  const hasDecimals = /[.,]\d+/.test(numStr);
+  const formatted = hasDecimals
+    ? currentVal.toFixed(1).replace(".", usesComma ? "," : ".")
+    : String(Math.round(currentVal));
+
+  return `${prefix}${formatted}${suffix}`;
+}
+
+/** Extrae píldoras/ítems visuales automáticos si la escena no envió `bullets` ni `metrics`. */
+function deriveVisualHighlights(scene: MotionSummarySceneInput): string[] {
+  if (Array.isArray(scene.bullets) && scene.bullets.length > 0) {
+    return scene.bullets.slice(0, 5);
+  }
+  const source = String(scene.subtitle || scene.on_screen_text || scene.narration || "").trim();
+  if (!source) return [];
+  const parts = source
+    .split(/[,;·•\n]+|\s+y\s+/i)
+    .map((s) => s.trim().replace(/^[.:\-\s]+|[.:\-\s]+$/g, ""))
+    .filter((s) => s.length >= 4);
+  if (parts.length >= 2) return parts.slice(0, 4);
+  return source.length > 10 ? [source] : [];
+}
+
+function buildStaticBackgroundLayer(
+  width: number,
+  height: number,
+  isLight: boolean
+) {
+  const bgCanvas = createCanvas(width, height);
+  const ctx = bgCanvas.getContext("2d");
+
+  const grad = ctx.createLinearGradient(0, 0, width, height);
+  if (isLight) {
+    grad.addColorStop(0, "#F8FAFC");
+    grad.addColorStop(1, "#E2E8F0");
+  } else {
+    grad.addColorStop(0, "#050A14");
+    grad.addColorStop(1, "#0F1B33");
+  }
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, width, height);
+
+  // Rejilla sutil de fondo ejecutivo
+  ctx.strokeStyle = isLight ? "rgba(15, 23, 42, 0.045)" : "rgba(56, 189, 248, 0.055)";
+  ctx.lineWidth = 1;
+  const step = 64;
+  for (let x = step; x < width; x += step) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, height);
+    ctx.stroke();
+  }
+  for (let y = step; y < height; y += step) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(width, y);
+    ctx.stroke();
+  }
+
+  return bgCanvas;
+}
+
 /**
- * Renderiza una placa ejecutiva KPI/Bullets compatible tanto con 16:9 (1280x720)
- * como con 9:16 vertical móvil (720x1280) usando las fuentes Silvania y @napi-rs/canvas.
+ * Dibuja un frame específico (`tSec` de `sceneDur`) con animaciones Motion Graphics reales:
+ * desplazamiento ease-out, KPI count-up, barras de progreso crecientes y tarjetas escalonadas.
  */
-async function renderExecutiveMotionCard(opts: {
-  scene: MotionSummarySceneInput;
-  sceneIndex: number;
-  totalScenes: number;
-  deckTitle: string;
+function drawAnimatedSceneFrame(opts: {
+  ctx: any;
+  bgCanvas: any;
   width: number;
   height: number;
-  theme: "dark_executive" | "clean_light";
-  outputPath: string;
-}): Promise<string> {
-  ensureMotionFonts();
-  const { width, height, scene, sceneIndex, totalScenes, outputPath } = opts;
-  const isLight = opts.theme === "clean_light";
+  isLight: boolean;
+  deckTitle: string;
+  scene: MotionSummarySceneInput;
+  highlights: string[];
+  sceneIndex: number;
+  totalScenes: number;
+  tSec: number;
+  sceneDur: number;
+  sceneOffsetSec: number;
+  totalVideoDur: number;
+}): void {
+  const { ctx, bgCanvas, width, height, isLight, scene, highlights, sceneIndex, totalScenes, tSec, sceneDur } = opts;
   const isVertical = height > width;
+  const sceneU = clamp01(tSec / Math.max(0.2, sceneDur));
+  const totalU = clamp01((opts.sceneOffsetSec + tSec) / Math.max(0.2, opts.totalVideoDur));
 
   const palette = isLight
     ? {
-        bg1: "#F8FAFC",
-        bg2: "#E2E8F0",
-        card: "rgba(255, 255, 255, 0.94)",
+        card: "rgba(255, 255, 255, 0.93)",
         innerCard: "#F1F5F9",
         accent: "#0284C7",
+        accent2: "#0EA5E9",
         accentSoft: "rgba(2, 132, 199, 0.14)",
         border: "rgba(15, 23, 42, 0.12)",
         title: "#0F172A",
@@ -148,112 +252,147 @@ async function renderExecutiveMotionCard(opts: {
         muted: "#475569",
       }
     : {
-        bg1: "#060C18",
-        bg2: "#0F1B33",
-        card: "rgba(13, 21, 38, 0.88)",
-        innerCard: "rgba(30, 41, 59, 0.72)",
+        card: "rgba(11, 18, 34, 0.88)",
+        innerCard: "rgba(26, 39, 64, 0.78)",
         accent: "#38BDF8",
+        accent2: "#22D3EE",
         accentSoft: "rgba(56, 189, 248, 0.16)",
-        border: "rgba(148, 163, 184, 0.20)",
+        border: "rgba(148, 163, 184, 0.22)",
         title: "#F8FAFC",
         text: "#E2E8F0",
         muted: "#94A3B8",
       };
 
-  const canvas = createCanvas(width, height);
-  const ctx = canvas.getContext("2d");
-
-  const bgGrad = ctx.createLinearGradient(0, 0, width, height);
-  bgGrad.addColorStop(0, palette.bg1);
-  bgGrad.addColorStop(1, palette.bg2);
-  ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, width, height);
-
-  const glow = ctx.createRadialGradient(width * 0.25, height * 0.22, 30, width * 0.25, height * 0.22, width * 0.7);
-  glow.addColorStop(0, isLight ? "rgba(2,132,199,0.12)" : "rgba(56,189,248,0.18)");
+  // 1. Blit fondo precomputado + halo ambiental móvil continuo
+  ctx.drawImage(bgCanvas, 0, 0);
+  const orbX = width * (0.28 + 0.36 * Math.sin(sceneU * Math.PI + sceneIndex));
+  const orbY = height * (0.22 + 0.12 * Math.cos(sceneU * Math.PI * 1.2));
+  const glow = ctx.createRadialGradient(orbX, orbY, 24, orbX, orbY, width * 0.75);
+  glow.addColorStop(0, isLight ? "rgba(2, 132, 199, 0.15)" : "rgba(56, 189, 248, 0.22)");
   glow.addColorStop(1, "transparent");
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, width, height);
 
-  const padOuter = isVertical ? 44 : 64;
+  // Transición suave de entrada/salida de escena
+  const enterFade = easeOutCubic(windowProgress(tSec, 0, 0.28));
+  const exitFade = sceneDur > 1.0 ? clamp01((sceneDur - tSec) / 0.24) : 1;
+  const masterAlpha = Math.min(enterFade, exitFade);
+
+  const padOuter = isVertical ? 40 : 60;
   const cardX = padOuter;
-  const cardY = isVertical ? 64 : 48;
+  const cardY = isVertical ? 60 : 44;
   const cardW = width - padOuter * 2;
   const cardH = height - cardY * 2;
+  const cardShiftY = (1 - enterFade) * 18;
 
   ctx.save();
-  ctx.shadowColor = "rgba(0,0,0,0.35)";
-  ctx.shadowBlur = 28;
+  ctx.globalAlpha = masterAlpha;
+  ctx.translate(0, cardShiftY);
+
+  // 2. Tarjeta principal glassmorphic
   ctx.fillStyle = palette.card;
   drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 24);
   ctx.fill();
-  ctx.restore();
-
   ctx.strokeStyle = palette.border;
   ctx.lineWidth = 1.5;
   drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 24);
   ctx.stroke();
 
-  // Franja superior de acento
+  // Franja acento animada que crece al inicio
+  const accentSweep = easeOutCubic(windowProgress(tSec, 0.04, 0.55));
+  const barMaxW = isVertical ? 140 : 180;
   ctx.fillStyle = palette.accent;
-  drawRoundedRect(ctx, cardX + 36, cardY + 26, isVertical ? 90 : 120, 6, 3);
+  drawRoundedRect(ctx, cardX + 34, cardY + 26, Math.max(14, barMaxW * accentSweep), 6, 3);
   ctx.fill();
 
-  // Pill de escena
+  // 3. Pill superior con entrada escalonada
+  const pillP = easeOutCubic(windowProgress(tSec, 0.06, 0.36));
+  const pillY = cardY + 48 + (1 - pillP) * 12;
   const pillText = `BLOQUE ${String(sceneIndex).padStart(2, "0")} / ${String(totalScenes).padStart(2, "0")}  ·  SILVANIA COREAGENT`;
+  ctx.save();
+  ctx.globalAlpha = masterAlpha * pillP;
   ctx.font = `bold ${isVertical ? 14 : 15}px SilvaniaBold, sans-serif`;
-  const pillW = Math.min(cardW - 72, ctx.measureText(pillText).width + 32);
-  const pillX = cardX + 36;
-  const pillY = cardY + 48;
+  const pillW = Math.min(cardW - 68, ctx.measureText(pillText).width + 32);
   ctx.fillStyle = palette.accentSoft;
-  drawRoundedRect(ctx, pillX, pillY, pillW, 34, 17);
+  drawRoundedRect(ctx, cardX + 34, pillY, pillW, 34, 17);
   ctx.fill();
   ctx.fillStyle = palette.accent;
   ctx.textBaseline = "middle";
-  ctx.fillText(pillText, pillX + 16, pillY + 17);
+  ctx.fillText(pillText, cardX + 50, pillY + 17);
+  ctx.restore();
 
-  let cursorY = pillY + 56;
-  const contentW = cardW - 72;
+  let cursorY = cardY + 104;
+  const contentW = cardW - 68;
 
-  // Título principal
+  // 4. Título principal con desplazamiento hacia arriba
+  const titleP = easeOutCubic(windowProgress(tSec, 0.12, 0.42));
   const headline = (scene.on_screen_text || scene.title || opts.deckTitle).trim();
+  ctx.save();
+  ctx.globalAlpha = masterAlpha * titleP;
   ctx.font = `bold ${isVertical ? 36 : 38}px SilvaniaBold, sans-serif`;
   ctx.fillStyle = palette.title;
   ctx.textBaseline = "top";
   const headlineLines = wrapCanvasText(ctx, headline, contentW).slice(0, 3);
+  const titleOffset = (1 - titleP) * 20;
   for (const line of headlineLines) {
-    ctx.fillText(line, cardX + 36, cursorY);
+    ctx.fillText(line, cardX + 34, cursorY + titleOffset);
     cursorY += isVertical ? 44 : 46;
   }
+  ctx.restore();
 
-  // Subtítulo breve
-  if (scene.subtitle && scene.subtitle.trim().toLowerCase() !== headline.toLowerCase()) {
+  // Subtítulo si aporta texto extra distinto de highlights ya extraídos
+  const metrics = Array.isArray(scene.metrics) ? scene.metrics.slice(0, 4) : [];
+  const hasExplicitBullets = Array.isArray(scene.bullets) && scene.bullets.length > 0;
+  const showSubtitle =
+    scene.subtitle &&
+    scene.subtitle.trim().toLowerCase() !== headline.toLowerCase() &&
+    (hasExplicitBullets || metrics.length > 0 || highlights.length <= 1);
+
+  if (showSubtitle && scene.subtitle) {
     cursorY += 6;
+    const subP = easeOutCubic(windowProgress(tSec, 0.22, 0.45));
+    ctx.save();
+    ctx.globalAlpha = masterAlpha * subP;
     ctx.font = `${isVertical ? 20 : 19}px SilvaniaRegular, sans-serif`;
     ctx.fillStyle = palette.muted;
     const subLines = wrapCanvasText(ctx, scene.subtitle.trim(), contentW).slice(0, 2);
     for (const sl of subLines) {
-      ctx.fillText(sl, cardX + 36, cursorY);
+      ctx.fillText(sl, cardX + 34, cursorY + (1 - subP) * 12);
       cursorY += isVertical ? 28 : 26;
     }
+    ctx.restore();
   }
 
   cursorY += 20;
 
-  // KPIs destacados
-  const metrics = Array.isArray(scene.metrics) ? scene.metrics.slice(0, 4) : [];
+  // 5. KPIs animados con pop escalonado + COUNT-UP numérico + barra creciente
   if (metrics.length > 0) {
     const cols = isVertical ? Math.min(2, metrics.length) : metrics.length;
     const rows = Math.ceil(metrics.length / cols);
     const gap = 18;
     const tileW = (contentW - gap * (cols - 1)) / cols;
-    const tileH = isVertical ? 148 : 138;
+    const tileH = isVertical ? 164 : 154;
 
     metrics.forEach((m, idx) => {
+      const startAt = 0.26 + idx * 0.16;
+      const enterP = easeOutBack(windowProgress(tSec, startAt, 0.46));
+      const fadeP = easeOutCubic(windowProgress(tSec, startAt, 0.34));
+      const countP = easeOutCubic(windowProgress(tSec, startAt + 0.08, 1.05));
+      const barFillP = easeOutCubic(windowProgress(tSec, startAt + 0.12, 1.1));
+
       const r = Math.floor(idx / cols);
       const c = idx % cols;
-      const tx = cardX + 36 + c * (tileW + gap);
-      const ty = cursorY + r * (tileH + gap);
+      const tx = cardX + 34 + c * (tileW + gap);
+      const ty = cursorY + r * (tileH + gap) + (1 - fadeP) * 24;
+
+      ctx.save();
+      ctx.globalAlpha = masterAlpha * fadeP;
+      const centerX = tx + tileW / 2;
+      const centerY = ty + tileH / 2;
+      const sc = 0.88 + 0.12 * enterP;
+      ctx.translate(centerX, centerY);
+      ctx.scale(sc, sc);
+      ctx.translate(-centerX, -centerY);
 
       ctx.fillStyle = palette.innerCard;
       drawRoundedRect(ctx, tx, ty, tileW, tileH, 16);
@@ -263,76 +402,238 @@ async function renderExecutiveMotionCard(opts: {
       drawRoundedRect(ctx, tx, ty, tileW, tileH, 16);
       ctx.stroke();
 
-      const val = String(m.value || "-");
-      const kpiPx = val.length > 12 ? 22 : val.length > 8 ? 27 : 34;
+      const animVal = formatAnimatedKpiValue(String(m.value || "-"), countP);
+      const kpiPx = animVal.length > 12 ? 22 : animVal.length > 8 ? 27 : 34;
       ctx.font = `bold ${kpiPx}px SilvaniaBold, sans-serif`;
       ctx.fillStyle = palette.accent;
       ctx.textBaseline = "top";
-      ctx.fillText(val, tx + 20, ty + 22);
+      ctx.fillText(animVal, tx + 20, ty + 20);
 
       ctx.font = `${isVertical ? 16 : 15}px SilvaniaRegular, sans-serif`;
       ctx.fillStyle = palette.text;
       const lblLines = wrapCanvasText(ctx, String(m.label || ""), tileW - 40).slice(0, 2);
       lblLines.forEach((ll, li) => {
-        ctx.fillText(ll, tx + 20, ty + 74 + li * 22);
+        ctx.fillText(ll, tx + 20, ty + 68 + li * 22);
       });
+
+      // Barra de progreso animada dentro de la tarjeta KPI
+      const barTrackY = ty + tileH - 22;
+      const barTrackW = tileW - 40;
+      ctx.fillStyle = palette.accentSoft;
+      drawRoundedRect(ctx, tx + 20, barTrackY, barTrackW, 6, 3);
+      ctx.fill();
+
+      const targetRatio = 0.65 + ((idx * 17) % 30) / 100; // 0.65 .. 0.94
+      const activeBarW = Math.max(8, barTrackW * targetRatio * barFillP);
+      ctx.fillStyle = palette.accent;
+      drawRoundedRect(ctx, tx + 20, barTrackY, activeBarW, 6, 3);
+      ctx.fill();
+
+      ctx.restore();
     });
 
-    cursorY += rows * (tileH + gap) + 10;
+    cursorY += rows * (tileH + gap) + 12;
   }
 
-  // Bullets ejecutivos
-  const bullets = Array.isArray(scene.bullets) ? scene.bullets.slice(0, 5) : [];
-  if (bullets.length > 0 && cursorY < cardY + cardH - 110) {
-    const availH = cardY + cardH - 70 - cursorY;
-    const boxH = Math.min(availH, Math.max(130, bullets.length * (isVertical ? 76 : 56) + 34));
-    ctx.fillStyle = palette.innerCard;
-    drawRoundedRect(ctx, cardX + 36, cursorY, contentW, boxH, 16);
-    ctx.fill();
-    ctx.strokeStyle = palette.border;
-    ctx.lineWidth = 1;
-    drawRoundedRect(ctx, cardX + 36, cursorY, contentW, boxH, 16);
-    ctx.stroke();
+  // 6. Tarjetas/Bullets escalonados con barra de progreso individual animada
+  if (highlights.length > 0 && cursorY < cardY + cardH - 120) {
+    const availH = cardY + cardH - 86 - cursorY;
+    const count = Math.min(highlights.length, isVertical ? 5 : 4);
+    const gap = isVertical ? 14 : 12;
+    const rowH = Math.min(isVertical ? 88 : 68, Math.max(54, Math.floor((availH - gap * (count - 1)) / count)));
 
-    let by = cursorY + 24;
-    ctx.font = `${isVertical ? 21 : 19}px SilvaniaRegular, sans-serif`;
-    for (const b of bullets) {
-      if (by > cursorY + boxH - 34) break;
+    for (let bi = 0; bi < count; bi++) {
+      const startAt = (metrics.length > 0 ? 0.55 : 0.25) + bi * 0.22;
+      const rowP = easeOutCubic(windowProgress(tSec, startAt, 0.42));
+      const barP = easeOutCubic(windowProgress(tSec, startAt + 0.08, 0.68));
+      if (rowP <= 0.01) continue;
+
+      const rx = cardX + 34 + (1 - rowP) * 28;
+      const ry = cursorY + bi * (rowH + gap);
+
+      ctx.save();
+      ctx.globalAlpha = masterAlpha * rowP;
+
+      ctx.fillStyle = palette.innerCard;
+      drawRoundedRect(ctx, rx, ry, contentW, rowH, 14);
+      ctx.fill();
+      ctx.strokeStyle = palette.border;
+      ctx.lineWidth = 1;
+      drawRoundedRect(ctx, rx, ry, contentW, rowH, 14);
+      ctx.stroke();
+
+      // Barra lateral animada creciente vertical
+      const accentH = Math.max(10, (rowH - 24) * barP);
       ctx.fillStyle = palette.accent;
-      ctx.fillText("▸", cardX + 58, by);
+      drawRoundedRect(ctx, rx + 14, ry + (rowH - accentH) / 2, 5, accentH, 2.5);
+      ctx.fill();
+
+      // Índice circular animado
+      const badgeX = rx + 42;
+      const badgeY = ry + rowH / 2;
+      ctx.fillStyle = palette.accentSoft;
+      ctx.beginPath();
+      ctx.arc(badgeX, badgeY, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = "bold 12px SilvaniaBold, sans-serif";
+      ctx.fillStyle = palette.accent;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`0${bi + 1}`, badgeX, badgeY);
+
+      ctx.textAlign = "left";
+      ctx.font = `${isVertical ? 19 : 18}px SilvaniaRegular, sans-serif`;
       ctx.fillStyle = palette.text;
-      const bLines = wrapCanvasText(ctx, String(b), contentW - 74).slice(0, 2);
-      for (const bl of bLines) {
-        if (by > cursorY + boxH - 26) break;
-        ctx.fillText(bl, cardX + 86, by);
-        by += isVertical ? 28 : 26;
-      }
-      by += 10;
+      const bLines = wrapCanvasText(ctx, highlights[bi], contentW - 92).slice(0, 2);
+      const textStartY = bLines.length === 1 ? badgeY : badgeY - 12;
+      bLines.forEach((bl, li) => {
+        ctx.fillText(bl, rx + 72, textStartY + li * 23);
+      });
+
+      ctx.restore();
     }
   }
 
-  // Pie corporativo
-  const footerY = cardY + cardH - 34;
+  // 7. Pie corporativo + pulso visual de ondas + barra de progreso continua global
+  const footerY = cardY + cardH - 42;
   ctx.strokeStyle = palette.border;
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(cardX + 36, footerY - 20);
-  ctx.lineTo(cardX + cardW - 36, footerY - 20);
+  ctx.moveTo(cardX + 34, footerY - 22);
+  ctx.lineTo(cardX + cardW - 34, footerY - 22);
   ctx.stroke();
+
+  // Barras dinámicas sutiles de ecualizador junto al título del footer (vida continua toda la escena)
+  for (let b = 0; b < 4; b++) {
+    const wave = 0.35 + 0.65 * Math.abs(Math.sin(tSec * 4.5 + b * 1.1));
+    const bh = 6 + wave * 14;
+    ctx.fillStyle = palette.accent;
+    drawRoundedRect(ctx, cardX + 34 + b * 8, footerY - bh / 2, 4, bh, 2);
+    ctx.fill();
+  }
 
   ctx.font = `bold ${isVertical ? 15 : 16}px SilvaniaBold, sans-serif`;
   ctx.fillStyle = palette.title;
   ctx.textBaseline = "middle";
-  ctx.fillText(opts.deckTitle.slice(0, 48), cardX + 36, footerY);
+  ctx.fillText(opts.deckTitle.slice(0, 42), cardX + 76, footerY);
 
   ctx.fillStyle = palette.accent;
   const site = "silvania.ai";
   const siteW = ctx.measureText(site).width;
-  ctx.fillText(site, cardX + cardW - 36 - siteW, footerY);
+  ctx.fillText(site, cardX + cardW - 34 - siteW, footerY);
 
-  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  fs.writeFileSync(outputPath, canvas.toBuffer("image/jpeg", 92));
-  return outputPath;
+  // Barra de avance global abajo del todo
+  const progY = cardY + cardH - 14;
+  const progW = cardW - 68;
+  ctx.fillStyle = palette.accentSoft;
+  drawRoundedRect(ctx, cardX + 34, progY, progW, 5, 2.5);
+  ctx.fill();
+  ctx.fillStyle = palette.accent;
+  drawRoundedRect(ctx, cardX + 34, progY, Math.max(8, progW * totalU), 5, 2.5);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+async function renderAnimatedSceneClip(opts: {
+  ffmpegBin: string;
+  clipPath: string;
+  canvas: any;
+  ctx: any;
+  bgCanvas: any;
+  width: number;
+  height: number;
+  isLight: boolean;
+  deckTitle: string;
+  scene: MotionSummarySceneInput;
+  highlights: string[];
+  sceneIndex: number;
+  totalScenes: number;
+  sceneDur: number;
+  sceneOffsetSec: number;
+  totalVideoDur: number;
+}): Promise<void> {
+  const streamFps = MOTION_LIMITS.STREAM_FPS;
+  const totalFrames = Math.max(streamFps, Math.ceil(opts.sceneDur * streamFps));
+  const { canvas, ctx } = opts;
+
+  const args = [
+    "-y",
+    "-f", "rawvideo",
+    "-pix_fmt", "rgba",
+    "-s", `${opts.width}x${opts.height}`,
+    "-r", String(streamFps),
+    "-i", "pipe:0",
+    "-r", String(MOTION_LIMITS.FPS),
+    "-c:v", "libx264",
+    "-preset", "veryfast",
+    "-pix_fmt", "yuv420p",
+    "-crf", "22",
+    "-t", opts.sceneDur.toFixed(3),
+    opts.clipPath,
+  ];
+
+  const ff = spawn(opts.ffmpegBin, args, { stdio: ["pipe", "ignore", "pipe"] });
+  let stderrTail = "";
+  let exited = false;
+
+  const exitPromise = new Promise<void>((resolve, reject) => {
+    ff.stderr?.on("data", (chunk: Buffer) => {
+      stderrTail = (stderrTail + chunk.toString("utf8")).slice(-1000);
+    });
+    ff.on("error", (err) => {
+      exited = true;
+      reject(err);
+    });
+    ff.on("close", (code) => {
+      exited = true;
+      if (code === 0) resolve();
+      else reject(new Error(`FFmpeg clip ${opts.sceneIndex} falló (${code}): ${stderrTail.slice(-260)}`));
+    });
+  });
+
+  try {
+    for (let f = 0; f < totalFrames; f++) {
+      if (exited) break;
+      const tSec = f / streamFps;
+      drawAnimatedSceneFrame({
+        ctx,
+        bgCanvas: opts.bgCanvas,
+        width: opts.width,
+        height: opts.height,
+        isLight: opts.isLight,
+        deckTitle: opts.deckTitle,
+        scene: opts.scene,
+        highlights: opts.highlights,
+        sceneIndex: opts.sceneIndex,
+        totalScenes: opts.totalScenes,
+        tSec,
+        sceneDur: opts.sceneDur,
+        sceneOffsetSec: opts.sceneOffsetSec,
+        totalVideoDur: opts.totalVideoDur,
+      });
+
+      const rawFrame = canvas.data();
+      if (!ff.stdin.write(rawFrame)) {
+        await new Promise<void>((res) => {
+          if (exited) return res();
+          const onDone = () => {
+            ff.stdin.removeListener("drain", onDone);
+            ff.removeListener("close", onDone);
+            res();
+          };
+          ff.stdin.once("drain", onDone);
+          ff.once("close", onDone);
+        });
+      }
+    }
+    if (!exited) ff.stdin.end();
+  } catch (writeErr) {
+    try { ff.kill("SIGKILL"); } catch {}
+    throw writeErr;
+  }
+
+  await exitPromise;
 }
 
 function clampNarrationScript(raw: string): string {
@@ -381,7 +682,6 @@ async function createAudioBedForMotion(opts: {
     }
   }
 
-  // Fallback limpio (sin voz TTS): música corporativa recortada a duración objetivo o silencio MP3
   const dur = Math.max(MOTION_LIMITS.MIN_DURATION_SEC, Math.min(MOTION_LIMITS.MAX_DURATION_SEC, opts.targetDurationSec));
   if (hasCorpMusic) {
     const trimCmd = `"${ffmpegBin}" -y -stream_loop -1 -i "${musicCandidate}" -t ${dur} -af "volume=0.22,afade=t=in:st=0:d=0.8,afade=t=out:st=${Math.max(1, dur - 1.2).toFixed(2)}:d=1.2" -c:a libmp3lame -q:a 6 "${opts.audioOutPath}"`;
@@ -395,8 +695,9 @@ async function createAudioBedForMotion(opts: {
 }
 
 /**
- * Genera un vídeo resumen ejecutivo corto con Motion Graphics 2D ligeros (`@napi-rs/canvas` + `FFmpeg` Ken Burns/xfade)
- * usando cola única global (1 render a la vez) y límites estrictos anti-disparo de cómputo.
+ * Genera un vídeo resumen ejecutivo corto en MP4 con **Motion Graphics 2D reales**
+ * (`@napi-rs/canvas` en streaming raw -> `FFmpeg` sin Chrome ni PNGs temporales en disco):
+ * KPI count-up numérico, barras crecientes, tarjetas/bullets escalonados y cola única (1 render a la vez).
  */
 export async function createMotionSummaryVideoTool(
   params: CreateMotionSummaryVideoParams
@@ -417,14 +718,16 @@ export async function createMotionSummaryVideoTool(
   const width = aspectRatio === "9:16" ? 720 : 1280;
   const height = aspectRatio === "9:16" ? 1280 : 720;
   const theme = params.theme === "clean_light" ? "clean_light" : "dark_executive";
+  const isLight = theme === "clean_light";
   const sendToTelegram = params.send_telegram !== false;
   const targetDur = Math.max(
     MOTION_LIMITS.MIN_DURATION_SEC,
     Math.min(MOTION_LIMITS.MAX_DURATION_SEC, Number(params.target_duration_seconds || MOTION_LIMITS.DEFAULT_DURATION_SEC))
   );
 
-  // Acotar escenas entre 2 y 6 (si llega 1 sola escena, añadir portada ejecutiva automáticamente)
-  const rawScenes = Array.isArray(params.scenes) ? params.scenes.filter((s) => s && (s.title || s.on_screen_text || s.metrics?.length || s.bullets?.length)) : [];
+  const rawScenes = Array.isArray(params.scenes)
+    ? params.scenes.filter((s) => s && (s.title || s.on_screen_text || s.metrics?.length || s.bullets?.length))
+    : [];
   const normalizedScenes: MotionSummarySceneInput[] =
     rawScenes.length === 0
       ? [
@@ -441,59 +744,20 @@ export async function createMotionSummaryVideoTool(
   const combinedNarration = clampNarrationScript(
     params.narration_script ||
       normalizedScenes
-        .map((s) => s.narration || [s.title, ...(s.bullets || []).slice(0, 2)].filter(Boolean).join(". "))
+        .map((s) => s.narration || [s.title, s.subtitle, ...(s.bullets || []).slice(0, 2)].filter(Boolean).join(". "))
         .join(". ")
   );
 
   const intermediatePaths: string[] = [];
-  let assembledVideoPath = "";
+  let outputMp4Path = "";
 
   activeMotionRender = { userId, title, startedAt: Date.now() };
+  const tStart = Date.now();
   try {
-    const sceneInputs: SceneMediaInput[] = [];
-    for (let i = 0; i < normalizedScenes.length; i++) {
-      const s = normalizedScenes[i];
-      const imgPath = path.join(tempDir, `motion_scene_${stamp}_${i + 1}.jpg`);
-      intermediatePaths.push(imgPath);
+    ensureMotionFonts();
+    const ffmpegBin = getFfmpegBinary();
 
-      const useStructuredCard =
-        aspectRatio === "9:16" ||
-        theme === "clean_light" ||
-        (s.metrics && s.metrics.length > 0) ||
-        (s.bullets && s.bullets.length > 0);
-
-      if (useStructuredCard) {
-        await renderExecutiveMotionCard({
-          scene: s,
-          sceneIndex: i + 1,
-          totalScenes: normalizedScenes.length,
-          deckTitle: title,
-          width,
-          height,
-          theme,
-          outputPath: imgPath,
-        });
-      } else {
-        await slideRenderer.renderSceneSlide({
-          sceneIndex: i + 1,
-          totalScenes: normalizedScenes.length,
-          title: s.title || title,
-          subtitle: s.subtitle || params.subtitle,
-          onScreenText: s.on_screen_text || s.title,
-          product: "coreagent",
-          width,
-          height,
-          outputPath: imgPath,
-        });
-      }
-
-      sceneInputs.push({
-        sceneNumber: i + 1,
-        narrationText: s.narration || s.title || "Resumen ejecutivo",
-        imagePath: imgPath,
-      });
-    }
-
+    // 1. Generar audio primero para conocer la duración exacta real del montaje
     const rawAudioPath = path.join(tempDir, `motion_audio_${stamp}.mp3`);
     intermediatePaths.push(rawAudioPath);
     const audioBed = await createAudioBedForMotion({
@@ -505,27 +769,108 @@ export async function createMotionSummaryVideoTool(
       userId,
     });
 
+    const realAudioDur = Math.max(
+      MOTION_LIMITS.MIN_DURATION_SEC,
+      Math.min(MOTION_LIMITS.MAX_DURATION_SEC + 5, await getAudioDuration(audioBed.audioPath, ffmpegBin))
+    );
+
+    // 2. Repartir duración entre escenas proporcionalmente al texto narrado
+    const weights = normalizedScenes.map((s) =>
+      Math.max(20, (s.narration || s.subtitle || s.title || "").trim().length + (s.metrics?.length ? 25 : 0))
+    );
+    const totalWeight = weights.reduce((a, b) => a + b, 0);
+    const sceneDurations: number[] = [];
+    let usedSec = 0;
+    for (let i = 0; i < normalizedScenes.length; i++) {
+      if (i === normalizedScenes.length - 1) {
+        sceneDurations.push(Math.max(2.2, parseFloat((realAudioDur - usedSec).toFixed(2))));
+      } else {
+        const d = Math.max(2.4, parseFloat(((weights[i] / totalWeight) * realAudioDur).toFixed(2)));
+        sceneDurations.push(d);
+        usedSec += d;
+      }
+    }
+    const totalVideoDur = sceneDurations.reduce((a, b) => a + b, 0);
+
+    // 3. Renderizar cada escena reutilizando un único Canvas (mínima huella RAM nativa)
+    const bgCanvas = buildStaticBackgroundLayer(width, height, isLight);
+    const frameCanvas = createCanvas(width, height);
+    const frameCtx = frameCanvas.getContext("2d");
+    const clipPaths: string[] = [];
+    let offsetAcc = 0;
+
+    for (let i = 0; i < normalizedScenes.length; i++) {
+      const clipPath = path.join(tempDir, `motion_clip_${stamp}_${i + 1}.mp4`);
+      intermediatePaths.push(clipPath);
+      clipPaths.push(clipPath);
+
+      const scene = normalizedScenes[i];
+      const highlights = deriveVisualHighlights(scene);
+
+      await renderAnimatedSceneClip({
+        ffmpegBin,
+        clipPath,
+        canvas: frameCanvas,
+        ctx: frameCtx,
+        bgCanvas,
+        width,
+        height,
+        isLight,
+        deckTitle: title,
+        scene,
+        highlights,
+        sceneIndex: i + 1,
+        totalScenes: normalizedScenes.length,
+        sceneDur: sceneDurations[i],
+        sceneOffsetSec: offsetAcc,
+        totalVideoDur,
+      });
+
+      offsetAcc += sceneDurations[i];
+    }
+
+    // 4. Ensamblado final ultrarrápido (-c:v copy) con voz + música ducked opcional
+    const concatPath = path.join(tempDir, `motion_concat_${stamp}.txt`);
+    intermediatePaths.push(concatPath);
+    fs.writeFileSync(
+      concatPath,
+      clipPaths.map((cp) => `file '${path.resolve(cp).replace(/\\/g, "/").replace(/'/g, "'\\''")}'`).join("\n"),
+      "utf8"
+    );
+
     const slug = sanitizeSafeSlug(params.filename || title, "resumen_motion");
     const outFileName = ensureExt(slug, ".mp4");
-    const assembled = await videoAssembler.assembleVideo(sceneInputs, audioBed.audioPath, `${stamp}_${outFileName}`, {
-      width,
-      height,
-      fps: MOTION_LIMITS.FPS,
-      visualStyle: theme === "clean_light" ? "modern_clean" : "high_contrast_tech",
-      transitionStyle: "auto",
-      enableZoomPan: true,
-      musicTrackPath: audioBed.musicTrackPath,
-      musicVolume: 0.1,
-      timeoutMs: 120_000,
-    });
-    assembledVideoPath = assembled.videoPath;
+    outputMp4Path = path.join(tempDir, `${stamp}_${outFileName}`);
 
-    const sizeMb = (assembled.fileSizeBytes / (1024 * 1024)).toFixed(2);
+    let audioArgs = `-map 1:a`;
+    let musicInput = "";
+    let audioFilter = "";
+    if (audioBed.musicTrackPath && fs.existsSync(audioBed.musicTrackPath)) {
+      const safeMusic = path.resolve(audioBed.musicTrackPath).replace(/\\/g, "/");
+      const fadeOutStart = Math.max(0.5, totalVideoDur - 1.5).toFixed(2);
+      musicInput = `-stream_loop -1 -i "${safeMusic}"`;
+      audioFilter = `-filter_complex "[2:a]volume=0.10,afade=t=in:st=0:d=0.8,afade=t=out:st=${fadeOutStart}:d=1.5[mduck];[1:a][mduck]amix=inputs=2:duration=first:dropout_transition=2[aout]"`;
+      audioArgs = `-map "[aout]"`;
+    }
+
+    const mergeCmd = `"${ffmpegBin}" -y -f concat -safe 0 -i "${concatPath}" -i "${audioBed.audioPath}" ${musicInput} ${audioFilter} -map 0:v -c:v copy ${audioArgs} -c:a aac -b:a 128k -shortest -movflags +faststart "${outputMp4Path}"`;
+    await execAsync(mergeCmd, { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 });
+
+    if (!fs.existsSync(outputMp4Path) || fs.statSync(outputMp4Path).size < 1000) {
+      throw new Error("El archivo MP4 generado está vacío o incompleto.");
+    }
+
+    const renderElapsedSec = ((Date.now() - tStart) / 1000).toFixed(1);
+    const sizeBytes = fs.statSync(outputMp4Path).size;
+    const sizeMb = (sizeBytes / (1024 * 1024)).toFixed(2);
+    console.log(
+      `✅ [MotionVideo v2] MP4 animado generado en ${renderElapsedSec}s (${sizeMb} MB, ${normalizedScenes.length} escenas, ${totalVideoDur.toFixed(1)}s, ${width}x${height})`
+    );
+
     const hasGoogle = userId ? Boolean(await dbService.getUserToken(userId).catch(() => null)) : false;
     let driveLine = "";
-
     if (hasGoogle) {
-      const mp4Buffer = fs.readFileSync(assembledVideoPath);
+      const mp4Buffer = fs.readFileSync(outputMp4Path);
       const up = await uploadBufferToDrive({
         userId,
         name: outFileName,
@@ -542,17 +887,17 @@ export async function createMotionSummaryVideoTool(
     if (sendToTelegram && userId) {
       queuePendingTelegramDocument(
         userId,
-        assembledVideoPath,
+        outputMp4Path,
         outFileName,
-        `🎬 ${title} (${normalizedScenes.length} escenas · ${aspectRatio} · ${assembled.durationSeconds.toFixed(0)}s)`,
+        `🎬 ${title} (${normalizedScenes.length} escenas · ${aspectRatio} · ${totalVideoDur.toFixed(0)}s)`,
         "video"
       );
-      assembledVideoPath = ""; // transferida propiedad temporal a la cola Telegram (se limpia tras enviar o por TTL)
+      outputMp4Path = ""; // propiedad transferida a la cola Telegram
     }
 
     return (
-      `✅ **Vídeo Motion Resumen generado (${normalizedScenes.length} escenas · ${aspectRatio} · ${assembled.durationSeconds.toFixed(1)}s · ${sizeMb} MB)**\n\n` +
-      `🎬 **${outFileName}** (${width}x${height} @ ${MOTION_LIMITS.FPS}fps · ${audioBed.voiceUsed ? "con locución neural" : "pista musical/silencio"})\n` +
+      `✅ **Vídeo Motion Graphics 2D generado en ${renderElapsedSec}s (${normalizedScenes.length} escenas · ${aspectRatio} · ${totalVideoDur.toFixed(1)}s · ${sizeMb} MB)**\n\n` +
+      `🎬 **${outFileName}** (${width}x${height} @ ${MOTION_LIMITS.FPS}fps · KPIs animados y tarjetas dinámicas · ${audioBed.voiceUsed ? "con locución neural" : "pista musical/silencio"})\n` +
       `${sendToTelegram && userId ? "📎 Adjuntado como vídeo MP4 en el chat." : "Renderizado local completado."}${driveLine}`
     );
   } finally {
@@ -560,8 +905,8 @@ export async function createMotionSummaryVideoTool(
     for (const tmp of intermediatePaths) {
       try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
     }
-    if (assembledVideoPath) {
-      try { if (fs.existsSync(assembledVideoPath)) fs.unlinkSync(assembledVideoPath); } catch {}
+    if (outputMp4Path) {
+      try { if (fs.existsSync(outputMp4Path)) fs.unlinkSync(outputMp4Path); } catch {}
     }
   }
 }
