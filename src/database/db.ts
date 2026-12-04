@@ -195,6 +195,13 @@ const migrations: { [version: number]: () => void } = {
     } catch (e: any) {
       console.warn("⚠️ Error creando tabla unipile_accounts:", e.message);
     }
+  },
+  9: () => {
+    try {
+      db.exec("ALTER TABLE user_subscriptions ADD COLUMN plan TEXT DEFAULT 'trial'");
+    } catch (e: any) {
+      console.warn("⚠️ Columna plan ya existía en user_subscriptions:", e.message);
+    }
   }
 };
 
@@ -605,6 +612,7 @@ export const dbService = {
     stripeSubscriptionId: string | null;
     status: string;
     trialEndsAt: string;
+    plan?: string | null;
   } | null> => {
     if (config.db.useFirebase) {
       const fbSub = await firestoreService.getUserSubscription(userId);
@@ -614,7 +622,8 @@ export const dbService = {
           stripeCustomerId: fbSub.stripeCustomerId || null,
           stripeSubscriptionId: fbSub.stripeSubscriptionId || null,
           status: fbSub.status,
-          trialEndsAt: fbSub.trialEndsAt || ""
+          trialEndsAt: fbSub.trialEndsAt || "",
+          plan: fbSub.plan || null,
         };
       }
     }
@@ -632,33 +641,42 @@ export const dbService = {
     status: string,
     stripeCustomerId: string | null,
     stripeSubscriptionId: string | null,
-    trialEndsAt: string | null
+    trialEndsAt: string | null,
+    plan?: string | null
   ) => {
     const stmt = db.prepare(`
-      INSERT INTO user_subscriptions (userId, status, stripeCustomerId, stripeSubscriptionId, trialEndsAt)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO user_subscriptions (userId, status, stripeCustomerId, stripeSubscriptionId, trialEndsAt, plan)
+      VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(userId) DO UPDATE SET
         status = excluded.status,
         stripeCustomerId = COALESCE(excluded.stripeCustomerId, user_subscriptions.stripeCustomerId),
         stripeSubscriptionId = COALESCE(excluded.stripeSubscriptionId, user_subscriptions.stripeSubscriptionId),
-        trialEndsAt = COALESCE(excluded.trialEndsAt, user_subscriptions.trialEndsAt)
+        trialEndsAt = COALESCE(excluded.trialEndsAt, user_subscriptions.trialEndsAt),
+        plan = COALESCE(excluded.plan, user_subscriptions.plan)
     `);
-    stmt.run(userId, status, stripeCustomerId, stripeSubscriptionId, trialEndsAt);
+    stmt.run(userId, status, stripeCustomerId, stripeSubscriptionId, trialEndsAt, plan ?? null);
+
+    let persistedPlan = plan ?? null;
+    try {
+      const merged = db.prepare("SELECT plan FROM user_subscriptions WHERE userId = ?").get(userId) as { plan?: string | null } | undefined;
+      persistedPlan = merged?.plan ?? persistedPlan;
+    } catch {}
 
     if (config.db.useFirebase) {
       await firestoreService.saveUserSubscription(userId, {
         status,
         stripeCustomerId,
         stripeSubscriptionId,
-        trialEndsAt
+        trialEndsAt,
+        plan: persistedPlan,
       });
     }
   },
 
-  checkUserBillingStatus: async (userId: number): Promise<{ isBlocked: boolean; status: string; trialEndsAt: string }> => {
+  checkUserBillingStatus: async (userId: number): Promise<{ isBlocked: boolean; status: string; trialEndsAt: string; plan?: string | null }> => {
     // Bypass incondicional del administrador Jesús
     if (userId === 1572946817) {
-      return { isBlocked: false, status: "active", trialEndsAt: new Date(Date.now() + 365*24*60*60*1000).toISOString() };
+      return { isBlocked: false, status: "active", trialEndsAt: new Date(Date.now() + 365*24*60*60*1000).toISOString(), plan: "admin" };
     }
     let sub = await dbService.getSubscription(userId);
     const now = new Date();
@@ -667,26 +685,26 @@ export const dbService = {
       // Registrar un nuevo usuario en periodo de prueba de 7 días
       const trialEnds = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
       const trialEndsStr = trialEnds.toISOString();
-      await dbService.createOrUpdateSubscription(userId, "trialing", null, null, trialEndsStr);
-      return { isBlocked: false, status: "trialing", trialEndsAt: trialEndsStr };
+      await dbService.createOrUpdateSubscription(userId, "trialing", null, null, trialEndsStr, "trial");
+      return { isBlocked: false, status: "trialing", trialEndsAt: trialEndsStr, plan: "trial" };
     }
     
     if (sub.status === "active") {
-      return { isBlocked: false, status: "active", trialEndsAt: sub.trialEndsAt };
+      return { isBlocked: false, status: "active", trialEndsAt: sub.trialEndsAt, plan: sub.plan || "coreagent" };
     }
     
     if (sub.status === "trialing") {
       const trialEnds = new Date(sub.trialEndsAt);
       if (now.getTime() < trialEnds.getTime()) {
-        return { isBlocked: false, status: "trialing", trialEndsAt: sub.trialEndsAt };
+        return { isBlocked: false, status: "trialing", trialEndsAt: sub.trialEndsAt, plan: sub.plan || "trial" };
       } else {
         // La prueba ha expirado
-        return { isBlocked: true, status: "trialing", trialEndsAt: sub.trialEndsAt };
+        return { isBlocked: true, status: "trialing", trialEndsAt: sub.trialEndsAt, plan: sub.plan || "trial" };
       }
     }
     
     // Cualquier otro estado (past_due, canceled) se bloquea
-    return { isBlocked: true, status: sub.status, trialEndsAt: sub.trialEndsAt };
+    return { isBlocked: true, status: sub.status, trialEndsAt: sub.trialEndsAt, plan: sub.plan || null };
   },
 
   getUserIdByStripeCustomerId: async (stripeCustomerId: string): Promise<number | null> => {

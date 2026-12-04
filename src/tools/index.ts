@@ -20,6 +20,7 @@ import { generateDriveLink } from "../services/linkGenerator.js";
 import { driveMemoryService } from "../services/driveMemory.js";
 import { getAuthUrl, isBetaUser } from "../services/authHelper.js";
 import { ANALYTICS_EVENTS, trackEvent } from "../services/analytics.js";
+import { resolveUserCapabilities } from "../services/planCapabilities.js";
 import { analyzeDocument } from "./documentAnalyzer.js";
 import fs from "fs";
 import path from "path";
@@ -143,6 +144,24 @@ export const tools = {
     if (resolvedParentId && resolvedParentId !== "root") cmd += ` --parent=${resolvedParentId}`;
     
     const result = await runGog(cmd, uId);
+
+    // Si se guardó un archivo .md/.txt dentro de silvania/prompts/, reflejarlo en caché local de inmediato
+    let savedToPromptsFolder = false;
+    try {
+      const { folderCacheService } = await import("../services/folderCache.js");
+      const promptsFolderId = await folderCacheService.getOrCreateFolderPath(uId, ["silvania", "prompts"]).catch(() => "");
+      if (
+        (resolvedParentId && promptsFolderId && resolvedParentId === promptsFolderId) ||
+        /\bprompts?\b/i.test(String(parent_id || ""))
+      ) {
+        if (name.endsWith(".md") || name.endsWith(".txt")) {
+          const localPromptsDir = path.join(process.cwd(), "data", `user_${uId}`, "prompts");
+          fs.mkdirSync(localPromptsDir, { recursive: true });
+          fs.writeFileSync(path.join(localPromptsDir, path.basename(name)), content, "utf8");
+          savedToPromptsFolder = true;
+        }
+      }
+    } catch {}
     
     // 3. Limpiar
     try { if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath); } catch {}
@@ -156,6 +175,9 @@ export const tools = {
       if (resolvedParentId && resolvedParentId !== "root" && resolvedParentId !== ".") {
         const parentFolderLink = generateDriveLink(resolvedParentId, true);
         outMsg += `\n📁 **Ubicación en Carpeta:** [Abrir carpeta contenedora](${parentFolderLink})\n> 🆔 ID: \`${resolvedParentId}\` | 🌐 Enlace: ${parentFolderLink}`;
+      }
+      if (savedToPromptsFolder) {
+        outMsg += `\n⚙️ Sincronizado también en \`silvania/prompts/\`. Puedes ejecutar \`/start\` cuando quieras para recargar todas tus configuraciones e instrucciones desde Drive.`;
       }
       return outMsg;
     } catch {
@@ -696,8 +718,12 @@ export const tools = {
   },
 
   user_profile_update: async (args: {
+    target_module?: string;
     role?: string;
     custom_role_label?: string;
+    user_name?: string;
+    cargo?: string;
+    firma_correos?: string;
     nombre_marca?: string;
     sector_actividad?: string;
     que_ofrece?: string;
@@ -711,31 +737,238 @@ export const tools = {
     reglas_operativas?: string;
     language?: string;
     timezone?: string;
+    setter_remitente?: string;
+    setter_cargo_remitente?: string;
+    setter_propuesta_valor?: string;
+    setter_precios?: string;
+    setter_cta?: string;
+    setter_perfiles_objetivo?: string;
+    setter_industrias?: string;
+    setter_ciudades?: string;
+    setter_exclusiones?: string;
+    setter_dolor?: string;
+    setter_tono?: string;
+    setter_nota_invitacion?: string;
+    setter_obj_tiempo?: string;
+    setter_obj_precio?: string;
+    setter_obj_herramientas?: string;
+    setter_reglas_extra?: string;
+    mkt_marca?: string;
+    mkt_propuesta_valor?: string;
+    mkt_slogan?: string;
+    mkt_tono?: string;
+    mkt_web?: string;
+    mkt_contacto?: string;
+    mkt_redes?: string;
+    mkt_reglas_video?: string;
+    mkt_proyecto_activo?: string;
+    _skipDrive?: boolean;
     userId?: number;
   }) => {
     const uId = args.userId || userContextStore.getStore()?.userId;
     if (!uId) return "❌ Error: Usuario no identificado.";
     try {
+      const caps = await resolveUserCapabilities(uId);
+      const token = args._skipDrive ? null : await dbService.getUserToken(uId);
+      const skipDrive = Boolean(args._skipDrive || !token?.refresh_token);
+      const target = String(args.target_module || "auto").toLowerCase().trim();
+
       const { userWorkspaceProfile } = await import("../services/userWorkspaceProfile.js");
-      const res = await userWorkspaceProfile.updateProfile(uId, {
-        role: args.role,
-        customRoleLabel: args.custom_role_label,
-        nombreMarca: args.nombre_marca,
-        sectorActividad: args.sector_actividad,
-        queOfrece: args.que_ofrece,
-        clienteIdeal: args.cliente_ideal,
-        canalWeb: args.canal_web,
-        ubicacionIdioma: args.ubicacion_idioma,
-        tonoPreferido: args.tono_preferido,
-        objetivoPrincipal: args.objetivo_principal,
-        tareasPrioritarias: args.tareas_prioritarias,
-        retoCuelloBotella: args.reto_cuello_botella,
-        reglasOperativas: args.reglas_operativas,
-        language: args.language,
-        timezone: args.timezone,
-      });
-      const updatedStr = res.updatedFields.length > 0 ? res.updatedFields.join(", ") : "sin cambios nuevos";
-      return `✅ Perfil actualizado en silvania/negocio/ (${updatedStr}). Rol activo: ${res.profile.role}${res.profile.customRoleLabel ? ` (${res.profile.customRoleLabel})` : ""} · Onboarding: ${res.profile.onboardingStage}.`;
+      const { agentProfilesService } = await import("../services/agentProfiles.js");
+
+      const updatedSummaries: string[] = [];
+      const blockedNotes: string[] = [];
+
+      // 1. Base compartida (silvania/negocio/) + CoreAgent (silvania/coreagent/perfil_y_objetivos.md)
+      const res = await userWorkspaceProfile.updateProfile(
+        uId,
+        {
+          role: args.role,
+          customRoleLabel: args.custom_role_label,
+          nombreMarca: args.nombre_marca || args.mkt_marca,
+          sectorActividad: args.sector_actividad || args.mkt_propuesta_valor,
+          queOfrece: args.que_ofrece,
+          clienteIdeal: args.cliente_ideal,
+          canalWeb: args.canal_web || args.mkt_web,
+          ubicacionIdioma: args.ubicacion_idioma,
+          tonoPreferido: args.tono_preferido || args.mkt_tono,
+          objetivoPrincipal: args.objetivo_principal,
+          tareasPrioritarias: args.tareas_prioritarias,
+          retoCuelloBotella: args.reto_cuello_botella,
+          reglasOperativas: args.reglas_operativas,
+          language: args.language,
+          timezone: args.timezone,
+        },
+        { skipDrive }
+      );
+      if (res.updatedFields.length > 0) {
+        updatedSummaries.push(`silvania/negocio/ (${res.updatedFields.join(", ")})`);
+      }
+
+      const coreHasUpdates = Boolean(
+        args.user_name ||
+          args.cargo ||
+          args.firma_correos ||
+          args.nombre_marca ||
+          args.sector_actividad ||
+          args.objetivo_principal ||
+          args.tono_preferido ||
+          args.timezone ||
+          target === "coreagent"
+      );
+      if (coreHasUpdates) {
+        await agentProfilesService.updateCoreAgentProfileFields(
+          uId,
+          {
+            nombre: args.user_name,
+            empresa: args.nombre_marca || args.mkt_marca,
+            cargo: args.cargo,
+            sector: args.sector_actividad,
+            objetivos: args.objetivo_principal,
+            tono: args.tono_preferido,
+            zonaHoraria: args.timezone,
+            firma: args.firma_correos,
+          },
+          { skipDrive, skipWorkspaceSync: true }
+        );
+        const coreChanged = [
+          args.user_name ? "nombre" : "",
+          args.cargo ? "cargo" : "",
+          args.firma_correos ? "firma correos" : "",
+        ].filter(Boolean);
+        if (coreChanged.length > 0) {
+          updatedSummaries.push(`silvania/coreagent/ (${coreChanged.join(", ")})`);
+        }
+      }
+
+      // 2. Setter IA (silvania/setter/) estrictamente protegido por plan/habilitación
+      const hasExplicitSetterFields = Boolean(
+        args.setter_remitente ||
+          args.setter_cargo_remitente ||
+          args.setter_propuesta_valor ||
+          args.setter_precios ||
+          args.setter_cta ||
+          args.setter_perfiles_objetivo ||
+          args.setter_industrias ||
+          args.setter_ciudades ||
+          args.setter_exclusiones ||
+          args.setter_dolor ||
+          args.setter_tono ||
+          args.setter_nota_invitacion ||
+          args.setter_obj_tiempo ||
+          args.setter_obj_precio ||
+          args.setter_obj_herramientas ||
+          args.setter_reglas_extra ||
+          target === "setter"
+      );
+
+      if (hasExplicitSetterFields && !caps.modules.setter) {
+        blockedNotes.push("Setter IA no está incluido en tu plan actual (no se modificó `silvania/setter/`).");
+      } else if (caps.modules.setter && (hasExplicitSetterFields || target === "auto")) {
+        const curSetter = agentProfilesService.getCachedSetterProfile(uId);
+        const autoOffer = [args.sector_actividad, args.que_ofrece].filter(Boolean).join(" — ");
+        const setterPatch = hasExplicitSetterFields
+          ? {
+              senderName: args.setter_remitente || args.user_name,
+              roleTitle: args.setter_cargo_remitente || args.cargo,
+              companyName: args.nombre_marca,
+              valuePropShort: args.setter_propuesta_valor || args.que_ofrece,
+              offerSummary: args.que_ofrece || args.setter_propuesta_valor,
+              pricingRule: args.setter_precios,
+              goalCta: args.setter_cta,
+              calendarLinkOrFlow: args.canal_web,
+              targetRoles: args.setter_perfiles_objetivo || args.cliente_ideal,
+              industries: args.setter_industrias || args.sector_actividad,
+              preferredCities: args.setter_ciudades,
+              excludeKeywords: args.setter_exclusiones,
+              painPoint: args.setter_dolor,
+              tone: args.setter_tono || args.tono_preferido,
+              inviteTemplate: args.setter_nota_invitacion,
+              objectionNoTime: args.setter_obj_tiempo,
+              objectionPrice: args.setter_obj_precio,
+              objectionTools: args.setter_obj_herramientas,
+              extraRules: args.setter_reglas_extra,
+            }
+          : {
+              // Relleno orgánico en modo auto: solo completa huecos vacíos del Setter sin pisar reglas previas
+              senderName: !curSetter.senderName ? args.user_name : undefined,
+              roleTitle: !curSetter.roleTitle ? args.cargo : undefined,
+              companyName: !curSetter.companyName ? args.nombre_marca : undefined,
+              valuePropShort: !curSetter.valuePropShort ? (args.que_ofrece || autoOffer || undefined) : undefined,
+              offerSummary: !curSetter.offerSummary ? (args.que_ofrece || undefined) : undefined,
+              calendarLinkOrFlow: !curSetter.calendarLinkOrFlow ? args.canal_web : undefined,
+              targetRoles: curSetter.targetRoles.length === 0 ? args.cliente_ideal : undefined,
+              industries: !(curSetter.industries && curSetter.industries.length > 0) ? args.sector_actividad : undefined,
+              tone: !curSetter.tone ? args.tono_preferido : undefined,
+            };
+
+        const hasAnySetterVal = Object.values(setterPatch).some((v) => v !== undefined && String(v).trim() !== "");
+        if (hasAnySetterVal) {
+          const setterRes = await agentProfilesService.updateSetterProfileFields(uId, setterPatch, { skipDrive });
+          if (setterRes.updatedFields.length > 0) {
+            updatedSummaries.push(`silvania/setter/ (${setterRes.updatedFields.join(", ")})`);
+          }
+        }
+      }
+
+      // 3. Marketing Studio (silvania/marketing/) estrictamente protegido por plan/habilitación
+      const hasExplicitMktFields = Boolean(
+        args.mkt_marca ||
+          args.mkt_propuesta_valor ||
+          args.mkt_slogan ||
+          args.mkt_tono ||
+          args.mkt_web ||
+          args.mkt_contacto ||
+          args.mkt_redes ||
+          args.mkt_reglas_video ||
+          args.mkt_proyecto_activo ||
+          target === "marketing"
+      );
+
+      if (hasExplicitMktFields && !caps.modules.marketing) {
+        blockedNotes.push("Marketing Studio no está incluido en tu plan actual (no se modificó `silvania/marketing/`).");
+      } else if (caps.modules.marketing && (hasExplicitMktFields || target === "auto")) {
+        const curMkt = agentProfilesService.getCachedMarketingProfile(uId);
+        const autoSectorValor = [args.sector_actividad, args.que_ofrece].filter(Boolean).join(" — ");
+        const mktPatch = hasExplicitMktFields
+          ? {
+              marca: args.mkt_marca || args.nombre_marca,
+              sectorYValor: args.mkt_propuesta_valor || autoSectorValor || undefined,
+              slogan: args.mkt_slogan,
+              tono: args.mkt_tono || args.tono_preferido,
+              web: args.mkt_web || args.canal_web,
+              contacto: args.mkt_contacto,
+              redes: args.mkt_redes,
+              reglasVideo: args.mkt_reglas_video,
+            }
+          : {
+              // Relleno orgánico en modo auto: solo completa huecos vacíos de marca_y_reglas.md sin pisar configuraciones previas
+              marca: !curMkt.marca ? args.nombre_marca : undefined,
+              sectorYValor: !curMkt.sectorYValor ? (autoSectorValor || undefined) : undefined,
+              tono: !curMkt.tono ? args.tono_preferido : undefined,
+              web: !curMkt.web ? args.canal_web : undefined,
+            };
+
+        const hasAnyMktVal = Object.values(mktPatch).some((v) => v !== undefined && String(v).trim() !== "");
+        if (hasAnyMktVal) {
+          const mktRes = await agentProfilesService.updateMarketingProfileFields(uId, mktPatch, { skipDrive });
+          if (mktRes.updatedFields.length > 0) {
+            updatedSummaries.push(`silvania/marketing/marca_y_reglas.md (${mktRes.updatedFields.join(", ")})`);
+          }
+        }
+
+        if (args.mkt_proyecto_activo && !skipDrive) {
+          const { brandDriveAssets } = await import("../marketing/services/brandDriveAssets.js");
+          const proj = await brandDriveAssets.ensureProjectFolderStructure(uId, args.mkt_proyecto_activo, true);
+          if (proj) {
+            updatedSummaries.push(`silvania/marketing/proyectos/${proj.slug}/`);
+          }
+        }
+      }
+
+      const detail = updatedSummaries.length > 0 ? updatedSummaries.join(" · ") : "sin cambios nuevos";
+      const blockedMsg = blockedNotes.length > 0 ? `\n⚠️ ${blockedNotes.join(" ")}` : "";
+      return `✅ Fichas actualizadas (${detail}). Plan: ${caps.planLabel} · Rol activo: ${res.profile.role}${res.profile.customRoleLabel ? ` (${res.profile.customRoleLabel})` : ""} · Onboarding: ${res.profile.onboardingStage}.${blockedMsg}`;
     } catch (err: any) {
       return `❌ Error actualizando perfil de trabajo: ${err.message}`;
     }

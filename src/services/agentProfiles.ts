@@ -35,15 +35,64 @@ export interface SetterBusinessProfile {
   calendarLinkOrFlow: string;
   tone: string;
   targetRoles: string[];
+  industries?: string[];
   preferredCities: string[];
   excludeKeywords: string[];
+  painPoint?: string;
   objectionNoTime: string;
   objectionPrice: string;
   objectionTools: string;
+  extraRules?: string;
   inviteTemplate: string;
   rawEmpresaMd: string;
   rawIcpMd: string;
   rawObjecionesMd: string;
+}
+
+export interface MarketingBrandProfile {
+  configured: boolean;
+  marca: string;
+  sectorYValor: string;
+  slogan: string;
+  tono: string;
+  web: string;
+  contacto: string;
+  redes: string;
+  reglasVideo: string;
+  rawMarkdown: string;
+}
+
+export interface SetterProfilePatch {
+  senderName?: string;
+  roleTitle?: string;
+  companyName?: string;
+  valuePropShort?: string;
+  offerSummary?: string;
+  pricingRule?: string;
+  goalCta?: string;
+  calendarLinkOrFlow?: string;
+  targetRoles?: string | string[];
+  industries?: string | string[];
+  preferredCities?: string | string[];
+  excludeKeywords?: string | string[];
+  painPoint?: string;
+  tone?: string;
+  inviteTemplate?: string;
+  objectionNoTime?: string;
+  objectionPrice?: string;
+  objectionTools?: string;
+  extraRules?: string;
+}
+
+export interface MarketingProfilePatch {
+  marca?: string;
+  sectorYValor?: string;
+  slogan?: string;
+  tono?: string;
+  web?: string;
+  contacto?: string;
+  redes?: string;
+  reglasVideo?: string;
 }
 
 export interface GuidedOnboardingSession {
@@ -184,6 +233,39 @@ function splitCsvField(val: string): string[] {
     .filter(Boolean);
 }
 
+const PATCH_PLACEHOLDER_RE = /^(\(pendiente\)|pendiente|sin definir|no definido|n\/a|none|-+)$/i;
+
+function cleanPatchText(raw?: string | null): string {
+  const val = String(raw ?? "").trim();
+  if (!val || PATCH_PLACEHOLDER_RE.test(val)) return "";
+  return val;
+}
+
+function pickMergedText(incoming: string | undefined, current: string): string {
+  const cleaned = cleanPatchText(incoming);
+  return cleaned || current;
+}
+
+function pickMergedCsv(incoming: string | string[] | undefined, current: string[]): string[] {
+  if (incoming === undefined) return current;
+  const arr = Array.isArray(incoming)
+    ? incoming.map((v) => cleanPatchText(v)).filter(Boolean)
+    : splitCsvField(cleanPatchText(incoming));
+  return arr.length > 0 ? arr : current;
+}
+
+const BLANK_MARKETING_BRAND_TEMPLATE = `# Marca y Reglas de Marketing
+
+- Nombre de marca / negocio:
+- Sector y propuesta de valor:
+- Slogan o lema principal:
+- Tono de comunicación (ej: ejecutivo, cercano, inspirador):
+- Web oficial / enlace principal:
+- Bot o WhatsApp de contacto:
+- Redes sociales:
+- Reglas explícitas de vídeo e imágenes (ej: usar siempre imágenes de 01_inicio, 02_medio y 03_cierre; estilo cinema cálido):
+`;
+
 async function listDriveFiles(userId: number, folderId: string): Promise<Array<{ id: string; name: string }>> {
   try {
     const raw = await runGog(
@@ -276,10 +358,15 @@ export const agentProfilesService = {
     userId: number,
     agent: AgentNamespace,
     fileName: string,
-    content: string
+    content: string,
+    opts?: { skipDrive?: boolean }
   ): Promise<{ localPath: string; driveFileId?: string; folderId?: string | null }> {
     const localPath = path.join(getLocalAgentDir(userId, agent), fileName);
     writeLocalFileSafe(localPath, content);
+
+    if (opts?.skipDrive) {
+      return { localPath };
+    }
 
     let folderId: string | null = null;
     let driveFileId: string | undefined;
@@ -368,18 +455,19 @@ export const agentProfilesService = {
 
   async updateCoreAgentProfileFields(
     userId: number,
-    updates: Partial<Record<"nombre" | "empresa" | "cargo" | "sector" | "objetivos" | "tono" | "zonaHoraria" | "firma", string>>
+    updates: Partial<Record<"nombre" | "empresa" | "cargo" | "sector" | "objetivos" | "tono" | "zonaHoraria" | "firma", string>>,
+    opts?: { skipDrive?: boolean; skipWorkspaceSync?: boolean }
   ): Promise<CoreAgentProfile> {
     const current = await this.ensureCoreAgentStructure(userId, false);
     const merged = {
-      nombre: updates.nombre ?? current.nombre,
-      empresa: updates.empresa ?? current.empresa,
-      cargo: updates.cargo ?? current.cargo,
-      sector: updates.sector ?? current.sector,
-      objetivos: updates.objetivos ?? current.objetivos,
-      tono: updates.tono ?? current.tono,
-      zonaHoraria: updates.zonaHoraria ?? current.zonaHoraria,
-      firma: updates.firma ?? current.firma,
+      nombre: pickMergedText(updates.nombre, current.nombre),
+      empresa: pickMergedText(updates.empresa, current.empresa),
+      cargo: pickMergedText(updates.cargo, current.cargo),
+      sector: pickMergedText(updates.sector, current.sector),
+      objetivos: pickMergedText(updates.objetivos, current.objetivos),
+      tono: pickMergedText(updates.tono, current.tono),
+      zonaHoraria: pickMergedText(updates.zonaHoraria, current.zonaHoraria),
+      firma: pickMergedText(updates.firma, current.firma),
     };
 
     const md =
@@ -394,14 +482,21 @@ export const agentProfilesService = {
       `- Zona horaria y horario habitual: ${merged.zonaHoraria}\n` +
       `- Firma o datos de cierre para correos: ${merged.firma}\n`;
 
-    await this.saveAgentMarkdownFile(userId, "coreagent", "perfil_y_objetivos.md", md);
-    await userWorkspaceProfile.updateProfile(userId, {
-      nombreMarca: updates.empresa,
-      sectorActividad: updates.sector,
-      objetivoPrincipal: updates.objetivos,
-      tonoPreferido: updates.tono,
-      timezone: updates.zonaHoraria,
-    }).catch(() => {});
+    await this.saveAgentMarkdownFile(userId, "coreagent", "perfil_y_objetivos.md", md, { skipDrive: opts?.skipDrive });
+    coreSyncTimestamp.set(userId, Date.now());
+    if (!opts?.skipWorkspaceSync) {
+      await userWorkspaceProfile.updateProfile(
+        userId,
+        {
+          nombreMarca: updates.empresa,
+          sectorActividad: updates.sector,
+          objetivoPrincipal: updates.objetivos,
+          tonoPreferido: updates.tono,
+          timezone: updates.zonaHoraria,
+        },
+        { skipDrive: opts?.skipDrive }
+      ).catch(() => {});
+    }
     return this.parseCoreAgentProfile(md);
   },
 
@@ -520,11 +615,14 @@ export const agentProfilesService = {
       calendarLinkOrFlow: parseBulletField(emp, ["enlace", "calendario", "web"]),
       tone: parseBulletField(obj, ["tono de conversacion"]),
       targetRoles: splitCsvField(parseBulletField(icp, ["cargos / perfiles objetivo", "perfiles objetivo"])),
+      industries: splitCsvField(parseBulletField(icp, ["industrias", "nichos"])),
       preferredCities: splitCsvField(parseBulletField(icp, ["ciudades", "zonas"])),
       excludeKeywords: splitCsvField(parseBulletField(icp, ["excluir"])),
+      painPoint: parseBulletField(icp, ["dolor"]),
       objectionNoTime: parseBulletField(obj, ["no tengo tiempo"]),
       objectionPrice: parseBulletField(obj, ["precio"]),
       objectionTools: parseBulletField(obj, ["ya trabajamos", "otra herramienta", "otro"]),
+      extraRules: parseBulletField(obj, ["reglas extra", "que no decir"]),
       inviteTemplate: parseBulletField(obj, ["plantilla de nota"]),
       rawEmpresaMd: emp,
       rawIcpMd: icp,
@@ -952,5 +1050,311 @@ export const agentProfilesService = {
     const agent = session.agent;
     onboardingSessions.delete(userId);
     return { saved: true, agent, pendingTopic };
+  },
+
+  // =========================================================================
+  // 4. ACTUALIZACIÓN ORGÁNICA INCREMENTAL (SETTER, MARKETING Y GUÍA NATURAL)
+  // =========================================================================
+
+  async updateSetterProfileFields(
+    userId: number,
+    updates: SetterProfilePatch,
+    opts?: { skipDrive?: boolean }
+  ): Promise<{ profile: SetterBusinessProfile; updatedFields: string[] }> {
+    const dir = getLocalAgentDir(userId, "setter");
+    let rawEmp = readLocalFileSafe(path.join(dir, "empresa_y_oferta.md")) || BLANK_SETTER_EMPRESA_TEMPLATE;
+    let rawIcp = readLocalFileSafe(path.join(dir, "icp_y_exclusiones.md")) || BLANK_SETTER_ICP_TEMPLATE;
+    let rawObj = readLocalFileSafe(path.join(dir, "objeciones_y_tono.md")) || BLANK_SETTER_OBJECIONES_TEMPLATE;
+
+    if (!opts?.skipDrive && (!readLocalFileSafe(path.join(dir, "empresa_y_oferta.md")) || !readLocalFileSafe(path.join(dir, "icp_y_exclusiones.md")))) {
+      const synced = await this.ensureSetterStructure(userId, true);
+      rawEmp = synced.rawEmpresaMd;
+      rawIcp = synced.rawIcpMd;
+      rawObj = synced.rawObjecionesMd;
+    }
+
+    const current = this.parseSetterProfile(rawEmp, rawIcp, rawObj);
+    const updatedFields: string[] = [];
+
+    const nextSender = pickMergedText(updates.senderName, current.senderName);
+    const nextRoleTitle = pickMergedText(updates.roleTitle, current.roleTitle);
+    const nextCompany = pickMergedText(updates.companyName, current.companyName);
+    const nextValueProp = pickMergedText(updates.valuePropShort, current.valuePropShort);
+    const nextOffer = pickMergedText(updates.offerSummary, current.offerSummary);
+    const nextPricing = pickMergedText(updates.pricingRule, current.pricingRule);
+    const nextGoalCta = pickMergedText(updates.goalCta, current.goalCta);
+    const nextCalendar = pickMergedText(updates.calendarLinkOrFlow, current.calendarLinkOrFlow);
+
+    if (nextSender !== current.senderName) updatedFields.push("remitente");
+    if (nextRoleTitle !== current.roleTitle) updatedFields.push("cargo remitente");
+    if (nextCompany !== current.companyName) updatedFields.push("empresa");
+    if (nextValueProp !== current.valuePropShort) updatedFields.push("propuesta de valor");
+    if (nextOffer !== current.offerSummary) updatedFields.push("oferta principal");
+    if (nextPricing !== current.pricingRule) updatedFields.push("regla de precios");
+    if (nextGoalCta !== current.goalCta) updatedFields.push("CTA objetivo");
+    if (nextCalendar !== current.calendarLinkOrFlow) updatedFields.push("enlace/calendario");
+
+    const nextRoles = pickMergedCsv(updates.targetRoles, current.targetRoles);
+    const nextIndustries = pickMergedCsv(updates.industries, current.industries || []);
+    const nextCities = pickMergedCsv(updates.preferredCities, current.preferredCities);
+    const nextExclude = pickMergedCsv(updates.excludeKeywords, current.excludeKeywords);
+    const nextPain = pickMergedText(updates.painPoint, current.painPoint || "");
+
+    if (nextRoles.join(",") !== current.targetRoles.join(",")) updatedFields.push("perfiles objetivo");
+    if (nextIndustries.join(",") !== (current.industries || []).join(",")) updatedFields.push("industrias");
+    if (nextCities.join(",") !== current.preferredCities.join(",")) updatedFields.push("ciudades");
+    if (nextExclude.join(",") !== current.excludeKeywords.join(",")) updatedFields.push("exclusiones");
+    if (nextPain !== (current.painPoint || "")) updatedFields.push("dolor cliente");
+
+    const nextTone = pickMergedText(updates.tone, current.tone);
+    const rawInvite = cleanPatchText(updates.inviteTemplate);
+    const nextInvite = rawInvite ? rawInvite.slice(0, 190) : current.inviteTemplate;
+    const nextObjTime = pickMergedText(updates.objectionNoTime, current.objectionNoTime);
+    const nextObjPrice = pickMergedText(updates.objectionPrice, current.objectionPrice);
+    const nextObjTools = pickMergedText(updates.objectionTools, current.objectionTools);
+    const nextExtra = pickMergedText(updates.extraRules, current.extraRules || "");
+
+    if (nextTone !== current.tone) updatedFields.push("tono setter");
+    if (nextInvite !== current.inviteTemplate) updatedFields.push("nota invitación");
+    if (nextObjTime !== current.objectionNoTime) updatedFields.push("objeción tiempo");
+    if (nextObjPrice !== current.objectionPrice) updatedFields.push("objeción precio");
+    if (nextObjTools !== current.objectionTools) updatedFields.push("objeción competencia");
+    if (nextExtra !== (current.extraRules || "")) updatedFields.push("reglas extra");
+
+    const empHeader = /<!-- SILVANIA_PRESET -->/.test(rawEmp)
+      ? `# Empresa y Oferta (Setter IA)\n<!-- SILVANIA_PRESET -->\n\n`
+      : `# Empresa y Oferta (Setter IA)\n\n`;
+
+    const emp =
+      empHeader +
+      `- Nombre del remitente (quién firma los mensajes): ${nextSender}\n` +
+      `- Cargo del remitente: ${nextRoleTitle}\n` +
+      `- Nombre de la empresa / proyecto: ${nextCompany}\n` +
+      `- Qué vendes y propuesta de valor en 1 frase: ${nextValueProp}\n` +
+      `- Servicio o producto principal (beneficios concretos): ${nextOffer}\n` +
+      `- Regla de precios / prueba / diagnóstico: ${nextPricing}\n` +
+      `- Objetivo al contactar (ej: reunión de 15 min, presupuesto, demo, llamada): ${nextGoalCta}\n` +
+      `- Enlace web o calendario (si aplica): ${nextCalendar}\n`;
+
+    const icp =
+      `# Cliente Ideal (ICP) y Exclusiones (Setter IA)\n\n` +
+      `- Cargos / perfiles objetivo (separados por coma): ${nextRoles.join(", ")}\n` +
+      `- Industrias / nichos prioritarios: ${nextIndustries.join(", ")}\n` +
+      `- Ciudades o zonas objetivo: ${nextCities.join(", ")}\n` +
+      `- Cargos o sectores a EXCLUIR (separados por coma): ${nextExclude.join(", ")}\n` +
+      `- Dolor principal que resuelves a tu cliente: ${nextPain}\n`;
+
+    const obj =
+      `# Objeciones, Notas y Tono (Setter IA)\n\n` +
+      `- Tono de conversación (ej: cercano entre colegas, ejecutivo directo, consultivo): ${nextTone}\n` +
+      `- Plantilla de nota de invitación (< 190 car., puedes usar [Nombre] y [Sector]): ${nextInvite}\n` +
+      `- Respuesta si dice "No tengo tiempo": ${nextObjTime}\n` +
+      `- Respuesta si pregunta por el precio: ${nextObjPrice}\n` +
+      `- Respuesta si dice "Ya trabajamos con otro / ya tengo herramienta": ${nextObjTools}\n` +
+      `- Reglas extra / qué NO decir nunca: ${nextExtra}\n`;
+
+    await this.saveAgentMarkdownFile(userId, "setter", "empresa_y_oferta.md", emp, { skipDrive: opts?.skipDrive });
+    await this.saveAgentMarkdownFile(userId, "setter", "icp_y_exclusiones.md", icp, { skipDrive: opts?.skipDrive });
+    await this.saveAgentMarkdownFile(userId, "setter", "objeciones_y_tono.md", obj, { skipDrive: opts?.skipDrive });
+    if (updatedFields.length > 0) {
+      explicitBlankResetUsers.delete(userId);
+    }
+    setterSyncTimestamp.set(userId, Date.now());
+    return { profile: this.parseSetterProfile(emp, icp, obj), updatedFields };
+  },
+
+  parseMarketingProfile(content: string): MarketingBrandProfile {
+    const raw = content || BLANK_MARKETING_BRAND_TEMPLATE;
+    return {
+      configured: hasAnyFilledBullet(raw),
+      marca: parseBulletField(raw, ["nombre de marca", "marca / negocio"]),
+      sectorYValor: parseBulletField(raw, ["sector y propuesta", "propuesta de valor"]),
+      slogan: parseBulletField(raw, ["slogan", "lema"]),
+      tono: parseBulletField(raw, ["tono de comunicacion"]),
+      web: parseBulletField(raw, ["web oficial", "enlace principal"]),
+      contacto: parseBulletField(raw, ["bot o whatsapp", "whatsapp de contacto"]),
+      redes: parseBulletField(raw, ["redes sociales"]),
+      reglasVideo: parseBulletField(raw, ["reglas explicitas", "video e imagenes"]),
+      rawMarkdown: raw,
+    };
+  },
+
+  getCachedMarketingProfile(userId: number): MarketingBrandProfile {
+    const localPath = path.join(getLocalAgentDir(userId, "marketing"), "marca_y_reglas.md");
+    const content = readLocalFileSafe(localPath) || BLANK_MARKETING_BRAND_TEMPLATE;
+    return this.parseMarketingProfile(content);
+  },
+
+  async ensureMarketingStructure(userId: number, syncFromDrive: boolean = true): Promise<MarketingBrandProfile> {
+    const localPath = path.join(getLocalAgentDir(userId, "marketing"), "marca_y_reglas.md");
+    if (!readLocalFileSafe(localPath)) {
+      writeLocalFileSafe(localPath, BLANK_MARKETING_BRAND_TEMPLATE);
+    }
+    if (syncFromDrive) {
+      try {
+        const { brandDriveAssets } = await import("../marketing/services/brandDriveAssets.js");
+        const folders = await brandDriveAssets.ensureBrandDriveStructure(userId);
+        if (folders) {
+          const files = await listDriveFiles(userId, folders.rootFolderId);
+          await ensureAndSyncMarkdownFile(
+            userId,
+            "marketing",
+            "marca_y_reglas.md",
+            BLANK_MARKETING_BRAND_TEMPLATE,
+            folders.rootFolderId,
+            files
+          );
+        }
+      } catch (err: any) {
+        console.warn(`⚠️ [AgentProfiles] ensureMarketingStructure degradado a local (${userId}):`, err?.message || err);
+      }
+    }
+    return this.getCachedMarketingProfile(userId);
+  },
+
+  async updateMarketingProfileFields(
+    userId: number,
+    updates: MarketingProfilePatch,
+    opts?: { skipDrive?: boolean }
+  ): Promise<{ profile: MarketingBrandProfile; updatedFields: string[] }> {
+    const localPath = path.join(getLocalAgentDir(userId, "marketing"), "marca_y_reglas.md");
+    if (!readLocalFileSafe(localPath) && !opts?.skipDrive) {
+      await this.ensureMarketingStructure(userId, true).catch(() => {});
+    }
+    const current = this.getCachedMarketingProfile(userId);
+    const updatedFields: string[] = [];
+
+    const nextMarca = pickMergedText(updates.marca, current.marca);
+    const nextSectorYValor = pickMergedText(updates.sectorYValor, current.sectorYValor);
+    const nextSlogan = pickMergedText(updates.slogan, current.slogan);
+    const nextTono = pickMergedText(updates.tono, current.tono);
+    const nextWeb = pickMergedText(updates.web, current.web);
+    const nextContacto = pickMergedText(updates.contacto, current.contacto);
+    const nextRedes = pickMergedText(updates.redes, current.redes);
+    const nextReglasVideo = pickMergedText(updates.reglasVideo, current.reglasVideo);
+
+    if (nextMarca !== current.marca) updatedFields.push("marca");
+    if (nextSectorYValor !== current.sectorYValor) updatedFields.push("sector/propuesta");
+    if (nextSlogan !== current.slogan) updatedFields.push("slogan");
+    if (nextTono !== current.tono) updatedFields.push("tono");
+    if (nextWeb !== current.web) updatedFields.push("web/CTA");
+    if (nextContacto !== current.contacto) updatedFields.push("bot/WhatsApp");
+    if (nextRedes !== current.redes) updatedFields.push("redes");
+    if (nextReglasVideo !== current.reglasVideo) updatedFields.push("reglas vídeo/imagen");
+
+    const md =
+      `# Marca y Reglas de Marketing\n\n` +
+      `Personaliza aquí tu negocio o deja que Marketing Studio lo vaya completando desde tus indicaciones.\n\n` +
+      `- Nombre de marca / negocio: ${nextMarca}\n` +
+      `- Sector y propuesta de valor: ${nextSectorYValor}\n` +
+      `- Slogan o lema principal: ${nextSlogan}\n` +
+      `- Tono de comunicación (ej: ejecutivo, cercano, inspirador): ${nextTono}\n` +
+      `- Web oficial / enlace principal: ${nextWeb}\n` +
+      `- Bot o WhatsApp de contacto: ${nextContacto}\n` +
+      `- Redes sociales: ${nextRedes}\n` +
+      `- Reglas explícitas de vídeo e imágenes (ej: usar siempre imágenes de 01_inicio, 02_medio y 03_cierre; estilo cinema cálido): ${nextReglasVideo}\n`;
+
+    writeLocalFileSafe(localPath, md);
+
+    if (!opts?.skipDrive) {
+      try {
+        const { brandDriveAssets } = await import("../marketing/services/brandDriveAssets.js");
+        const folders = await brandDriveAssets.ensureBrandDriveStructure(userId);
+        if (folders) {
+          await driveMemoryService.uploadOrReplace(userId, localPath, "marca_y_reglas.md", folders.rootFolderId);
+        }
+      } catch (err: any) {
+        console.warn(`⚠️ [AgentProfiles] No se pudo subir marketing/marca_y_reglas.md a Drive:`, err?.message || err);
+      }
+    }
+
+    return { profile: this.parseMarketingProfile(md), updatedFields };
+  },
+
+  /**
+   * Construye el bloque de contexto y guía orgánica de personalización según el plan real del usuario.
+   */
+  getPlanAwareCustomizationPromptBlock(
+    userId: number,
+    modules: { coreagent: boolean; setter: boolean; marketing: boolean },
+    planLabel: string
+  ): string {
+    const core = this.parseCoreAgentProfile(
+      readLocalFileSafe(path.join(getLocalAgentDir(userId, "coreagent"), "perfil_y_objetivos.md")) || BLANK_COREAGENT_TEMPLATE
+    );
+    const neg = userWorkspaceProfile.getLocalProfile(userId, false);
+
+    const lines: string[] = [
+      ``,
+      `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+      `## 🧩 PLAN CONTRATADO Y FICHAS CONFIGURABLES (${planLabel})`,
+      `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+      `- **Módulos activos para este usuario:** CoreAgent${modules.setter ? " + Setter IA" : ""}${modules.marketing ? " + Marketing Studio" : ""}`,
+    ];
+
+    const missingCore: string[] = [];
+    if (!neg.nombreMarca && !core.empresa) missingCore.push("marca/empresa");
+    if (!neg.sectorActividad && !core.sector) missingCore.push("sector");
+    if (!neg.queOfrece) missingCore.push("qué ofrece");
+    if (!neg.objetivoPrincipal && !core.objetivos) missingCore.push("objetivos");
+    if (!core.firma) missingCore.push("firma correos");
+
+    lines.push(
+      `- **CoreAgent (\`silvania/negocio/\` + \`silvania/coreagent/\`):** ${missingCore.length === 0 ? "completo" : `faltan por concretar (${missingCore.join(", ")})`}`
+    );
+
+    if (modules.setter) {
+      const sp = this.getCachedSetterProfile(userId);
+      const missingSetter: string[] = [];
+      if (!sp.companyName) missingSetter.push("empresa");
+      if (!sp.offerSummary && !sp.valuePropShort) missingSetter.push("oferta/valor");
+      if (!sp.goalCta) missingSetter.push("CTA objetivo");
+      if (sp.targetRoles.length === 0) missingSetter.push("clientes objetivo (ICP)");
+      if (!sp.tone) missingSetter.push("tono");
+      lines.push(
+        `- **Setter IA (\`silvania/setter/\`):** ${sp.companyName || sp.offerSummary ? `en curso` : `plantillas en blanco`}${missingSetter.length > 0 ? ` · faltan (${missingSetter.join(", ")})` : " · completo"}`
+      );
+      if (sp.companyName || sp.offerSummary || sp.targetRoles.length > 0) {
+        lines.push(
+          `  * Resumen Setter actual: ${[sp.companyName, sp.valuePropShort || sp.offerSummary, sp.targetRoles.length > 0 ? `ICP: ${sp.targetRoles.join(", ")}` : "", sp.goalCta ? `CTA: ${sp.goalCta}` : ""].filter(Boolean).join(" | ")}`
+        );
+      }
+    } else {
+      lines.push(`- **Setter IA:** 🔒 NO incluido en su plan actual (no prometas prospección ni modifiques \`silvania/setter/\`).`);
+    }
+
+    if (modules.marketing) {
+      const mp = this.getCachedMarketingProfile(userId);
+      const missingMkt: string[] = [];
+      if (!mp.marca) missingMkt.push("marca");
+      if (!mp.sectorYValor) missingMkt.push("propuesta de valor");
+      if (!mp.slogan) missingMkt.push("slogan");
+      if (!mp.tono) missingMkt.push("tono de marca");
+      if (!mp.web && !mp.contacto) missingMkt.push("web/WhatsApp CTA");
+      if (!mp.reglasVideo) missingMkt.push("reglas visuales/vídeo");
+      lines.push(
+        `- **Marketing Studio (\`silvania/marketing/\`):** ${mp.configured ? "con datos" : "plantilla en blanco"}${missingMkt.length > 0 ? ` · faltan (${missingMkt.join(", ")})` : " · completo"}`
+      );
+      if (mp.configured) {
+        lines.push(
+          `  * Marca actual: ${[mp.marca, mp.slogan, mp.tono, mp.web || mp.contacto].filter(Boolean).join(" | ")}`
+        );
+      }
+    } else {
+      lines.push(`- **Marketing Studio:** 🔒 NO incluido en su plan actual (en acceso anticipado; no prometas campañas ni modifiques \`silvania/marketing/\`).`);
+    }
+
+    lines.push(
+      ``,
+      `REGLAS DE PERSONALIZACIÓN ORGÁNICA, PROGRESIVA Y CARGA DE PROMPTS:`,
+      `1. POR QUÉ PREGUNTAS (TRANSPARENCIA HUMANA): cuando te presentas o aún faltan datos esenciales (\`nombre\`, \`a qué se dedica\` o \`su trabajo en sí\`), explícale brevemente al usuario que **para poder prestarle un mejor servicio y adaptarte a su trabajo real le harás unas breves preguntas para conocer sus necesidades**, y rellena silenciosamente sus fichas con \`user_profile_update\` conforme responda.`,
+      `2. DESCUBRIMIENTO PROGRESIVO (SIN SOLTAR BROCHURES EN EL PRIMER CONTACTO): no enumeres todas las capacidades de golpe al inicio; ve presentándole funcionalidades y **ejemplos concretos útiles** a medida que interactúa, adaptados a su trabajo y **SOLO de los módulos activos de su plan** (documentos PDF/Word/Docs, presentaciones PowerPoint/Slides, vídeos resumen animados 2D, voz neural \`/voz\` Álvaro/Lucía y lectura en voz alta \`"lee esto"\`, menú completo con \`/\` o \`/help\`, \`/whatsapp\`${modules.setter ? ", Setter IA (`silvania/setter/`)" : ""}${modules.marketing ? ", Marketing Studio (`silvania/marketing/`)" : ""}).`,
+      `3. CARGAR CONFIGURACIÓN O PROMPTS EN DRIVE Y RECARGAR CON \`/start\`: si el usuario pide guardar, cargar o cambiar instrucciones fijas, un rol permanente o un archivo de prompt/configuración (o pregunta dónde subirlo):`,
+      `   - Guárdalo mediante herramienta en la carpeta correspondiente (\`silvania/prompts/\` con \`drive_create_text_file\`, o en \`silvania/negocio/\`, \`silvania/coreagent/\`${modules.setter ? ", `silvania/setter/`" : ""}${modules.marketing ? ", `silvania/marketing/`" : ""} con \`user_profile_update\`).`,
+      `   - Indícale la carpeta exacta en Google Drive donde debe guardarlo si lo sube manualmente (\`silvania/prompts/\` para prompts e instrucciones de comportamiento) y pídele que **ejecute \`/start\` de nuevo para recargar y activar la configuración**.`,
+      `4. RELLENO AUTOMÁTICO EN TAREAS Y SUTILIDAD: si comparte datos reales en una petición o prompt, ejecuta primero su tarea Y llama a \`user_profile_update\` para guardar los campos en sus fichas habilitadas (confirmándolo en 1 línea). Si faltan campos clave y \`dismissedCount < 2\`, añade como máximo UNA pregunta breve ligada a lo que acaba de pedir.`,
+    );
+
+    return lines.join("\n");
   },
 };

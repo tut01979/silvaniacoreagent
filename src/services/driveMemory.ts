@@ -90,6 +90,87 @@ export const driveMemoryService = {
   },
 
   /**
+   * Sincroniza archivos de instrucciones (.md/.txt) desde `silvania/prompts/` hacia la caché local.
+   * Con `forceDownload=true` fuerza refresco desde Drive y limpia archivos locales eliminados allí.
+   */
+  async syncPromptsFromDrive(
+    userId: number,
+    forceDownload: boolean = false
+  ): Promise<{ count: number; files: string[] }> {
+    const localPromptsDir = path.join(process.cwd(), "data", `user_${userId}`, "prompts");
+    const listLocalPromptNames = () => {
+      if (!fs.existsSync(localPromptsDir)) return [];
+      return fs
+        .readdirSync(localPromptsDir)
+        .filter((f) => f.endsWith(".md") || f.endsWith(".txt"));
+    };
+
+    try {
+      const token = await dbService.getUserToken(userId);
+      if (!token) {
+        const localFiles = listLocalPromptNames();
+        return { count: localFiles.length, files: localFiles };
+      }
+
+      const promptsFolderId = await this.getOrCreateFolderPath(["silvania", "prompts"], userId);
+      if (!promptsFolderId || promptsFolderId === "root") {
+        const localFiles = listLocalPromptNames();
+        return { count: localFiles.length, files: localFiles };
+      }
+
+      const promptsSearchRes = await runGog(
+        `drive search "'${promptsFolderId}' in parents and trashed = false" --raw-query --json`,
+        userId
+      );
+      const parsedPrompts = JSON.parse(promptsSearchRes);
+      const promptFiles = (parsedPrompts.files || (Array.isArray(parsedPrompts) ? parsedPrompts : [])) as Array<{
+        id: string;
+        name: string;
+        size?: string | number;
+      }>;
+
+      if (!fs.existsSync(localPromptsDir)) {
+        fs.mkdirSync(localPromptsDir, { recursive: true });
+      }
+
+      const remoteNames = new Set<string>();
+      for (const file of promptFiles) {
+        if (!file?.name || (!file.name.endsWith(".md") && !file.name.endsWith(".txt"))) continue;
+        remoteNames.add(file.name);
+        const localFilePath = path.join(localPromptsDir, file.name);
+        let shouldDownload = forceDownload || !fs.existsSync(localFilePath);
+        if (!shouldDownload && fs.existsSync(localFilePath)) {
+          const stats = fs.statSync(localFilePath);
+          if (stats.size !== Number(file.size)) {
+            shouldDownload = true;
+          }
+        }
+        if (shouldDownload) {
+          console.log(`📥 [Drive Memory] Descargando prompt '${file.name}' a la caché local...`);
+          await runGog(`drive download ${file.id} --out="${localFilePath}"`, userId);
+        }
+      }
+
+      if (forceDownload) {
+        for (const existing of listLocalPromptNames()) {
+          if (!remoteNames.has(existing)) {
+            try {
+              fs.unlinkSync(path.join(localPromptsDir, existing));
+            } catch {}
+          }
+        }
+      }
+
+      const finalFiles = listLocalPromptNames();
+      return { count: finalFiles.length, files: finalFiles };
+    } catch (promptSyncErr: any) {
+      console.error("⚠️ [Drive Memory] Falló sincronización de prompts, continuando:", promptSyncErr.message);
+      const fallback = listLocalPromptNames();
+      return { count: fallback.length, files: fallback };
+    }
+  },
+
+  /**
    * Sincroniza el historial local (caché) con el historial estructurado en Google Drive.
    * Si la caché local está vacía, descarga los archivos de los días más recientes para reconstruirla.
    */
@@ -99,42 +180,7 @@ export const driveMemoryService = {
       if (!token) return;
 
       // Sincronizar prompts de Drive a la caché local siempre
-      try {
-        const promptsFolderId = await this.getOrCreateFolderPath(["silvania", "prompts"], userId);
-        if (promptsFolderId !== "root") {
-          const promptsSearchRes = await runGog(
-            `drive search "'${promptsFolderId}' in parents and trashed = false" --raw-query --json`,
-            userId
-          );
-          const parsedPrompts = JSON.parse(promptsSearchRes);
-          const promptFiles = parsedPrompts.files || (Array.isArray(parsedPrompts) ? parsedPrompts : []);
-
-          const localPromptsDir = path.join(process.cwd(), "data", `user_${userId}`, "prompts");
-          if (!fs.existsSync(localPromptsDir)) {
-            fs.mkdirSync(localPromptsDir, { recursive: true });
-          }
-
-          for (const file of promptFiles) {
-            if (file.name.endsWith(".md") || file.name.endsWith(".txt")) {
-              const localFilePath = path.join(localPromptsDir, file.name);
-              let shouldDownload = true;
-              if (fs.existsSync(localFilePath)) {
-                const stats = fs.statSync(localFilePath);
-                if (stats.size === Number(file.size)) {
-                  shouldDownload = false;
-                }
-              }
-
-              if (shouldDownload) {
-                console.log(`📥 [Drive Memory] Descargando prompt '${file.name}' a la caché local...`);
-                await runGog(`drive download ${file.id} --out="${localFilePath}"`, userId);
-              }
-            }
-          }
-        }
-      } catch (promptSyncErr: any) {
-        console.error("⚠️ [Drive Memory] Falló sincronización de prompts, continuando:", promptSyncErr.message);
-      }
+      await this.syncPromptsFromDrive(userId, false);
 
       // Sincronizar configuraciones y habilidades desde Drive con fallbacks ya protegidos en configManager/skillLoader siempre
       try {

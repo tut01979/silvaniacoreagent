@@ -51,6 +51,23 @@ import {
   trackEvent,
   trackWebPageView,
 } from "./services/analytics.js";
+import {
+  resolveUserCapabilities,
+  buildAuthOnboardingGuide,
+  buildTelegramCommandsForCapabilities,
+  type UserPlanCapabilities,
+} from "./services/planCapabilities.js";
+
+async function syncTelegramCommandMenuForUser(
+  userId: number,
+  caps?: Pick<UserPlanCapabilities, "isAdmin" | "modules"> | null
+): Promise<void> {
+  try {
+    await bot.api.setMyCommands(buildTelegramCommandsForCapabilities(caps), {
+      scope: { type: "chat", chat_id: userId },
+    });
+  } catch {}
+}
 
 if (process.env.GOOGLE_CREDS_JSON) {
   try {
@@ -221,18 +238,9 @@ try {
   await bot.init();
   botUsername = bot.botInfo.username;
   console.log(`🤖 Bot conectado como: @${botUsername}`);
-  bot.api.setMyCommands([
-    { command: "start", description: "Reiniciar / presentación" },
-    { command: "auth", description: "Vincular o renovar Google" },
-    { command: "help", description: "Lista de comandos disponibles" },
-    { command: "metricas", description: "Métricas de uso y crecimiento (solo admins)" },
-    { command: "whatsapp", description: "Conectar o gestionar tu WhatsApp IA (QR)" },
-    { command: "setter", description: "Configurar y operar tu Setter IA (WhatsApp/LinkedIn)" },
-    { command: "perfil", description: "Configurar perfil de negocio" },
-    { command: "voz", description: "Cambiar voz (Álvaro / Lucía)" },
-    { command: "clear", description: "Resetear memoria de conversación" },
-    { command: "canal", description: "Canal oficial de Silvania AI" },
-  ]).catch((cmdErr: any) => console.warn("⚠️ No se pudo actualizar menú de comandos:", cmdErr?.message || cmdErr));
+  bot.api.setMyCommands(buildTelegramCommandsForCapabilities(null)).catch((cmdErr: any) =>
+    console.warn("⚠️ No se pudo actualizar menú de comandos:", cmdErr?.message || cmdErr)
+  );
 } catch (err: any) {
   console.error("❌ Error inicializando bot:", err.message);
 }
@@ -364,10 +372,11 @@ app.get("/checkout", rateLimiter(10, 60000), async (req: any, res: any) => {
     plan: isProSetterPlan ? "pro_setter_49" : "coreagent_19"
   });
 
+  const requestedPlanKey = isProSetterPlan ? "pro_setter" : "coreagent";
   const stripeKey = process.env.STRIPE_SECRET_KEY;
   if (!stripeKey) {
     console.log(`⚠️ Stripe Key no configurada. Redirigiendo a simulador para usuario ${userId}`);
-    return res.redirect(`/checkout-simulator?userId=${userId}`);
+    return res.redirect(`/checkout-simulator?userId=${userId}&plan=${requestedPlanKey}`);
   }
 
   try {
@@ -403,6 +412,10 @@ app.get("/checkout", rateLimiter(10, 60000), async (req: any, res: any) => {
       success_url: `${redirectUrl}/success?userId=${userId}`,
       cancel_url: `${redirectUrl}/cancel?userId=${userId}`,
       client_reference_id: userId.toString(),
+      metadata: {
+        userId: userId.toString(),
+        plan: requestedPlanKey,
+      },
     });
 
     res.redirect(session.url!);
@@ -422,6 +435,9 @@ app.get("/checkout-simulator", rateLimiter(30, 60000), (req: any, res: any) => {
   if (isNaN(userId)) {
     return res.status(400).send("userId inválido.");
   }
+  const simPlan = String(req.query.plan || "").toLowerCase() === "pro_setter" ? "pro_setter" : "coreagent";
+  const simPlanTitle = simPlan === "pro_setter" ? "CoreAgent Pro + Setter IA" : "Suscripción Premium";
+  const simPlanPrice = simPlan === "pro_setter" ? "49,00 €" : "19,00 €";
 
   res.send(`
     <html>
@@ -553,8 +569,8 @@ app.get("/checkout-simulator", rateLimiter(30, 60000), (req: any, res: any) => {
         <div class="card">
           <div class="badge">🛠️ MODO SIMULACIÓN ACTIVO</div>
           <div class="logo">SILVANIA AI</div>
-          <div style="font-size: 1.1rem; font-weight: 600;">Suscripción Premium</div>
-          <div class="amount">19,00 €<span>/mes</span></div>
+          <div style="font-size: 1.1rem; font-weight: 600;">${simPlanTitle}</div>
+          <div class="amount">${simPlanPrice}<span>/mes</span></div>
           <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 24px;">Esta es una pasarela de pago de simulación para desarrollo y pruebas. No se realizará ningún cargo real.</p>
           
           <form id="payment-form">
@@ -580,6 +596,7 @@ app.get("/checkout-simulator", rateLimiter(30, 60000), (req: any, res: any) => {
           const form = document.getElementById('payment-form');
           const btn = document.getElementById('pay-btn');
           const userId = ${userId};
+          const plan = "${simPlan}";
           
           form.addEventListener('submit', async (e) => {
             e.preventDefault();
@@ -592,7 +609,7 @@ app.get("/checkout-simulator", rateLimiter(30, 60000), (req: any, res: any) => {
                 headers: {
                   'Content-Type': 'application/json'
                 },
-                body: JSON.stringify({ userId })
+                body: JSON.stringify({ userId, plan })
               });
               
               const data = await res.json();
@@ -617,16 +634,21 @@ app.get("/checkout-simulator", rateLimiter(30, 60000), (req: any, res: any) => {
 
 // Endpoint del simulador para activar la cuenta
 app.post("/api/mock-checkout-success", rateLimiter(20, 60000), express.json(), async (req: any, res: any) => {
-  const { userId } = req.body;
+  const { userId, plan } = req.body;
   if (!userId) {
     return res.status(400).json({ success: false, error: "Falta userId" });
   }
+  const normalizedPlan = String(plan || "").toLowerCase() === "pro_setter" ? "pro_setter" : "coreagent";
   try {
-    await dbService.createOrUpdateSubscription(userId, "active", "cus_mock_" + userId, "sub_mock_" + userId, null);
+    await dbService.createOrUpdateSubscription(userId, "active", "cus_mock_" + userId, "sub_mock_" + userId, null, normalizedPlan);
     
     // Avisar por Telegram
+    const planText =
+      normalizedPlan === "pro_setter"
+        ? "Plan CoreAgent Pro + Setter IA (€49/mes)"
+        : "Plan Premium de Silvania CoreAgent (€19/mes)";
     try {
-      await bot.api.sendMessage(userId, `🎉 **¡Suscripción Activada!**\n\nGracias por suscribirte al Plan Premium de Silvania CoreAgent (€19/mes).\n\nTu cuenta ha sido desbloqueada por completo y ya puedes interactuar de nuevo con todas mis capacidades.`);
+      await bot.api.sendMessage(userId, `🎉 **¡Suscripción Activada!**\n\nGracias por suscribirte al ${planText}.\n\nTu cuenta ha sido desbloqueada por completo y ya puedes utilizar todas las herramientas incluidas en tu plan.`);
     } catch (err: any) {
       console.error("❌ Error enviando alerta de pago a Telegram:", err.message);
     }
@@ -666,13 +688,18 @@ app.post("/stripe-webhook", express.raw({ type: "application/json" }), async (re
         const userIdStr = session.client_reference_id;
         const stripeCustomerId = session.customer;
         const stripeSubscriptionId = session.subscription;
+        const contractedPlan = String(session.metadata?.plan || "coreagent").toLowerCase().trim() || "coreagent";
 
         if (userIdStr) {
           const userId = parseInt(userIdStr);
-          await dbService.createOrUpdateSubscription(userId, "active", stripeCustomerId, stripeSubscriptionId, null);
-          trackEvent(ANALYTICS_EVENTS.CHECKOUT_COMPLETED, "stripe", userId, { stripeCustomerId });
+          await dbService.createOrUpdateSubscription(userId, "active", stripeCustomerId, stripeSubscriptionId, null, contractedPlan);
+          trackEvent(ANALYTICS_EVENTS.CHECKOUT_COMPLETED, "stripe", userId, { stripeCustomerId, plan: contractedPlan });
+          const planLabel =
+            contractedPlan === "pro_setter"
+              ? "Plan CoreAgent Pro + Setter IA (€49/mes)"
+              : "Plan Premium de Silvania CoreAgent (€19/mes)";
           try {
-            await bot.api.sendMessage(userId, `🎉 **¡Suscripción Activada!**\n\nGracias por suscribirte al Plan Premium de Silvania CoreAgent (€19/mes).\n\nTu cuenta ha sido desbloqueada por completo y ya puedes interactuar de nuevo con todas mis capacidades.`);
+            await bot.api.sendMessage(userId, `🎉 **¡Suscripción Activada!**\n\nGracias por suscribirte al ${planLabel}.\n\nTu cuenta ha sido desbloqueada por completo y ya puedes interactuar de nuevo con todas tus capacidades.`);
           } catch (err: any) {
             console.error("❌ Error enviando alerta de pago a Telegram:", err.message);
           }
@@ -2155,8 +2182,9 @@ async function sendPendingGeneratedDocuments(ctx: any, userId: number) {
  * silvania -> skills, historial, prompts, documentos, temas.
  * Sincroniza y re-enlaza skills si la carpeta canónica en Drive aún no las tiene.
  */
-async function bootstrapUserDriveFolders(userId: number): Promise<void> {
+async function bootstrapUserDriveFolders(userId: number, caps?: UserPlanCapabilities): Promise<void> {
   try {
+    const effectiveCaps = caps ?? (await resolveUserCapabilities(userId));
     const now = new Date();
     const madridTime = new Date(now.toLocaleString("en-US", { timeZone: "Europe/Madrid" }));
     const YYYY = madridTime.getFullYear().toString();
@@ -2179,12 +2207,29 @@ async function bootstrapUserDriveFolders(userId: number): Promise<void> {
       console.log(`📁 [Drive Bootstrap] ${p.join("/")} -> ID: ${folderId}`);
     }
 
-    // Bootstrap idempotente de perfil unificado silvania/negocio/ y config.json (sin sobreescribir datos existentes)
+    // Bootstrap idempotente de perfil unificado silvania/negocio/, config.json y silvania/coreagent/
     try {
       const { userWorkspaceProfile } = await import("./services/userWorkspaceProfile.js");
       await userWorkspaceProfile.bootstrapUserWorkspace(userId);
     } catch (profErr: any) {
       console.warn(`⚠️ [Drive Bootstrap] Error en bootstrap silvania/negocio/:`, profErr.message);
+    }
+
+    try {
+      const { agentProfilesService } = await import("./services/agentProfiles.js");
+      await agentProfilesService.ensureCoreAgentStructure(userId, true);
+
+      if (effectiveCaps.modules.setter) {
+        await agentProfilesService.ensureSetterStructure(userId, true);
+        console.log(`🎯 [Drive Bootstrap] Carpetas silvania/setter/ listas según plan (${effectiveCaps.planKey}) para usuario ${userId}.`);
+      }
+
+      if (effectiveCaps.modules.marketing) {
+        await agentProfilesService.ensureMarketingStructure(userId, true);
+        console.log(`🎨 [Drive Bootstrap] Carpetas silvania/marketing/ listas según plan (${effectiveCaps.planKey}) para usuario ${userId}.`);
+      }
+    } catch (modErr: any) {
+      console.warn(`⚠️ [Drive Bootstrap] Error en bootstrap de perfiles/módulos:`, modErr.message);
     }
 
     // Sincronizar o re-subir skills a la carpeta canónica
@@ -2195,7 +2240,7 @@ async function bootstrapUserDriveFolders(userId: number): Promise<void> {
       console.warn(`⚠️ [Drive Bootstrap] Error en syncSkillsFromDrive durante bootstrap:`, skillErr.message);
     }
 
-    console.log(`✅ [Drive Bootstrap] Carpetas canónicas listas y registradas en DB para usuario ${userId}.`);
+    console.log(`✅ [Drive Bootstrap] Carpetas canónicas y del plan (${effectiveCaps.planKey}) listas para usuario ${userId}.`);
   } catch (err: any) {
     console.error(`❌ [Drive Bootstrap] Error en bootstrap para usuario ${userId}:`, err.message);
   }
@@ -2412,15 +2457,27 @@ app.get("/auth/google/callback", rateLimiter(10, 60000), async (req: any, res: a
         try { fs.unlinkSync(tempTokenPath); } catch {}
       }
 
-      // Bootstrap canónico de carpetas en el Drive NUEVO en segundo plano (un solo bootstrap con el account correcto)
-      bootstrapUserDriveFolders(userId).catch(bErr => {
+      const caps = await resolveUserCapabilities(userId);
+      syncTelegramCommandMenuForUser(userId, caps).catch(() => {});
+
+      // Bootstrap canónico de carpetas en el Drive NUEVO según su plan contratado en segundo plano
+      bootstrapUserDriveFolders(userId, caps).catch(bErr => {
         console.error("❌ [OAuth Callback] Error en bootstrap de carpetas:", bErr.message);
       });
 
+      const checkoutUrl = `${PUBLIC_URL || `http://localhost:${PORT}`}/checkout?userId=${userId}`;
+      const onboardingGuide = buildAuthOnboardingGuide({
+        email,
+        isAlreadyLinked: false,
+        caps,
+        checkoutUrl,
+      });
+
       try {
-        await bot.api.sendMessage(userId, `✅ ¡Tu cuenta de Google (${email}) ha sido vinculada correctamente! Ya puedes utilizar todas mis herramientas.`);
+        await safeSendMessage(bot, userId, onboardingGuide);
+        await dbService.addMessage(userId, "assistant", onboardingGuide).catch(() => {});
       } catch (tErr: any) {
-        console.error("Error enviando mensaje de éxito a Telegram:", tErr.message);
+        console.error("Error enviando guía post-/auth a Telegram:", tErr.message);
       }
 
       res.send(`
@@ -2439,13 +2496,25 @@ app.get("/auth/google/callback", rateLimiter(10, 60000), async (req: any, res: a
         </html>
       `);
     } else {
-      // Asegurar bootstrap si ya estaba vinculado previamente (un solo bootstrap)
-      bootstrapUserDriveFolders(userId).catch(bErr => {
+      const caps = await resolveUserCapabilities(userId);
+      syncTelegramCommandMenuForUser(userId, caps).catch(() => {});
+
+      // Asegurar bootstrap si ya estaba vinculado previamente según su plan (un solo bootstrap)
+      bootstrapUserDriveFolders(userId, caps).catch(bErr => {
         console.error("❌ [OAuth Callback] Error en bootstrap de carpetas:", bErr.message);
       });
 
+      const checkoutUrl = `${PUBLIC_URL || `http://localhost:${PORT}`}/checkout?userId=${userId}`;
+      const onboardingGuide = buildAuthOnboardingGuide({
+        email,
+        isAlreadyLinked: true,
+        caps,
+        checkoutUrl,
+      });
+
       try {
-        await bot.api.sendMessage(userId, `✅ ¡Tu cuenta de Google (${email}) ya estaba vinculada! Si tienes problemas de acceso, ve a la configuración de seguridad de tu cuenta de Google, revoca el acceso a la aplicación de Silvania y vuelve a iniciar el proceso.`);
+        await safeSendMessage(bot, userId, onboardingGuide);
+        await dbService.addMessage(userId, "assistant", onboardingGuide).catch(() => {});
       } catch {}
 
       res.send(`
@@ -2810,15 +2879,59 @@ function isMetricsAdminUser(userId?: number): boolean {
 }
 
 async function handleHelpCommand(ctx: any) {
-  const helpText =
-    `🧭 **Comandos de Silvania CoreAgent**\n\n` +
-    `1. \`/start\` — reiniciar / presentación\n` +
-    `2. \`/auth\` — vincular o renovar Google\n` +
-    `3. \`/negocio\` — ver tu perfil, objetivos y rol (\`/negocio rol ...\`)\n` +
-    `4. \`/help\` — esta lista\n` +
-    `5. \`/metricas\` — solo administradores (uso y crecimiento)\n\n` +
-    `**Resto:** úsame directamente en lenguaje natural por texto o nota de voz (agenda de Google Calendar, correos en Gmail, archivos en Drive, facturas o tablas en Sheets, prospección web, etc.).`;
-  await safeReply(ctx, helpText);
+  const userId = ctx.from?.id;
+  const caps = userId ? await resolveUserCapabilities(userId) : null;
+  const lines: string[] = [
+    `🧭 **Menú de Comandos y Capacidades (por categorías)**`,
+    ``,
+    `🚀 **Inicio y Cuenta**`,
+    `• \`/start\` — Presentación o recargar configuración y prompts de Drive`,
+    `• \`/auth\` — Vincular Google y crear carpetas según tu plan`,
+    `• \`/whatsapp\` — Conectar o revisar tu WhatsApp mediante código QR`,
+    ``,
+    `🧩 **Configuración, Negocio y Prompts**`,
+    `• \`/perfil\` — Perfil personal, firma para correos y objetivos`,
+    `• \`/negocio\` — Ficha de empresa, objetivos y rol (\`/negocio rol ...\`)`,
+    `• _(Prompts fijos)_ — Guarda archivos \`.md\`/\`.txt\` en \`silvania/prompts/\` de Drive y ejecuta \`/start\` para cargarlos`,
+    ``,
+    `🎙️ **Voz y Lectura en Voz Alta**`,
+    `• \`/voz\` — Elegir entre voz **Álvaro** o **Lucía**`,
+    `• Comandos naturales: _"lee esto"_, _"habla"_, _"para voz"_, _"activa la voz"_, _"pon la voz de Lucía"_`,
+    ``,
+    `📄 **Productividad por Lenguaje Natural o Voz**`,
+    `• Agenda Google Calendar, envío de emails (\`gmail.send\`), Google Sheets/facturas, PDFs/Word/Google Docs, PowerPoint/Google Slides, vídeos resumen 2D e investigación web.`,
+  ];
+
+  if (caps?.modules.setter) {
+    lines.push(
+      ``,
+      `🎯 **Setter IA (activo en tu plan)**`,
+      `• \`/setter\` — Estado y modo \`HITL\` / \`Autónomo\``,
+      `• \`/setter config\` — Oferta, ICP/exclusiones y objeciones (\`silvania/setter/\`)`
+    );
+  }
+
+  if (caps?.modules.marketing) {
+    lines.push(
+      ``,
+      `🎨 **Marketing Studio (activo en tu plan)**`,
+      `• \`/marketing\` — Vídeos, shorts, WhatsApp y posts HITL`,
+      `• \`/marketing config\` / \`/marketing setup\` — Ficha de marca y carpetas Drive (\`silvania/marketing/\`)`
+    );
+  }
+
+  lines.push(
+    ``,
+    `🛠️ **Ayuda y Sistema**`,
+    `• \`/eva\` — Información sobre Eva (logopedia en la web)`,
+    `• \`/canal\` — Canal oficial de novedades y demos`,
+    `• \`/clear\` — Reiniciar memoria de conversación`,
+    ...(caps?.isAdmin ? [`• \`/metricas\` — Métricas de uso y crecimiento (admin)`] : []),
+    ``,
+    `💡 _Pulsa \`/\` en el cuadro de texto para abrir este menú interactivo o háblame normal para ir completando tus fichas._`
+  );
+
+  await safeReply(ctx, lines.join("\n"));
 }
 
 async function handleMetricasCommand(ctx: any, rawArgInput: string = "") {
@@ -2858,51 +2971,78 @@ async function handleMetricasCommand(ctx: any, rawArgInput: string = "") {
   return await safeReply(ctx, report);
 }
 
-// Comando /start - Onboarding Fase 0 (Early Access / Producción)
+// Comando /start - Presentación breve/cercana (pre-auth) y recarga de configuración/prompts (post-auth)
 bot.command("start", async (ctx) => {
   try {
-    const channelUrl = config.marketing?.telegramChannelUrl;
-    const channelLine = channelUrl 
-      ? `\n📢 **Canal Oficial de Novedades y Demos:** ${channelUrl}\n` 
-      : `\n📢 Usa /canal para conocer nuestro canal oficial de demos.\n`;
-
-    const welcomeText = 
-      `👋 **¡Hola! Te doy la bienvenida a Silvania CoreAgent.**\n\n` +
-      `Soy tu asistente ejecutivo en Telegram, diseñado para ejecutar acciones reales en tu día a día integrado con **Google Workspace** mediante texto o notas de voz:\n\n` +
-      `📁 **Google Drive:** Archivos de la app organizados en tu carpeta \`silvania/\` (permiso acotado \`drive.file\`).\n` +
-      `✉️ **Gmail:** Envío de correos únicamente con tu confirmación (\`gmail.send\`, sin lectura de bandeja).\n` +
-      `📅 **Google Calendar:** Creación de eventos, citas y gestión de agenda.\n` +
-      `📊 **Google Sheets:** Registro de datos, facturación estructurada y tablas.\n` +
-      `🌐 **Navegación Web:** Búsqueda e inspección de páginas y empresas en tiempo real.\n\n` +
-      `📋 **Comandos rápidos:**\n` +
-      `1. /start — reiniciar / presentación\n` +
-      `2. /auth — vincular o renovar Google\n` +
-      `3. /help — ver comandos y ayuda\n` +
-      `4. /metricas — solo administradores (uso y crecimiento)\n` +
-      `_Resto: háblame en lenguaje natural (agenda, sheets, prospección, etc.)._\n` +
-      channelLine +
-      `\n🌐 Más información y documentación: https://silvania.ai/coreagent\n` +
-      `🏢 **Oficina digital Silvania (acceso anticipado):** empieza organizando agenda, datos y citas (Marketing Studio en acceso anticipado · Eva en el laboratorio).\n` +
-      `💬 Si quieres ver cómo aplicarlo en tu negocio, pide una reunión de diagnóstico breve por aquí o escríbenos por WhatsApp (https://wa.me/34617524809?text=Hola%2C%20quiero%20una%20asesor%C3%ADa%20de%20implementaci%C3%B3n%20IA). ¿Qué tarea te gustaría automatizar hoy?`;
-
     const startUserId = ctx.from?.id;
+    let welcomeText =
+      `👋 ¡Hola! Soy **Silvania CoreAgent**, tu asistente ejecutivo en Telegram.\n\n` +
+      `Para poder prestarte un mejor servicio, te haré unas breves preguntas para conocerte mejor y entender tus necesidades:\n` +
+      `¿**Con quién tengo el gusto**, **a qué te dedicas** y **cuál es tu trabajo en sí**?\n\n` +
+      `🔗 Cuando quieras vincular Google Workspace para guardar tus fichas, agenda y prompts en Drive (\`silvania/\`), usa \`/auth\`. _(Pulsa \`/\` o \`/help\` para ver el menú por categorías.)_`;
+
     if (startUserId) {
       const isNewUser = !dbService.hasLocalHistory(startUserId);
       trackEvent(ANALYTICS_EVENTS.TG_START, "telegram", startUserId, { isNewUser });
+
+      const token = await dbService.getUserToken(startUserId).catch(() => null);
+      const isLinked = Boolean(token && token.refresh_token);
+      const caps = await resolveUserCapabilities(startUserId);
+      syncTelegramCommandMenuForUser(startUserId, caps).catch(() => {});
+
+      if (isLinked) {
+        const [{ driveMemoryService }, { agentProfilesService }, { userWorkspaceProfile }] = await Promise.all([
+          import("./services/driveMemory.js"),
+          import("./services/agentProfiles.js"),
+          import("./services/userWorkspaceProfile.js"),
+        ]);
+
+        const promptsSync = await driveMemoryService.syncPromptsFromDrive(startUserId, true).catch(() => ({ count: 0, files: [] as string[] }));
+        await configManager.loadConfig(startUserId).catch(() => null);
+        await bootstrapUserDriveFolders(startUserId, caps).catch(() => {});
+
+        const coreProf = await agentProfilesService.ensureCoreAgentStructure(startUserId, false).catch(() => null);
+        const negProf = userWorkspaceProfile.getLocalProfile(startUserId, false);
+        const userName = coreProf?.nombre || "";
+        const businessName = negProf?.nombreMarca || coreProf?.empresa || "";
+        const sectorOrWork = negProf?.sectorActividad || coreProf?.sector || "";
+        const knownWho = Boolean(userName || businessName || sectorOrWork);
+
+        if (knownWho) {
+          const activeMods = [
+            "CoreAgent",
+            ...(caps.modules.setter ? ["Setter IA"] : []),
+            ...(caps.modules.marketing ? ["Marketing Studio"] : []),
+          ].join(" + ");
+          const contextParts = [
+            businessName ? `proyecto **${businessName}**` : "",
+            sectorOrWork ? `sector **${sectorOrWork}**` : "",
+          ].filter(Boolean);
+          welcomeText =
+            `👋 ¡Hola${userName ? `, **${userName}**` : ""}! Soy **Silvania CoreAgent**.\n\n` +
+            `🔄 **Configuración y prompts recargados desde Google Drive (\`silvania/\`)**:\n` +
+            `• ${contextParts.length > 0 ? `Contexto activo: ${contextParts.join(" · ")}\n• ` : ""}` +
+            `Instrucciones en \`silvania/prompts/\`: **${promptsSync.count} archivo(s)** cargados\n` +
+            `• Plan activo: **${activeMods}**\n\n` +
+            `¿En qué trabajamos hoy? _(Puedes hablarme natural, mandar nota de voz o pulsar \`/\` para ver todos los comandos.)_`;
+        } else {
+          welcomeText =
+            `👋 ¡Hola! Soy **Silvania CoreAgent**, tu asistente ejecutivo en Telegram (tus carpetas y prompts en Drive están sincronizados).\n\n` +
+            `Para poder prestarte un mejor servicio y configurar tus fichas a medida, te voy a hacer un par de preguntas breves para conocerte mejor y entender tus necesidades:\n` +
+            `¿**Con quién tengo el gusto**, **a qué te dedicas** y **cuál es tu trabajo en sí**?`;
+        }
+      }
+
       await dbService.addMessage(startUserId, "user", "/start");
       await dbService.addMessage(startUserId, "assistant", welcomeText);
     }
+
     await safeReply(ctx, welcomeText);
   } catch (err: any) {
     console.error("❌ Error en comando /start:", err.message);
     try {
       await ctx.reply(
-        "👋 ¡Hola! Te doy la bienvenida a Silvania CoreAgent.\n\n" +
-        "1. /start — reiniciar / presentación\n" +
-        "2. /auth — vincular o renovar Google\n" +
-        "3. /help — lista de comandos\n" +
-        "4. /metricas — solo administradores\n\n" +
-        "🌐 Más información: https://silvania.ai/coreagent",
+        "👋 ¡Hola! Soy Silvania CoreAgent.\n\n¿Con quién tengo el gusto y a qué te dedicas?\nUsa /auth cuando quieras vincular tu Google Drive y /help para ver el menú.",
         { link_preview_options: { is_disabled: true } }
       );
     } catch {}
@@ -3599,21 +3739,29 @@ bot.command(["setter", "prospecting", "leads"], async (ctx) => {
 
   trackEvent(ANALYTICS_EVENTS.MODULE_SETTER, "modules", userId, { subCmd: subCmd || "status" });
 
-  // Si no hay argumentos ni cuenta configurada, mostrar guía rápida clara
+  // Si no hay argumentos ni cuenta configurada, presentar de forma cercana y progresiva
   if (!rawArgs) {
     const accounts = dbService.getUserUnipileAccounts(userId);
     const waConnected = accounts.some(a => a.status === "active" && a.provider.toUpperCase() === "WHATSAPP");
     const mode = (await import("./services/leadSetter.js")).leadSetter.getSetterMode(userId);
+    const { agentProfilesService } = await import("./services/agentProfiles.js");
+    const setterProf = await agentProfilesService.ensureSetterStructure(userId, false).catch(() => null);
     const kb = new InlineKeyboard()
       .text("✨ Configurar Mi Negocio", "setter_onb_start")
       .row()
       .text(mode === "auto" ? "🤖 Autónomo Total ✅" : "🤖 Modo Autónomo", "setter_mode_auto")
       .text(mode === "hitl" ? "🛡️ Asistido HITL ✅" : "🛡️ Modo HITL", "setter_mode_hitl");
+
+    const introNote = setterProf?.configured
+      ? `✅ Ficha activa para **${setterProf.companyName || "tu negocio"}** (${mode === "auto" ? "Modo Autónomo" : "Modo HITL"}). Si editas \`silvania/setter/\` en Drive, ejecuta \`/start\` para recargarlo.\n\n`
+      : `Para poder prestarte un mejor servicio y no responder nunca con mensajes genéricos, voy a conocer mejor tu oferta: **cuéntame con tus palabras (por texto o nota de voz) qué vendes, a quién buscas y qué tono quieres** y lo iré guardando en \`silvania/setter/\`.\n_(Ej: "Para el setter busco dueños de clínicas en Madrid, excluye franquicias y si preguntan precio...")_\n\n`;
+
     return await safeReply(
       ctx,
       `🎯 **Silvania Setter IA (${waConnected ? "WhatsApp conectado ✅" : "Pendiente conectar canal"})**\n\n` +
+      introNote +
       `• \`/whatsapp\` — Conectar tu WhatsApp mediante código QR o ver estado\n` +
-      `• \`/setter config\` — Configurar empresa, servicios, precios y objeciones\n` +
+      `• \`/setter config\` — Configurar empresa, servicios, precios y objeciones en 3 pasos\n` +
       `• \`/setter modo\` — Cambiar entre **Aprobación en 1 clic (HITL)** y **Autónomo**\n` +
       `• \`/setter test\` — Simular un mensaje entrante para probar las respuestas\n` +
       (isAdmin ? `• \`/setter buscar [sector ciudad]\` — Prospección B2B en LinkedIn (admin)\n` : ""),
@@ -3832,9 +3980,11 @@ bot.command(["setter", "prospecting", "leads"], async (ctx) => {
 bot.command("marketing", async (ctx) => {
   const userId = ctx.from!.id;
   const adminIds = config.marketing?.adminIds || [1572946817];
+  const isAdmin = userId === 1572946817 || adminIds.includes(userId);
+  const caps = await resolveUserCapabilities(userId);
 
-  if (!adminIds.includes(userId)) {
-    return ctx.reply("❌ No tienes permisos para acceder a Silvania Marketing Studio.");
+  if (!caps.modules.marketing) {
+    return ctx.reply("❌ Silvania Marketing Studio no está incluido en tu plan actual (acceso anticipado bajo habilitación).");
   }
 
   const rawArgs = ctx.match ? ctx.match.toString().trim() : "";
@@ -3842,20 +3992,29 @@ bot.command("marketing", async (ctx) => {
     subCmd: rawArgs ? rawArgs.split(/\s+/)[0].toLowerCase() : "help"
   });
   if (!rawArgs) {
+    const { brandDriveAssets } = await import("./marketing/services/brandDriveAssets.js");
+    const configured = brandDriveAssets.isMarketingConfigured(userId);
+    const introMsg = configured
+      ? "✅ Tu ficha `silvania/marketing/marca_y_reglas.md` ya tiene tu marca cargada. Si haces cambios en Drive, ejecuta `/start` para recargarlos.\n\n"
+      : "🎨 Tus carpetas en Drive (`silvania/marketing/` con `marca_y_reglas.md`, `01_inicio..03_cierre`, `banco_visual`, `clips_cortos`, `proyectos`, `videos`) están listas.\n" +
+        "Para darte un mejor resultado desde la primera pieza, cuéntame de forma natural **cómo se llama tu marca, qué ofreces, tu tono y web/CTA** — o pídeme directo tu primer vídeo/post — y completaré tu ficha orgánicamente.\n_(Ej: \"Mi marca es..., usa tono cercano y CTA a mi web...\")_\n\n";
+
     return ctx.reply(
       "🚀 *Silvania Marketing Studio (Omnicanal & Low-Cost)*\n\n" +
+      introMsg +
       "Uso del comando:\n" +
-      "• `/marketing config` - Configura tu marca/negocio paso a paso (o usa tu plantilla en `silvania/marketing/marca_y_reglas.md`).\n" +
-      "• `/marketing proyecto [nuevo|usar|listar|salir] [nombre]` - Crea carpetas separadas por vídeo/campaña para no mezclar clips e imágenes.\n" +
-      "• `/marketing montar [proyecto] [tema]` - Monta un vídeo combinando tus clips `.mp4` + fotos subidas + memoria vectorial 256D.\n" +
-      "• `/marketing video [youtube] [tema]` - Vídeo 16:9 extendido (hasta 30 escenas y duración > 2-3 min).\n" +
-      "• `/marketing short [tiktok] [tema]` - Vídeo vertical 9:16 ágil (3-4 escenas, ~40s).\n" +
-      "• `/marketing whatsapp [tema]` - Vídeo vertical 9:16 de 30s para WhatsApp.\n" +
-      "• `/marketing post [linkedin|x|telegram] [tema]` - Post adaptado con imagen y audio.\n" +
-      "• `/marketing setup` - Revisa/crea en Google Drive tus carpetas (`proyectos`, `clips_cortos`, `banco_visual`, `imagenes_intrinsecas`, `videos`).\n" +
-      "• `/marketing youtube [token ...]` - Diagnostica y reconecta el canal de YouTube (`invalid_grant`).\n" +
-      "• `/marketing draft [coreagent|eva|marketing]` | `/marketing status`\n\n" +
-      "_Tip:_ Envía fotos, PNGs sin comprimir o vídeos cortos `.mp4` con caption `/marketing logo` o `/marketing` para guardarlos directo en tu Drive.",
+      "• `/marketing config` - Configurar marca paso a paso\n" +
+      "• `/marketing proyecto [nuevo|usar|listar|salir] [nombre]` - Carpetas aisladas por campaña\n" +
+      "• `/marketing montar [proyecto] [tema]` - Montar vídeo con tus clips `.mp4` + fotos\n" +
+      "• `/marketing video [youtube] [tema]` - Vídeo horizontal 16:9 extendido\n" +
+      "• `/marketing short [tiktok] [tema]` - Vídeo vertical 9:16 ágil\n" +
+      "• `/marketing whatsapp [tema]` - Vídeo vertical 9:16 de 30s para WhatsApp\n" +
+      "• `/marketing post [linkedin|x|telegram] [tema]` - Post adaptado con imagen y audio\n" +
+      "• `/marketing setup` - Revisar/crear carpetas visuales de marca en Drive\n" +
+      (isAdmin
+        ? "• `/marketing youtube [token ...]` - Reconectar YouTube oficial (admin)\n• `/marketing draft [coreagent|eva|marketing]` | `/marketing status`\n\n"
+        : "• `/marketing status` - Ver estado de tu último borrador\n\n") +
+      "_Tip:_ Envía fotos, PNGs sin comprimir o vídeos cortos `.mp4` con caption `/marketing logo` o `/marketing` para guardarlos en Drive.",
       { parse_mode: "Markdown" }
     );
   }
@@ -3872,6 +4031,9 @@ bot.command("marketing", async (ctx) => {
   ) {
     const subAction = (parts[1] || "").toLowerCase();
     if (subAction === "token" && parts[2]) {
+      if (!isAdmin) {
+        return ctx.reply("⛔ La reconexión del canal oficial de YouTube (@silvania_ai) está reservada para administradores.");
+      }
       const providedToken = parts[2].trim();
       await ctx.deleteMessage().catch(() => {});
       const { youtubePublisher } = await import("./marketing/services/youtubePublisher.js");
@@ -3882,6 +4044,9 @@ bot.command("marketing", async (ctx) => {
       return ctx.reply(
         `✅ Token de YouTube validado y activado en caliente.\n📺 Canal: ${saved.channelTitle || "@silvania_ai"}\n🔒 Tu mensaje anterior fue eliminado por seguridad.`
       );
+    }
+    if (!isAdmin) {
+      return ctx.reply("⛔ La gestión OAuth del canal oficial de YouTube (@silvania_ai) está reservada para administradores.");
     }
     const { sendYouTubeOAuthPrompt } = await import("./services/youtubeAuthPrompt.js");
     const modeArg = subAction === "beta" ? "beta" : "prod";
@@ -4044,6 +4209,9 @@ bot.command("marketing", async (ctx) => {
 
   // Subcomando de borrador rotativo diario bajo demanda (HITL)
   if (subCmd === "draft" || subCmd === "cron" || subCmd === "rotativo") {
+    if (!isAdmin) {
+      return ctx.reply("⛔ Los borradores rotativos internos de Silvania son solo para administradores. Usa `/marketing video [tema]`, `/marketing post [tema]` o `/marketing setup` para tu marca.");
+    }
     await ctx.reply("⏳ Generando propuesta diaria rotativa de producto para revisión HITL...");
     try {
       const { runMarketingDailyDraft } = await import("./marketing/cron.js");
@@ -4458,9 +4626,9 @@ async function handleTelegramMarketingImageUpload(
   caption: string,
   originalExt: string = ".jpg"
 ): Promise<void> {
-  const adminIds = config.marketing?.adminIds || [1572946817];
-  if (!adminIds.includes(userId)) {
-    await ctx.reply("❌ No tienes permisos para subir activos de marca a Silvania Marketing Studio.");
+  const caps = await resolveUserCapabilities(userId);
+  if (!caps.modules.marketing) {
+    await ctx.reply("❌ No tienes permisos para subir activos de marca a Silvania Marketing Studio en tu plan actual.");
     return;
   }
   const lowerCap = caption.toLowerCase();
@@ -4869,9 +5037,9 @@ bot.on("message:video", async (ctx) => {
   const caption = (ctx.message.caption || "").trim();
 
   if (/^\/marketing\b/i.test(caption)) {
-    const adminIds = config.marketing?.adminIds || [1572946817];
-    if (!adminIds.includes(userId)) {
-      return ctx.reply("❌ No tienes permisos para subir clips de vídeo a Marketing Studio.");
+    const caps = await resolveUserCapabilities(userId);
+    if (!caps.modules.marketing) {
+      return ctx.reply("❌ No tienes permisos para subir clips de vídeo a Marketing Studio en tu plan actual.");
     }
     if ((ctx.message.video.file_size || 0) > 19.5 * 1024 * 1024) {
       return ctx.reply("⚠️ Este vídeo supera el límite de descarga directa de Telegram Bot API (~20 MB). Comprímelo o recórtalo en clips cortos (<20 MB) para guardarlo en `silvania/marketing/`.", { parse_mode: "Markdown" });

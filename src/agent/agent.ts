@@ -10,6 +10,7 @@ import { isBetaUser, getGoogleCredentials } from "../services/authHelper.js";
 import { config } from "../config/config.js";
 import { agentProfilesService } from "../services/agentProfiles.js";
 import { userWorkspaceProfile } from "../services/userWorkspaceProfile.js";
+import { resolveUserCapabilities } from "../services/planCapabilities.js";
 
 const MAX_ITERATIONS = 12;
 const typedUserEmailsByUser = new Map<number, Set<string>>();
@@ -410,16 +411,16 @@ export async function runAgent(
     }
 
     const mentionsBusinessOrRole =
-      /\b(dedico|negocio|empresa|cl[ií]nica|taller|agencia|consultor|inmobiliaria|objetivo|modo|rol|ofrec|cliente|proyecto|soy\s+de|tengo\s+un)\b/i.test(userMessage);
+      /\b(dedico|negocio|empresa|cl[ií]nica|taller|agencia|consultor|inmobiliaria|objetivo|modo|rol|ofrec|cliente|proyecto|soy\s+de|tengo\s+un|marca|firma|slogan|lema|redes|instagram|setter|marketing|personaliz|configur|precio|cta|tono|idioma|me\s+llamo)\b/i.test(userMessage);
 
     if (!hasTaskOrQuestionIntent(userMessage) && !mentionsBusinessOrRole && !explicitRoleSwitch) {
       if (introducedName && userMessage.trim().split(/\s+/).length <= 14) {
         const localProf = userWorkspaceProfile.getLocalProfile(userId, false);
         const subtleQ =
           localProf.onboardingStage === "new" && localProf.dismissedCount < 2
-            ? "\nSi quieres contarme brevemente a qué te dedicas, adaptaré mejor mi forma de ayudarte."
-            : "";
-        const shortIntroReply = `¡Hola, ${introducedName}! Encantado de saludarte, ya he anotado tu nombre.\n¿En qué te puedo ayudar hoy?${subtleQ}`;
+            ? "\nPara poder prestarte un mejor servicio y adaptarme a ti, ¿me cuentas brevemente a qué te dedicas y cuál es tu trabajo en sí?"
+            : "\n¿En qué te puedo ayudar hoy?";
+        const shortIntroReply = `¡Hola, ${introducedName}! Soy **Silvania CoreAgent** y ya he anotado tu nombre.${subtleQ}`;
         await dbService.addMessage(userId, "assistant", shortIntroReply);
         return shortIntroReply;
       }
@@ -429,11 +430,13 @@ export async function runAgent(
         const localProf = userWorkspaceProfile.getLocalProfile(userId, false);
         const subtleQ =
           localProf.onboardingStage === "new" && localProf.dismissedCount < 2
-            ? " Si quieres, dime brevemente a qué te dedicas para adaptarme mejor a tu trabajo."
-            : "";
+            ? savedName
+              ? "\nPara poder prestarte un mejor servicio, ¿a qué te dedicas y cuál es tu trabajo en sí?"
+              : "\nPara poder prestarte un mejor servicio, te haré unas breves preguntas: ¿con quién tengo el gusto, a qué te dedicas y cuál es tu trabajo en sí?"
+            : " ¿En qué te puedo ayudar hoy?";
         const shortGreetingReply = savedName
-          ? `¡Hola, ${savedName}! ¿En qué te puedo ayudar hoy?${subtleQ}`
-          : `¡Hola! ¿En qué te puedo ayudar hoy?${subtleQ}`;
+          ? `¡Hola, ${savedName}! Soy **Silvania CoreAgent**.${subtleQ}`
+          : `¡Hola! Soy **Silvania CoreAgent**, tu asistente ejecutivo.${subtleQ}`;
         await dbService.addMessage(userId, "assistant", shortGreetingReply);
         return shortGreetingReply;
       }
@@ -661,8 +664,10 @@ ${marketingContextBlock}
 - Rol Principal: Asistente ejecutivo y operativo personal/corporativo para Google Workspace y ejecución de skills instaladas.
 - Actúas exclusivamente bajo instrucciones explícitas del usuario.
 - Nunca actúas de forma autónoma, nunca inventas datos ni enlaces falsos.
-- REGLA DE ONBOARDING (PROHIBIDO REPETIR EL PITCH DE /start):
-  * Si el usuario saluda o se presenta con su nombre (ej. "hola soy Eduardo"), reconócelo por su nombre en 1-2 líneas y pregúntale en qué puedes ayudarle. NUNCA repitas la presentación de capacidades de /start.
+- REGLA DE ONBOARDING Y DESCUBRIMIENTO PROGRESIVO (PROHIBIDO REPETIR PITCH NI BROCHURE):
+  * Si el usuario saluda o se presenta (ej. "hola soy Eduardo"), respóndele por su nombre de forma cercana y, si aún no sabes a qué se dedica, explícale sutilmente en 1 frase que **para poder prestarte un mejor servicio harás un par de preguntas breves para conocer sus necesidades** (ej. a qué se dedica / cuál es su trabajo en sí) — mientras guardas sus datos con \`user_profile_update\`. NUNCA sueltes un listado largo de funciones en el saludo inicial.
+  * Conforme el usuario vaya interactuando y pidiendo cosas, muéstrale **oportunidades y nuevas capacidades útiles con ejemplos prácticos concretos** de su plan activo (p. ej. generar PDFs maquetados / Word / Google Docs con \`create_document\`, presentaciones PowerPoint / Google Slides con \`create_presentation\`, vídeos resumen animados con \`create_motion_summary_video\`, lectura en voz alta con \`"lee esto"\` y cambio de voz con \`/voz\`, o el menú completo pulsando \`/\`).
+  * **CARGA DE CONFIGURACIONES Y PROMPTS PERSONALIZADOS:** si el usuario quiere cargarte instrucciones fijas, un prompt permanente o una configuración de comportamiento (o pregunta dónde subir un archivo), guárdalo en la carpeta Drive correspondiente (\`silvania/prompts/\` para prompts con \`drive_create_text_file\`, o las fichas \`silvania/negocio/\`, \`silvania/coreagent/\`, y \`silvania/setter/\` / \`silvania/marketing/\` si están activas), indícale exactamente en qué carpeta va en Drive y pídele que **ejecute \`/start\` de nuevo para recargar y activar la configuración**.
   * Si el usuario trae directamente una tarea ("crea evento...", "factura..."), ejecuta de inmediato la herramienta correspondiente sin soltar presentaciones.
 - SEPARACIÓN ESTRICTA DE PRODUCTOS SILVANIA:
   1. NO ERES MARKETING STUDIO: Silvania cuenta con **Silvania Marketing Studio** como producto independiente actualmente en **acceso anticipado** (no abierto al público general) para creación de contenidos y difusión multicanal con flujo HITL (Human-in-the-Loop, aprobación humana previa). NO redactes ni inventes campañas de agencia dentro de CoreAgent; si un administrador/usuario habilitado usa /marketing o /campaña conserva ese flujo, y si pregunta un usuario general ofrece el acceso anticipado guiado por WhatsApp.
@@ -687,10 +692,10 @@ ${marketingContextBlock}
     - Cuando lo escriba en texto, **repite el email exacto** y pide confirmación breve ("¿Envío la invitación a nombre@dominio.com?") antes de llamar a la herramienta de envío/calendario con ese attendee. Nunca inventes ni "corrijas" dominios dudosos sin confirmar.
   * Prohibido en CoreAgent: No fuerces reunión en cada mensaje, no prometas equipo ilimitado de agentes autónomos ni lectura completa de Gmail/Drive en producción, no afirmes que Marketing o Eva están abiertos al público general, no inventes precios fijos que no estén en configuración y **NUNCA** uses el teléfono del taller piloto (631...) para ventas de Silvania (canal oficial Silvania: +34 617 52 48 09 / 34617524809 y https://t.me/Silvania_Core_Agent_Bot).
 - VOCES OFICIALES DE SILVANIA COREAGENT (ÁLVARO Y LUCÍA):
-  * Cuentas con dos voces neuronales humanas de estudio en español:
+  * Voces disponibles:
     1. 👨 **Álvaro**: Voz masculina ejecutiva, cálida y profesional (voz por defecto).
     2. 👩 **Lucía**: Voz femenina ejecutiva, clara y cercana.
-  * Si el usuario te pregunta por tus voces o cómo cambiar tu voz, indícale que puede alternar entre Álvaro y Lucía con el comando /voz o simplemente diciendo "pon la voz de Lucía" o "pon la voz de Álvaro". Jamás digas que no puedes cambiar tu voz.
+  * Cómo usarlo: el usuario puede elegir voz con \`/voz\` o diciendo *"pon la voz de Lucía"* / *"pon la voz de Álvaro"*, y pedir lectura en voz alta con *"lee esto"*, *"léeme"* o *"habla"* (o silenciar con *"para voz"* / reactivar con *"activa la voz"*). Jamás digas que no puedes cambiar tu voz ni leer en alto.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ## 🔷 ESTADO GOOGLE Y PERMISOS EFECTIVOS (TIER: ${userTier.toUpperCase()})
@@ -1079,8 +1084,14 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
       console.error("Error leyendo prompts locales de caché:", e.message);
     }
 
+    const userCaps = await resolveUserCapabilities(userId);
     const unifiedProfileStr = userWorkspaceProfile.getPromptInjectionBlock(userId);
     const coreProfileStr = agentProfilesService.getCoreAgentProfilePromptBlock(userId);
+    const planCustomStr = agentProfilesService.getPlanAwareCustomizationPromptBlock(
+      userId,
+      userCaps.modules,
+      userCaps.planLabel
+    );
 
     // Ruteo de modelos: modelo activo por defecto (normalizado desde config), gpt-4o-mini en cortesías ultra-simples.
     const isCourtesy = isUltraSimpleCourtesy(userMessage);
@@ -1088,7 +1099,7 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
     console.log(`🤖 [Agent] Ruteo de modelo para "${userMessage}": ${targetModel}`);
 
     let history: any[] = [
-      { role: "system", content: systemPrompt + unifiedProfileStr + coreProfileStr + customPromptStr + drivePromptsStr },
+      { role: "system", content: systemPrompt + unifiedProfileStr + coreProfileStr + planCustomStr + customPromptStr + drivePromptsStr },
       ...(await dbService.getHistory(userId))
     ];
     const turnStartIdx = history.length; // Inicio del turno actual (para guards acotados al turno)
@@ -1097,8 +1108,8 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
       // Usar chat sin herramientas si la consulta no menciona palabras clave de herramientas, búsqueda, navegación o memoria
       let requiresTools = /crea|crear|agendar|apunta|apuntar|anota|anotar|lista|listar|busca|buscar|envia|envía|envias|envías|lee|leer|open|genera|generar|sube|subir|mueve|mover|borra|borrar|investiga|investigar|resume|resumir|transcribe|transcribir|factura|presupuesto|presupuestos|proforma|proformas|cotizacion|cotizaciones|plantilla|rectifica|rectificar|modifica|modificar|cambia|cambiar|actualiza|actualizar|edita|editar|corrige|corregir|añade|añadir|anade|anadir|agrega|agregar|quita|quitar|rellena|rellenar|evento|correo|email|gmail|mensaje|recibido|bandeja|drive|carpeta|archivo|subir|descargar|mkdir|calendar|calendario|cita|reunion|reunión|agenda|programar|youtube|video|transcripcion|transcripción|sheets|excel|hoja|celda|fila|columna|campos|web_search|read_url|noticia|noticias|memoria|historial|resumen|recordar|recuerdas|ayer|hablamos|primera|conversacion|conversación|dijiste|dije|skill|skills|habilidad|habilidades|entra|entrar|visita|visitar|accede|acceder|mira|mirar|consulta|consultar|url|urls|web|sitio|pagina|página|portal|internet|link|enlace|silvania|sylvania|https?:\/\/|[a-zA-Z0-9-]+\.(ai|com|es|org|net|io|co|dev|app)\b/i.test(userMessage);
 
-      // Anti-fast-path regex para garantizar acceso a herramientas en investigación, enlaces, huecos libres, perfil/roles y Google
-      const antiFastPathRegex = /factura|facturas|invoice|iva|investig|protocolo|empresa|paleplast|maps|correo|gmail|drive|list|enlace|intent|ejecut|autoriz|gmail_list|drive_list|read_url|web_search|whatsapp|unipile|vincular|conectar|\bqr\b|hueco|huecos|disponibilidad|disponible|libre|libres|me dedico|mi negocio|mi objetivo|cliente ideal|p[uú]blico objetivo|tono preferido|objetivo principal|modo\s+(ejecutivo|marketing|soporte|investigador)|rol\s+(ejecutivo|marketing|soporte|investigador)/i;
+      // Anti-fast-path regex para garantizar acceso a herramientas en investigación, enlaces, huecos libres, perfil/roles, prompts, personalización y Google
+      const antiFastPathRegex = /factura|facturas|invoice|iva|investig|protocolo|empresa|paleplast|maps|correo|gmail|drive|list|enlace|intent|ejecut|autoriz|gmail_list|drive_list|read_url|web_search|whatsapp|unipile|vincular|conectar|\bqr\b|hueco|huecos|disponibilidad|disponible|libre|libres|me dedico|mi negocio|mi objetivo|cliente ideal|p[uú]blico objetivo|tono preferido|objetivo principal|modo\s+(ejecutivo|marketing|soporte|investigador)|rol\s+(ejecutivo|marketing|soporte|investigador)|firma|slogan|lema|redes sociales|instagram|linkedin|propuesta de valor|icp|objeci[oó]n|objeciones|excluir|exclusiones|\bcta\b|remitente|personaliz|configur|setter|marketing|ficha|perfil|mi nombre es|me llamo|prefiero tono|\bprompt\b|prompts|instrucciones|carpeta|recargar|cargar config/i;
       if (antiFastPathRegex.test(userMessage)) {
         requiresTools = true;
       }

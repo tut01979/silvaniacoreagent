@@ -4,6 +4,7 @@ import fs from "fs";
 import path from "path";
 import { config, resolveActiveModel } from "../config/config.js";
 import { isBetaUser } from "./authHelper.js";
+import { resolveUserCapabilities } from "./planCapabilities.js";
 import {
   classifyWorkload,
   computeBufferSha256,
@@ -223,6 +224,45 @@ export const llmService = {
     const adminId = config.telegram.allowedUsers[0] || 1572946817;
     const isAdmin = userId === adminId;
     const userIsBeta = isBetaUser(userId);
+    const userCaps = userId ? await resolveUserCapabilities(userId) : null;
+    const targetModulesEnum = ["auto", "coreagent", "negocio"];
+    if (userCaps?.modules.setter) targetModulesEnum.push("setter");
+    if (userCaps?.modules.marketing) targetModulesEnum.push("marketing");
+
+    const setterSchemaProps = userCaps?.modules.setter
+      ? {
+          setter_remitente: { type: "string", description: "Nombre de quien firma los mensajes del Setter IA" },
+          setter_cargo_remitente: { type: "string", description: "Cargo del remitente en el Setter IA" },
+          setter_propuesta_valor: { type: "string", description: "Propuesta de valor en 1 frase para prospección" },
+          setter_precios: { type: "string", description: "Regla de precios, prueba o diagnóstico gratuito" },
+          setter_cta: { type: "string", description: "Objetivo CTA al responder (ej: llamada 15 min, Meet, presupuesto)" },
+          setter_perfiles_objetivo: { type: "string", description: "Cargos o perfiles ICP objetivo separados por coma" },
+          setter_industrias: { type: "string", description: "Sectores o industrias objetivo separados por coma" },
+          setter_ciudades: { type: "string", description: "Ciudades o zonas geográficas del Setter" },
+          setter_exclusiones: { type: "string", description: "Cargos o sectores a excluir separados por coma" },
+          setter_dolor: { type: "string", description: "Dolor principal del cliente que resuelve" },
+          setter_tono: { type: "string", description: "Tono de conversación del Setter IA" },
+          setter_nota_invitacion: { type: "string", description: "Plantilla nota de invitación LinkedIn (<190 caracteres)" },
+          setter_obj_tiempo: { type: "string", description: "Respuesta a objeción 'no tengo tiempo'" },
+          setter_obj_precio: { type: "string", description: "Respuesta a objeción sobre precio" },
+          setter_obj_herramientas: { type: "string", description: "Respuesta a objeción 'ya usamos otro'" },
+          setter_reglas_extra: { type: "string", description: "Reglas extra o cosas que el Setter nunca debe decir" },
+        }
+      : {};
+
+    const mktSchemaProps = userCaps?.modules.marketing
+      ? {
+          mkt_marca: { type: "string", description: "Nombre comercial o marca para Marketing Studio" },
+          mkt_propuesta_valor: { type: "string", description: "Sector y propuesta de valor para campañas" },
+          mkt_slogan: { type: "string", description: "Slogan o lema principal de la marca" },
+          mkt_tono: { type: "string", description: "Tono comunicativo de Marketing Studio" },
+          mkt_web: { type: "string", description: "Web oficial o enlace CTA de marketing" },
+          mkt_contacto: { type: "string", description: "Bot de Telegram o WhatsApp de contacto para CTA" },
+          mkt_redes: { type: "string", description: "Cuentas o redes sociales oficiales" },
+          mkt_reglas_video: { type: "string", description: "Reglas visuales explícitas de vídeo e imágenes" },
+          mkt_proyecto_activo: { type: "string", description: "Nombre de proyecto/campaña aislado para crear o activar en silvania/marketing/proyectos/" },
+        }
+      : {};
     const tools: any[] = [
       {
         type: "function",
@@ -1176,12 +1216,16 @@ export const llmService = {
         type: "function",
         function: {
           name: "user_profile_update",
-          description: "Guarda de forma persistente e incremental datos reales del negocio, objetivos, tono o cambio de rol (ejecutivo, marketing, soporte, investigador, custom) en silvania/negocio/ y config.json sin borrar campos previos.",
+          description: `Guarda de forma persistente e incremental datos reales aportados por el usuario en lenguaje natural, voz o prompts sin borrar campos previos ni inventar nada. Escribe en silvania/negocio/, silvania/coreagent/${userCaps?.modules.setter ? ", silvania/setter/" : ""}${userCaps?.modules.marketing ? " y silvania/marketing/marca_y_reglas.md" : ""} según el plan activo.`,
           parameters: {
             type: "object",
             properties: {
+              target_module: { type: "string", enum: targetModulesEnum, description: "Módulo destino o 'auto' para actualizar el perfil principal y rellenar huecos vacíos en módulos habilitados" },
               role: { type: "string", description: "Rol activo: ejecutivo, marketing, soporte, investigador o custom" },
               custom_role_label: { type: "string", description: "Etiqueta personalizada si role='custom'" },
+              user_name: { type: "string", description: "Nombre personal del usuario y trato preferido" },
+              cargo: { type: "string", description: "Cargo o rol profesional del usuario" },
+              firma_correos: { type: "string", description: "Firma o cierre preferido para correos electrónicos" },
               nombre_marca: { type: "string", description: "Nombre de la empresa, marca o proyecto del usuario" },
               sector_actividad: { type: "string", description: "Sector o actividad a la que se dedica" },
               que_ofrece: { type: "string", description: "Productos o servicios principales" },
@@ -1194,7 +1238,9 @@ export const llmService = {
               reto_cuello_botella: { type: "string", description: "Reto o cuello de botella que le quita tiempo" },
               reglas_operativas: { type: "string", description: "Preferencias o reglas de trabajo" },
               language: { type: "string", description: "Idioma preferido (ej: es, en)" },
-              timezone: { type: "string", description: "Zona horaria IANA (ej: Europe/Madrid)" }
+              timezone: { type: "string", description: "Zona horaria IANA (ej: Europe/Madrid)" },
+              ...setterSchemaProps,
+              ...mktSchemaProps
             }
           }
         }
