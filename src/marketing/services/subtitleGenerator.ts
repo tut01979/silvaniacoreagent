@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { mergeHookIntoFirstSceneNarration } from "./voiceStudio.js";
 
 export interface SubtitleResult {
   srtPath: string;
@@ -80,7 +81,7 @@ export function generateTimedSrtAndTranscript(
 
     let rawText = (scenes[i].narration || "").trim();
     if (i === 0 && hookText && hookText.trim().length > 0) {
-      rawText = `${hookText.trim()} ${rawText}`.trim();
+      rawText = mergeHookIntoFirstSceneNarration(hookText, rawText, " ").trim();
     }
 
     if (rawText) {

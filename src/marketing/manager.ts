@@ -6,11 +6,11 @@ import { ContentFormat, MarketingDraft, SocialPlatform, CampaignPackDraft } from
 import { marketingDb } from "./database.js";
 import { scriptWriter } from "./services/scriptWriter.js";
 import { imageGenerator } from "./services/imageGenerator.js";
-import { voiceStudio } from "./services/voiceStudio.js";
+import { voiceStudio, mergeHookIntoFirstSceneNarration } from "./services/voiceStudio.js";
 import { videoAssembler, SceneMediaInput, getAudioDuration, getFfmpegBinary, VisualStylePreset } from "./services/videoAssembler.js";
 import { telegramReview } from "./telegramReview.js";
 import { config } from "../config/config.js";
-import { visualAssetSelector } from "./services/visualAssetSelector.js";
+import { visualAssetSelector, isReusableCorporateAsset } from "./services/visualAssetSelector.js";
 import { musicAssetSelector } from "./services/musicAssetSelector.js";
 import { brandDriveAssets } from "./services/brandDriveAssets.js";
 import { slideRenderer } from "./services/slideRenderer.js";
@@ -169,6 +169,7 @@ export const marketingManager = {
       // Dimensiones según formato
       const imgDimensions = isShort ? { width: 720, height: 1280 } : { width: 1280, height: 720 };
       let coverImagePath: string | null = null;
+      let thumbnailSourceAssetPath = "";
 
       // 2. Miniatura / Portada Visual de Alto CTR (FLUX Free con fallback)
       try {
@@ -185,6 +186,7 @@ export const marketingManager = {
           scriptHook: scriptRes.data.hook,
         });
         coverImagePath = imgRes.filePath;
+        thumbnailSourceAssetPath = imgRes.sourceAssetPath || "";
         draft.imageUrls.push(imgRes.filePath);
         draft.imageProvider = imgRes.provider;
       } catch (err: any) {
@@ -192,15 +194,15 @@ export const marketingManager = {
         draft.imageError = err.message || "Error al generar miniatura con FLUX";
       }
 
-      // 3. Locución Completa del Guión: Hook + TODAS las escenas usadas en el MP4
+      // 3. Locución Completa del Guión: Hook + TODAS las escenas usadas en el MP4 (sin duplicar apertura)
       const narrationBlocks: string[] = [];
-      if (scriptRes.data.hook && scriptRes.data.hook.trim().length > 0) {
-        narrationBlocks.push(scriptRes.data.hook.trim());
-      }
-      for (const scene of scenesToRender) {
-        if (scene.narration && scene.narration.trim().length > 0) {
-          narrationBlocks.push(scene.narration.trim());
-        }
+      for (let i = 0; i < scenesToRender.length; i++) {
+        const rawNarr = (scenesToRender[i].narration || "").trim();
+        const block =
+          i === 0 && scriptRes.data.hook?.trim()
+            ? mergeHookIntoFirstSceneNarration(scriptRes.data.hook, rawNarr, " ").trim()
+            : rawNarr;
+        if (block) narrationBlocks.push(block);
       }
       const fullNarrationText = narrationBlocks.join("\n\n").trim();
       let realAudioDuration = 0;
@@ -255,7 +257,10 @@ export const marketingManager = {
       console.log(`🎯 [Marketing Video] Producto y marca identificados: ${targetProduct.toUpperCase()} (Tema: "${topic}")`);
 
       const sceneMediaList: SceneMediaInput[] = [];
-      const usedImages: string[] = [];
+      const usedImages: string[] =
+        thumbnailSourceAssetPath && !isReusableCorporateAsset(thumbnailSourceAssetPath)
+          ? [thumbnailSourceAssetPath]
+          : [];
       let networkImageCount = 0;
       let localFallbackCount = 0;
       console.log(`🎨 [Marketing Video] Generando ${scenesToRender.length} imágenes para escenas (cap max: ${maxScenes})...`);

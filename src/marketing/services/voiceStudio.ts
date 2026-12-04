@@ -26,12 +26,121 @@ export interface PacedVoiceResult {
   sceneDurations: number[];
 }
 
+const PRESERVED_TTS_ACRONYMS = new Set([
+  "IA", "AI", "PDF", "PDFS", "CRM", "KPI", "KPIS", "API", "APIS", "SEO",
+  "QR", "VIP", "B2B", "B2C", "OK", "SQL", "HTTP", "HTTPS", "URL", "DNI",
+  "IVA", "MP4", "PPTX", "DOCX", "HITL", "SAAS", "ROI", "TTS", "OCR", "SDK",
+]);
+
+function normalizeNormalizedMatchWords(raw: string): string[] {
+  return String(raw || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
 /**
- * Normaliza el texto para el oído humano evitando que el sintetizador lea URLs, arrobas o símbolos raros.
+ * Elimina repetición del hook o título al principio de la primera escena, incluso si
+ * incluye pausas fonéticas ("..." / "¿...?") en medio de la frase.
+ */
+export function stripDuplicateOpeningFromScene(
+  sceneNarration: string,
+  hookText?: string,
+  titleText?: string
+): string {
+  const rawScene = String(sceneNarration || "").trim();
+  if (!rawScene) return "";
+
+  const candidates = [hookText, titleText]
+    .map((s) => normalizeNormalizedMatchWords(s || ""))
+    .filter((w) => w.length >= 3);
+  if (candidates.length === 0) return rawScene;
+
+  // Tokenizar palabras conservando posición en rawScene para saltar pausas "..." internas
+  const tokenMatches = Array.from(rawScene.matchAll(/[a-zA-Z0-9áéíóúÁÉÍÓÚñÑüÜ]+/g));
+  const sceneTokens = tokenMatches.map((m) => ({
+    word: normalizeNormalizedMatchWords(m[0])[0] || "",
+    endIdx: (m.index ?? 0) + m[0].length,
+  })).filter((t) => t.word.length > 0);
+
+  if (sceneTokens.length === 0) return rawScene;
+
+  for (const refWords of candidates) {
+    const refSet = new Set(refWords);
+    const maxWindow = Math.min(sceneTokens.length, refWords.length + 2);
+    const leadSlice = sceneTokens.slice(0, maxWindow);
+    const matchedIndices: number[] = [];
+    let refHitCount = 0;
+    const seenRef = new Set<string>();
+
+    for (let i = 0; i < leadSlice.length; i++) {
+      if (refSet.has(leadSlice[i].word)) {
+        matchedIndices.push(i);
+        if (!seenRef.has(leadSlice[i].word)) {
+          seenRef.add(leadSlice[i].word);
+          refHitCount++;
+        }
+      }
+    }
+
+    if (refHitCount / Math.max(1, refWords.length) >= 0.72 && matchedIndices.length >= Math.min(3, refWords.length)) {
+      const lastMatchedIdx = matchedIndices[matchedIndices.length - 1];
+      let cutPos = sceneTokens[lastMatchedIdx].endIdx;
+      const tailSlice = rawScene.slice(cutPos);
+      const punctMatch = tailSlice.match(/^[.!?…,\s:—\-]+/);
+      if (punctMatch) cutPos += punctMatch[0].length;
+      const remainder = rawScene.slice(cutPos).trim();
+      return remainder;
+    }
+  }
+
+  return rawScene;
+}
+
+/**
+ * Combina Hook + Escena 1 evitando locutar dos veces la misma frase de apertura.
+ */
+export function mergeHookIntoFirstSceneNarration(
+  hookText: string | undefined,
+  scene1Narration: string,
+  separator: string = "... "
+): string {
+  const cleanHook = String(hookText || "").trim();
+  const dedupedScene1 = stripDuplicateOpeningFromScene(scene1Narration, cleanHook);
+  if (!cleanHook) return dedupedScene1;
+  if (!dedupedScene1) return cleanHook;
+  return `${cleanHook}${separator}${dedupedScene1}`;
+}
+
+/**
+ * Normaliza el texto para el oído humano evitando que el sintetizador lea URLs,
+ * domine `.ai` de forma rara o confunda "USA" (verbo usar) con Estados Unidos.
  */
 export function normalizeSpokenText(text: string): string {
-  return text
-    .replace(/silvania\.ai/gi, "Silvania punto a-i")
+  let out = String(text || "");
+
+  // Evitar que Edge-TTS interprete el verbo "USA" en mayúsculas como U.S.A. ("Estados Unidos")
+  out = out.replace(/(?<!\b(?:en|de|desde|hacia|made in|from|in)\s+)\bUSA\b/g, "usa");
+
+  // En bloques todo en mayúsculas (títulos/CTAs gritados), pasar palabras españolas a minúsculas salvo siglas tech
+  out = out.replace(/\b[A-ZÁÉÍÓÚÑÜ]{2,}(?:\s+[A-ZÁÉÍÓÚÑÜ]{2,}){1,}\b/g, (seq) =>
+    seq
+      .split(/\s+/)
+      .map((w) => (PRESERVED_TTS_ACRONYMS.has(w) ? w : w.toLowerCase()))
+      .join(" ")
+  );
+
+  return out
+    .replace(/silvania\.ai\/coreagent/gi, "Silvania punto a i barra CoreAgent")
+    .replace(/silvania\.ai\/marketing/gi, "Silvania punto a i barra marketing")
+    .replace(/silvania\.ai\/eva/gi, "Silvania punto a i barra eva")
+    .replace(/silvania\.ai/gi, "Silvania punto a i")
+    .replace(/\.pptx\b/gi, " PowerPoint")
+    .replace(/\.docx\b/gi, " Word")
     .replace(/https?:\/\/[^\s]+/gi, "Silvania")
     .replace(/@([a-zA-Z0-9_]+)/g, "$1")
     .replace(/\s+/g, " ")
@@ -138,7 +247,7 @@ export const voiceStudio = {
 
     // --- CAMINO 3: Fallback controlado a voiceService existente (Polly / ElevenLabs) ---
     console.log(`🎙️ VoiceStudio: Usando motor secundario de voiceService...`);
-    const audioParts = await voiceService.textToSpeech(text, userId);
+    const audioParts = await voiceService.textToSpeech(spokenText, userId);
 
     if (!audioParts || audioParts.length === 0) {
       throw new Error("No se pudo generar el audio para el contenido en ningún proveedor de voz.");
@@ -210,7 +319,7 @@ export const voiceStudio = {
       const scene = scenes[i];
       let sceneSpokenText = (scene.narration || (scene as any).text || "").trim();
       if (i === 0 && typeof hookText === "string" && hookText.trim().length > 0) {
-        sceneSpokenText = `${hookText.trim()}... ${sceneSpokenText}`;
+        sceneSpokenText = mergeHookIntoFirstSceneNarration(hookText, sceneSpokenText, "... ");
       }
       const normalized = normalizeSpokenText(sceneSpokenText);
 

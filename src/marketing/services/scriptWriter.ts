@@ -2,6 +2,7 @@ import OpenAI from "openai";
 import Groq from "groq-sdk";
 import { config, resolveActiveModel } from "../../config/config.js";
 import { SocialPost, VideoScript, SocialPlatform } from "../types.js";
+import { stripDuplicateOpeningFromScene } from "./voiceStudio.js";
 
 const openRouter = new OpenAI({
   baseURL: "https://openrouter.ai/api/v1",
@@ -316,7 +317,7 @@ Responde ÚNICAMENTE con un JSON válido con esta estructura:
 
     const closingCtaInstruction = isStory
       ? `- CIERRE NARRATIVO AUTÉNTICO (CERO PUBLICIDAD): La ÚLTIMA escena (escena ${targetScenes}) debe cerrar la historia o reflexión con una conclusión emotiva e inspiradora acorde al tema. PROHIBIDO vender software, mencionar CoreAgent, Telegram o pedir que usen silvania.ai dentro de la narración hablada (el logo de silvania.ai ya aparece visualmente).`
-      : `- LLAMADA A LA ACCIÓN FINAL OBLIGATORIA: La ÚLTIMA escena (escena ${targetScenes}) debe cerrar SIEMPRE con una llamada a la acción clara, directa y persuasiva invitando a descubrir o probar Silvania en silvania.ai (tanto en "narration" como en "onScreenText", ej: "USA COREAGENT EN SILVANIA.AI"). Si el tema trata sobre un producto "Próximamente" (Eva Agent o Marketing Agent), el cierre DEBE promover empezar a usar HOY **Silvania CoreAgent** (ya activo en producción) en silvania.ai.`;
+      : `- LLAMADA A LA ACCIÓN FINAL OBLIGATORIA: La ÚLTIMA escena (escena ${targetScenes}) debe cerrar SIEMPRE con una llamada a la acción clara, directa y persuasiva invitando a descubrir o probar Silvania en silvania.ai (en "narration" en formato normal legible como "Prueba CoreAgent en silvania.ai" — NUNCA escribas "USA" todo en mayúsculas dentro de la locución para que el locutor no lo lea como Estados Unidos — y en "onScreenText" ej: "PRUEBA COREAGENT EN SILVANIA.AI"). Si el tema trata sobre un producto "Próximamente" (Eva Agent o Marketing Agent), el cierre DEBE promover empezar a usar HOY **Silvania CoreAgent** (ya activo en producción) en silvania.ai.`;
 
     const prompt = `Eres el guionista y narrador principal de Silvania Studios.
 Tu género objetivo para esta pieza es: ${genreName}.
@@ -329,6 +330,7 @@ Instrucciones de Voz y Tono para este género:
 - Redacta para ser HABLADO en voz alta por el oído humano, no leído.
 - Frases cortas y ágiles (8 a 14 palabras máx por oración) con pausas fonéticas naturales (puntos y seguido frecuentes, puntos suspensivos...).
 - ${hookInstruction}
+- NO REPITAS EL HOOK NI EL TÍTULO EN LA ESCENA 1: El campo "hook" ya se locuta justo al empezar el vídeo. Por tanto, "scenes[0].narration" debe continuar el argumento directamente después del gancho, SIN volver a decir la misma frase del "hook" ni del "title".
 - EXACTAMENTE ${targetScenes} escenas secuenciales (array "scenes").
 ${closingCtaInstruction}
 - Cada escena debe tener:
@@ -380,15 +382,15 @@ ${angle ? `Ángulo específico: "${angle}"` : ""}
 ${brandRules ? `\nREGLAS Y MARCA DEL USUARIO (DRIVE):\n${brandRules}\n` : ""}
 
 Reglas obligatorias de TikTok:
-1. Hook demoledor en los primeros 3 segundos (pregunta provocadora o revelación visual).
+1. Hook demoledor en los primeros 3 segundos (pregunta provocadora o revelación visual). NO repitas el mismo texto del "hook" ni del "title" en "scenes[0].narration": la escena 1 continúa inmediatamente después del hook.
 2. Ritmo muy ágil: EXACTAMENTE entre 3 y 4 micro-escenas visuales (de 6 a 10 segundos cada una).
    REGLA DE CONDENSACIÓN: Si el tema menciona muchas escenas (por ejemplo 10, 20 o 30 escenas), NUNCA intentes meterlas aquí. En TikTok el usuario busca inmediatez; extrae ÚNICAMENTE los 3 o 4 momentos cumbre de mayor gancho emocional o viral.
 3. Texto en pantalla (onScreenText) con palabras clave en mayúsculas para mantener la vista fija.
-4. Locución conversacional, dinámica y persuasiva en español natural (15 a 25 palabras por escena).
+4. Locución conversacional, dinámica y persuasiva en español natural (15 a 25 palabras por escena). Nunca escribas "USA" todo en mayúsculas en la locución.
 5. Prompt visual fotorrealista para FLUX en inglés (formato 9:16 vertical cinematográfico) describiendo literalmente la escena y estado de ánimo (no genérico).
 6. Añade en cada escena "visualMood" (2-3 emociones ES/EN) y "visualConcepts" (4-6 palabras concretas visibles ES/EN para la memoria vectorial de imágenes).
 7. Tags relevantes para TikTok y Shorts (#TechTok, #Productividad, #SilvaniaAI, #IA).
-8. LLAMADA A LA ACCIÓN FINAL OBLIGATORIA: La última micro-escena debe cerrar SIEMPRE con una llamada a la acción directa en voz ("narration") y en pantalla ("onScreenText"), invitando a probarlo en silvania.ai (ej: "USA COREAGENT EN SILVANIA.AI"). Si el tema trata sobre un producto "Próximamente" (Eva Agent o Marketing Agent), el cierre DEBE promover usar HOY **Silvania CoreAgent** (ya activo) en silvania.ai.
+8. LLAMADA A LA ACCIÓN FINAL OBLIGATORIA: La última micro-escena debe cerrar SIEMPRE con una llamada a la acción directa en voz ("narration", en español normal p. ej. "Prueba CoreAgent en silvania.ai") y en pantalla ("onScreenText", ej: "PRUEBA COREAGENT EN SILVANIA.AI"), invitando a probarlo en silvania.ai. Si el tema trata sobre un producto "Próximamente" (Eva Agent o Marketing Agent), el cierre DEBE promover usar HOY **Silvania CoreAgent** (ya activo) en silvania.ai.
 
 Responde ÚNICAMENTE con un JSON válido con esta estructura:
 {
@@ -476,6 +478,21 @@ Responde ÚNICAMENTE con un JSON válido con esta estructura:
 function ensureClosingCta(script: VideoScript, topic: string): VideoScript {
   if (!script.scenes || script.scenes.length === 0) return script;
 
+  // Deduplicar hook/título repetido en el inicio de la Escena 1
+  if (script.scenes[0]?.narration) {
+    const deduped = stripDuplicateOpeningFromScene(script.scenes[0].narration, script.hook, script.title);
+    if (deduped && deduped.length >= 15) {
+      script.scenes[0].narration = deduped;
+    }
+  }
+
+  // Evitar que Edge-TTS lea "USA" en mayúsculas como Estados Unidos dentro de cualquier narración
+  for (const sc of script.scenes) {
+    if (sc.narration) {
+      sc.narration = sc.narration.replace(/(?<!\b(?:en|de|desde|hacia|made in|from|in)\s+)\bUSA\b/g, "Usa");
+    }
+  }
+
   // Si es una historia / relato / narración pura (no comercial), respetar el cierre narrativo sin meter publicidad de CoreAgent
   if (isPureStorytellingTopic(topic)) {
     script.description = ensureOfficialLinks(script.description || "");
@@ -499,18 +516,18 @@ function ensureClosingCta(script: VideoScript, topic: string): VideoScript {
   if (!hasSpokenCta) {
     let ctaSentence = "Empieza hoy mismo con Silvania CoreAgent en silvania.ai.";
     if (isUpcomingProduct) {
-      ctaSentence = "Muy pronto disponible; mientras tanto, empieza a usar hoy Silvania CoreAgent, ya activo en silvania.ai.";
+      ctaSentence = "Muy pronto disponible; mientras tanto, prueba hoy Silvania CoreAgent, ya activo en silvania.ai.";
     } else if (lowerTopic.includes("coreagent") || lowerTopic.includes("productividad")) {
-      ctaSentence = "Empieza a usar Silvania CoreAgent hoy mismo en silvania.ai.";
+      ctaSentence = "Prueba Silvania CoreAgent hoy mismo en silvania.ai.";
     }
     lastScene.narration = narration ? `${narration.replace(/[.!?]*$/, "")}. ${ctaSentence}` : ctaSentence;
   }
 
   const screenText = (lastScene.onScreenText || "").trim();
   if (isUpcomingProduct && !/COREAGENT/i.test(screenText)) {
-    lastScene.onScreenText = "USA COREAGENT HOY EN SILVANIA.AI";
-  } else if (!/SILVANIA\.AI|PRU[EÉ]BALO|DESCUBRE|EMPIEZA|COREAGENT/i.test(screenText)) {
-    lastScene.onScreenText = "USA COREAGENT EN SILVANIA.AI";
+    lastScene.onScreenText = "PRUEBA COREAGENT HOY EN SILVANIA.AI";
+  } else if (!/SILVANIA\.AI|PRU[EÉ]BALO|PRUEBA|DESCUBRE|EMPIEZA|COREAGENT/i.test(screenText)) {
+    lastScene.onScreenText = "PRUEBA COREAGENT EN SILVANIA.AI";
   }
 
   script.description = ensureOfficialLinks(script.description || "");

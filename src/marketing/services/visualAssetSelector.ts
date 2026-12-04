@@ -222,6 +222,24 @@ function lightStemToken(tok: string): string {
     .slice(0, 7);
 }
 
+/**
+ * Activos corporativos evergreen que SÍ pueden repetirse entre distintos vídeos de CoreAgent y Silvania:
+ * robot futurista CoreAgent (`public/robot.png`), arquitectura (`public/hub_ecosystem.jpg`)
+ * y emblema/logo (`public/logo_core_emblem.png` / `intrinsic_`).
+ */
+export function isReusableCorporateAsset(relPath: string): boolean {
+  const norm = String(relPath || "").replace(/\\/g, "/").toLowerCase();
+  return (
+    norm === "public/robot.png" ||
+    norm.endsWith("/public/robot.png") ||
+    norm === "public/hub_ecosystem.jpg" ||
+    norm.endsWith("/public/hub_ecosystem.jpg") ||
+    norm === "public/logo_core_emblem.png" ||
+    norm.endsWith("/public/logo_core_emblem.png") ||
+    norm.includes("intrinsic_")
+  );
+}
+
 export const visualAssetSelector = {
   reloadIndex(): void {
     cachedVectorChunks = null;
@@ -525,20 +543,51 @@ export const visualAssetSelector = {
       });
       const candidateChunks = domainFilteredPool.length > 0 ? domainFilteredPool : qualityPool;
 
-      const unusedPool = candidateChunks.filter((c) => {
+      const isCoreAgentOrSilvaniaTopic =
+        !options.pureStorytelling &&
+        (product === "coreagent" ||
+          explicitCommercial === "coreagent" ||
+          product === "marketing" ||
+          /\b(coreagent|silvania)\b/i.test(detectionTopic));
+      const canReuseCorporateAcrossVideos = (c: VisualVectorChunk): boolean => {
+        if (!isCoreAgentOrSilvaniaTopic || !isReusableCorporateAsset(c.relPath)) return false;
+        const normRel = c.relPath.replace(/\\/g, "/").toLowerCase();
+        if (normRel.includes("robot.png")) {
+          return (
+            product === "coreagent" ||
+            explicitCommercial === "coreagent" ||
+            /\bcoreagent\b/i.test(detectionTopic)
+          );
+        }
+        return true;
+      };
+
+      const nonCorporateCandidates = candidateChunks.filter((c) => !isReusableCorporateAsset(c.relPath));
+      const unusedNonCorpPool = nonCorporateCandidates.filter((c) => {
         const isUnused = (usageMap.get(c.id)?.status ?? "sin_usar") === "sin_usar";
         return isUnused && !isAlreadyUsedInVideo(c.relPath);
       });
 
       let cycleResetTriggered = false;
-      if (unusedPool.length === 0) {
-        marketingDb.resetAssetPoolToUnused("visual");
+      if (unusedNonCorpPool.length === 0 && nonCorporateCandidates.length > 0) {
+        marketingDb.resetVisualAssetsToUnused(nonCorporateCandidates.map((c) => c.id));
         usageMap = marketingDb.getAssetUsageMap("visual");
         cycleResetTriggered = true;
       }
 
+      const strictUnusedOrEvergreenPool = candidateChunks.filter((c) => {
+        if (isAlreadyUsedInVideo(c.relPath)) return false;
+        const isUnused = (usageMap.get(c.id)?.status ?? "sin_usar") === "sin_usar";
+        return isUnused || canReuseCorporateAcrossVideos(c);
+      });
+
       const evaluationPool = candidateChunks.filter((c) => !isAlreadyUsedInVideo(c.relPath));
-      const finalPool = evaluationPool.length > 0 ? evaluationPool : candidateChunks;
+      const finalPool =
+        strictUnusedOrEvergreenPool.length > 0
+          ? strictUnusedOrEvergreenPool
+          : evaluationPool.length > 0
+            ? evaluationPool
+            : candidateChunks;
 
       let bestChunk = finalPool[0];
       let bestScore = -Infinity;
@@ -597,10 +646,10 @@ export const visualAssetSelector = {
         // 1. Similitud coseno vectorial 256-dim como motor principal
         let score = cosineSimilarity(queryVec, chunkVec) * 24;
 
-        // 2. Pequeño bonus de rotación (sin sacrificar coherencia del guion)
+        // 2. Bonus para dar prioridad a assets 'sin_usar' frente a reutilizables corporativos
         const isUnused = (usageMap.get(chunk.id)?.status ?? "sin_usar") === "sin_usar";
         if (isUnused) {
-          score += 0.35;
+          score += 1.2;
         }
 
         // 3. Diversidad ligera entre cortes seguidos de la misma subcategoría

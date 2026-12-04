@@ -195,15 +195,24 @@ export const marketingDb = {
     prepareCached(`UPDATE ${table} SET status = 'sin_usar'`).run();
   },
 
-  resetMusicAssetsToUnused(ids: string[]): void {
+  resetPoolAssetsByIds(pool: "visual" | "music", ids: string[]): void {
     if (!ids || ids.length === 0) return;
-    const stmt = prepareCached(`UPDATE music_asset_usage SET status = 'sin_usar' WHERE id = ?`);
+    const table = pool === "visual" ? "visual_asset_usage" : "music_asset_usage";
+    const stmt = prepareCached(`UPDATE ${table} SET status = 'sin_usar' WHERE id = ?`);
     const tx = db.transaction((targetIds: string[]) => {
       for (const id of targetIds) {
         stmt.run(id);
       }
     });
     tx(ids);
+  },
+
+  resetVisualAssetsToUnused(ids: string[]): void {
+    this.resetPoolAssetsByIds("visual", ids);
+  },
+
+  resetMusicAssetsToUnused(ids: string[]): void {
+    this.resetPoolAssetsByIds("music", ids);
   },
 
   getAssetPoolStats(pool: "visual" | "music"): {
