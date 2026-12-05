@@ -3,24 +3,28 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Eva Agent — Super Entrenadora de Voz y Mundos de Logopedia | Silvania.ai</title>
-  <meta name="description" content="Aventura interactiva de entrenamiento de voz y logopedia con IA en tiempo real. Explora mundos, supera desafíos de pronunciación y desbloquea recompensas.">
-  
-  <!-- Google Fonts -->
+  <title>Eva | Logopedia, Habla y Estimulación Cognitiva IA — Silvania.ai</title>
+  <meta name="description" content="Plataforma adaptativa de apoyo en logopedia, rehabilitación del habla, lectura labial con cámara y juegos cognitivos. 0 scopes Google y privacidad local.">
+  <link rel="manifest" href="/founder/eva-manifest.webmanifest">
+  <meta name="theme-color" content="#0ea5e9">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Eva Logopedia">
+  <link rel="apple-touch-icon" href="/eva-icon-192.png">
+
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-  
-  <!-- MediaPipe Face Mesh & Camera Utils -->
-  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+
+  <!-- MediaPipe Face Mesh (pinned stable CDN for reliable WASM/TFLite resolution) -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh@0.4.1633559619/face_mesh.js" crossorigin="anonymous"></script>
 
   <style>
     :root {
       --bg-dark: #030712;
       --bg-surface: #0b1222;
-      --card-bg: rgba(15, 23, 42, 0.75);
+      --card-bg: rgba(15, 23, 42, 0.78);
       --card-border: rgba(255, 255, 255, 0.1);
       --text-main: #f8fafc;
       --text-muted: #94a3b8;
@@ -28,10 +32,23 @@
       --primary-glow: rgba(168, 85, 247, 0.35);
       --secondary: #38bdf8;
       --accent: #10b981;
-      --accent-glow: rgba(16, 185, 129, 0.3);
       --gold: #fbbf24;
+      --danger: #f43f5e;
       --font-title: 'Outfit', sans-serif;
       --font-body: 'Plus Jakarta Sans', sans-serif;
+    }
+
+    /* Tema Diferenciado: Modo Jóvenes / Adultos y Rehabilitación */
+    body.mode-rehab {
+      --bg-dark: #061016;
+      --bg-surface: #0b1b24;
+      --card-bg: rgba(12, 27, 36, 0.86);
+      --card-border: rgba(45, 212, 191, 0.16);
+      --primary: #0ea5e9;
+      --primary-glow: rgba(14, 165, 233, 0.28);
+      --secondary: #14b8a6;
+      --accent: #22c55e;
+      --gold: #38bdf8;
     }
 
     * {
@@ -49,10 +66,9 @@
       overflow-x: hidden;
       display: flex;
       flex-direction: column;
-      user-select: none;
+      transition: background-color 0.35s ease;
     }
 
-    /* Ambient background glows */
     .bg-lights {
       position: fixed;
       inset: 0;
@@ -64,777 +80,776 @@
       position: absolute;
       border-radius: 50%;
       filter: blur(140px);
-      opacity: 0.15;
+      opacity: 0.16;
     }
-    .light-1 { width: 600px; height: 600px; background: var(--primary); top: -100px; left: 10%; }
-    .light-2 { width: 500px; height: 500px; background: var(--secondary); bottom: 5%; right: 10%; }
+    .light-1 { width: 580px; height: 580px; background: var(--primary); top: -120px; left: 8%; }
+    .light-2 { width: 520px; height: 520px; background: var(--secondary); bottom: -80px; right: 6%; }
 
-    /* Top Game Bar */
+    /* Top Nav */
     .game-nav {
       position: sticky;
       top: 0;
       z-index: 100;
       backdrop-filter: blur(20px);
       -webkit-backdrop-filter: blur(20px);
-      background: rgba(3, 7, 18, 0.85);
+      background: rgba(3, 7, 18, 0.88);
       border-bottom: 1px solid var(--card-border);
-      padding: 0.75rem 1.5rem;
+      padding: 0.7rem 1.25rem;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 1rem;
+      flex-wrap: wrap;
+      gap: 0.75rem;
     }
-
-    .nav-left, .nav-right {
+    .nav-left, .nav-center, .nav-right {
       display: flex;
       align-items: center;
-      gap: 0.8rem;
+      gap: 0.65rem;
+      flex-wrap: wrap;
     }
-
-    .btn-home {
-      display: flex;
+    .btn-home, .nav-tab-btn {
+      display: inline-flex;
       align-items: center;
-      gap: 0.5rem;
+      gap: 0.45rem;
       color: var(--text-muted);
       text-decoration: none;
-      font-size: 0.85rem;
+      font-size: 0.82rem;
       font-weight: 600;
-      padding: 0.5rem 0.9rem;
+      padding: 0.48rem 0.85rem;
       border-radius: 12px;
-      background: rgba(255, 255, 255, 0.05);
+      background: rgba(255, 255, 255, 0.04);
       border: 1px solid var(--card-border);
+      cursor: pointer;
       transition: all 0.2s ease;
+      font-family: inherit;
     }
-    .btn-home:hover {
-      color: white;
+    .btn-home:hover, .nav-tab-btn:hover {
+      color: #fff;
       background: rgba(255, 255, 255, 0.1);
-      transform: translateY(-1px);
     }
-
+    .nav-tab-btn.active {
+      color: #fff;
+      background: linear-gradient(135deg, rgba(168, 85, 247, 0.25), rgba(56, 189, 248, 0.22));
+      border-color: var(--primary);
+    }
+    body.mode-rehab .nav-tab-btn.active {
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.25), rgba(20, 184, 166, 0.22));
+    }
     .brand-title {
       font-family: var(--font-title);
-      font-size: 1.15rem;
+      font-size: 1.1rem;
       font-weight: 800;
-      background: linear-gradient(135deg, #c084fc, #38bdf8);
+      background: linear-gradient(135deg, var(--primary), var(--secondary));
       -webkit-background-clip: text;
       -webkit-text-fill-color: transparent;
       display: flex;
       align-items: center;
       gap: 0.4rem;
     }
-
-    /* Player Badge */
     .player-pill {
-      background: linear-gradient(135deg, rgba(168, 85, 247, 0.15), rgba(56, 189, 248, 0.15));
-      border: 1px solid rgba(168, 85, 247, 0.4);
-      padding: 0.4rem 0.9rem;
-      border-radius: 50px;
-      display: flex;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--primary);
+      padding: 0.35rem 0.8rem;
+      border-radius: 999px;
+      display: inline-flex;
       align-items: center;
-      gap: 0.6rem;
+      gap: 0.5rem;
       cursor: pointer;
-      transition: all 0.2s ease;
-    }
-    .player-pill:hover {
-      transform: scale(1.03);
-      border-color: #c084fc;
+      font-size: 0.82rem;
+      font-weight: 700;
     }
     .player-avatar-mini {
-      width: 26px;
-      height: 26px;
+      width: 24px;
+      height: 24px;
       border-radius: 50%;
       object-fit: cover;
-      border: 1px solid #c084fc;
     }
-    .player-name-text {
-      font-weight: 700;
-      font-size: 0.88rem;
-      color: #f1f5f9;
+    .mode-badge-mini {
+      font-size: 0.7rem;
+      padding: 0.12rem 0.45rem;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.18);
+      color: #7dd3fc;
     }
-
     .stars-badge {
       background: rgba(251, 191, 36, 0.12);
       border: 1px solid rgba(251, 191, 36, 0.35);
-      padding: 0.4rem 0.8rem;
-      border-radius: 50px;
-      display: flex;
+      padding: 0.38rem 0.75rem;
+      border-radius: 999px;
+      display: inline-flex;
       align-items: center;
-      gap: 0.4rem;
+      gap: 0.35rem;
       font-weight: 800;
       color: var(--gold);
-      font-size: 0.9rem;
+      font-size: 0.84rem;
     }
-
     .health-pill {
-      font-size: 0.75rem;
+      font-size: 0.74rem;
       color: var(--text-muted);
       background: rgba(255, 255, 255, 0.04);
       border: 1px solid var(--card-border);
-      padding: 0.35rem 0.7rem;
+      padding: 0.35rem 0.65rem;
       border-radius: 8px;
-      display: flex;
+      display: inline-flex;
       align-items: center;
       gap: 0.35rem;
     }
 
-    /* Main App Container */
     main {
       flex: 1;
       position: relative;
       z-index: 1;
+      width: 100%;
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 1.2rem 1.4rem 2.2rem;
       display: flex;
       flex-direction: column;
-      width: 100%;
-      max-width: 1400px;
-      margin: 0 auto;
-      padding: 1rem 1.5rem 2rem;
     }
 
-    /* SCREENS */
     .game-screen {
       display: none;
-      animation: fadeIn 0.3s ease forwards;
       width: 100%;
+      animation: fadeIn 0.25s ease forwards;
     }
     .game-screen.active {
       display: flex;
       flex-direction: column;
     }
-
     @keyframes fadeIn {
-      from { opacity: 0; transform: translateY(8px); }
+      from { opacity: 0; transform: translateY(6px); }
       to { opacity: 1; transform: translateY(0); }
     }
 
     /* ========================================================
-       SCREEN 1: WORLDS MAP & COMPANION
+       SCREEN 0: DUAL PROFILE & MODE SELECTOR
+       ======================================================== */
+    .selector-hero {
+      text-align: center;
+      max-width: 820px;
+      margin: 0 auto 1.4rem;
+    }
+    .selector-hero h1 {
+      font-family: var(--font-title);
+      font-size: 2.15rem;
+      font-weight: 800;
+      margin-bottom: 0.4rem;
+    }
+    .selector-hero p {
+      color: var(--text-muted);
+      font-size: 0.96rem;
+      line-height: 1.5;
+    }
+    .mode-cards-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1.4rem;
+      margin-bottom: 1.4rem;
+    }
+    .mode-select-card {
+      background: var(--card-bg);
+      border: 2px solid var(--card-border);
+      border-radius: 26px;
+      padding: 1.7rem;
+      cursor: pointer;
+      transition: all 0.25s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+      position: relative;
+    }
+    .mode-select-card:hover {
+      transform: translateY(-3px);
+      border-color: rgba(255, 255, 255, 0.28);
+    }
+    .mode-select-card.selected-kids {
+      border-color: #a855f7;
+      box-shadow: 0 12px 35px rgba(168, 85, 247, 0.25);
+      background: linear-gradient(155deg, rgba(168, 85, 247, 0.16), rgba(15, 23, 42, 0.9));
+    }
+    .mode-select-card.selected-rehab {
+      border-color: #14b8a6;
+      box-shadow: 0 12px 35px rgba(20, 184, 166, 0.22);
+      background: linear-gradient(155deg, rgba(14, 165, 233, 0.14), rgba(10, 26, 35, 0.94));
+    }
+    .mode-pill-tag {
+      display: inline-flex;
+      align-self: flex-start;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.3rem 0.75rem;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 800;
+      text-transform: uppercase;
+    }
+    .tag-kids { background: rgba(168, 85, 247, 0.2); color: #d8b4fe; }
+    .tag-rehab { background: rgba(20, 184, 166, 0.2); color: #5eead4; }
+    .mode-select-card h2 {
+      font-family: var(--font-title);
+      font-size: 1.45rem;
+      font-weight: 800;
+    }
+    .mode-feature-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
+      font-size: 0.86rem;
+      color: #cbd5e1;
+    }
+    .mode-feature-list li i {
+      margin-right: 0.45rem;
+      color: var(--accent);
+    }
+
+    .profile-setup-panel {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 24px;
+      padding: 1.4rem 1.6rem;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 1rem;
+      align-items: end;
+    }
+    .field-group {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
+    .field-group label {
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text-muted);
+    }
+    .eva-input, .eva-select {
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 0.65rem 0.85rem;
+      color: #fff;
+      font-size: 0.9rem;
+      font-family: inherit;
+      outline: none;
+    }
+    .eva-input:focus, .eva-select:focus {
+      border-color: var(--secondary);
+    }
+    .selector-cta-row {
+      display: flex;
+      gap: 0.9rem;
+      flex-wrap: wrap;
+      justify-content: center;
+      margin-top: 1.25rem;
+    }
+    .btn-primary-eva {
+      background: linear-gradient(135deg, var(--primary), var(--secondary));
+      color: #fff;
+      border: none;
+      border-radius: 14px;
+      padding: 0.82rem 1.4rem;
+      font-family: var(--font-title);
+      font-weight: 800;
+      font-size: 0.96rem;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      box-shadow: 0 8px 24px var(--primary-glow);
+      transition: transform 0.2s;
+    }
+    .btn-primary-eva:hover { transform: translateY(-2px); }
+    .btn-secondary-eva {
+      background: rgba(255, 255, 255, 0.06);
+      color: #fff;
+      border: 1px solid var(--card-border);
+      border-radius: 14px;
+      padding: 0.82rem 1.3rem;
+      font-weight: 700;
+      font-size: 0.92rem;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-family: inherit;
+    }
+    .btn-secondary-eva:hover { background: rgba(255, 255, 255, 0.12); }
+
+    /* ========================================================
+       SCREEN 1: MAP (KIDS) / CLINICAL MODULES (REHAB)
        ======================================================== */
     .map-header {
       text-align: center;
-      margin-bottom: 1.5rem;
+      margin-bottom: 1.25rem;
     }
     .map-header h1 {
       font-family: var(--font-title);
-      font-size: 2.2rem;
+      font-size: 2rem;
       font-weight: 800;
-      margin-bottom: 0.3rem;
+      margin-bottom: 0.25rem;
     }
-    .map-header p {
-      color: var(--text-muted);
-      font-size: 0.95rem;
-    }
+    .map-header p { color: var(--text-muted); font-size: 0.92rem; }
 
-    /* Worlds Grid & Map Showcase */
     .worlds-layout {
       display: grid;
-      grid-template-columns: 1.2fr 0.8fr;
-      gap: 1.5rem;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 1.4rem;
       align-items: start;
     }
-
-    /* Interactive Map Board Card */
+    body.mode-rehab .worlds-layout {
+      grid-template-columns: 1fr;
+    }
     .map-board-card {
       background: var(--card-bg);
       border: 1px solid var(--card-border);
-      border-radius: 28px;
-      overflow: hidden;
-      box-shadow: 0 20px 45px rgba(0,0,0,0.5);
-      position: relative;
+      border-radius: 26px;
+      padding: 1.1rem;
     }
     .map-image-wrapper {
       position: relative;
-      width: 100%;
-      padding-top: 56.25%; /* 16:9 */
-      background: #020617;
+      border-radius: 18px;
       overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.12);
     }
     .map-image-wrapper img {
-      position: absolute;
-      top: 0;
-      left: 0;
       width: 100%;
-      height: 100%;
-      object-fit: cover;
-      transition: transform 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+      display: block;
     }
-    .map-board-card:hover .map-image-wrapper img {
-      transform: scale(1.02);
-    }
-
-    /* Map Interactive Hotspots */
     .map-node {
       position: absolute;
-      width: 44px;
-      height: 44px;
+      width: 48px;
+      height: 48px;
       border-radius: 50%;
       display: flex;
-      justify-content: center;
       align-items: center;
-      color: white;
-      font-weight: 800;
+      justify-content: center;
+      font-family: var(--font-title);
+      font-weight: 900;
       font-size: 1.1rem;
       cursor: pointer;
-      box-shadow: 0 0 20px rgba(0,0,0,0.6);
-      transition: all 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
-      z-index: 5;
-    }
-    .map-node:hover {
-      transform: scale(1.2);
+      transform: translate(-50%, -50%);
+      transition: transform 0.2s;
     }
     .map-node.unlocked {
-      background: linear-gradient(135deg, #10b981, #059669);
-      border: 3px solid #6ee7b7;
-      animation: pulseNode 2s infinite;
+      background: linear-gradient(135deg, #fbbf24, #f59e0b);
+      color: #020617;
+      box-shadow: 0 0 22px rgba(251, 191, 36, 0.65);
     }
-    .map-node.locked {
-      background: rgba(30, 41, 59, 0.85);
-      border: 2px solid rgba(255, 255, 255, 0.2);
-      color: #94a3b8;
-      cursor: not-allowed;
-    }
-    @keyframes pulseNode {
-      0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.6); }
-      50% { box-shadow: 0 0 0 14px rgba(16, 185, 129, 0); }
-    }
-
-    /* Hotspot positions on 16:9 map */
+    .map-node:hover { transform: translate(-50%, -50%) scale(1.1); }
     .node-world-1 { top: 68%; left: 18%; }
     .node-world-2 { top: 78%; left: 47%; }
     .node-world-3 { top: 44%; left: 61%; }
     .node-world-4 { top: 38%; left: 87%; }
 
-    /* Map Board Footer Bar */
-    .map-board-footer {
-      padding: 1.2rem 1.6rem;
-      display: flex;
+    .rehab-studio-banner {
+      display: none;
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(20, 184, 166, 0.12));
+      border: 1px solid rgba(45, 212, 191, 0.25);
+      border-radius: 20px;
+      padding: 1.4rem;
+      margin-bottom: 1.2rem;
       justify-content: space-between;
       align-items: center;
-      background: rgba(10, 15, 30, 0.9);
-      border-top: 1px solid var(--card-border);
+      flex-wrap: wrap;
+      gap: 1rem;
     }
+    body.mode-rehab .rehab-studio-banner { display: flex; }
+    body.mode-rehab .kids-map-only { display: none !important; }
 
-    /* Worlds List & Companion Sidebar */
-    .sidebar-layout {
-      display: flex;
-      flex-direction: column;
-      gap: 1.2rem;
-    }
-
-    /* Eva Robot Companion Interactive Card */
     .eva-companion-card {
-      background: linear-gradient(135deg, rgba(168, 85, 247, 0.12), rgba(56, 189, 248, 0.1));
-      border: 1.5px solid rgba(168, 85, 247, 0.4);
-      border-radius: 24px;
-      padding: 1.2rem;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 22px;
+      padding: 1rem 1.2rem;
       display: flex;
+      gap: 0.9rem;
       align-items: center;
-      gap: 1.2rem;
-      position: relative;
-      box-shadow: 0 12px 30px rgba(168, 85, 247, 0.15);
-      cursor: pointer;
-      transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-    }
-    .eva-companion-card:hover {
-      border-color: #c084fc;
-      transform: translateY(-2px);
-      box-shadow: 0 16px 36px rgba(168, 85, 247, 0.25);
+      margin-bottom: 1rem;
     }
     .eva-robot-btn {
-      width: 76px;
-      height: 76px;
-      border-radius: 20px;
+      width: 60px;
+      height: 60px;
+      border-radius: 50%;
       overflow: hidden;
-      border: 2px solid #c084fc;
-      background: #020617;
       flex-shrink: 0;
-      position: relative;
-      box-shadow: 0 0 18px rgba(192, 132, 252, 0.5);
-      animation: floatRobot 3.5s ease-in-out infinite;
+      border: 2px solid var(--secondary);
     }
-    .eva-robot-btn img {
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-    }
-    @keyframes floatRobot {
-      0%, 100% { transform: translateY(0); }
-      50% { transform: translateY(-5px); }
-    }
-    .eva-speech-bubble {
-      flex: 1;
-      font-size: 0.9rem;
-      line-height: 1.4;
-      color: #f1f5f9;
-    }
-    .eva-speech-bubble strong {
-      color: #c084fc;
-      font-size: 0.95rem;
-      display: block;
-      margin-bottom: 0.2rem;
-    }
+    .eva-robot-btn img { width: 100%; height: 100%; object-fit: cover; }
 
-    /* Name Prompt Modal/Inline Box */
-    .name-input-box {
-      margin-top: 0.6rem;
-      display: none;
-      gap: 0.5rem;
-    }
-    .name-input-box.active {
-      display: flex;
-    }
-    .name-input-field {
-      flex: 1;
-      background: rgba(0, 0, 0, 0.4);
-      border: 1px solid rgba(168, 85, 247, 0.4);
-      border-radius: 10px;
-      padding: 0.45rem 0.8rem;
-      color: white;
-      font-size: 0.85rem;
-      outline: none;
-    }
-    .name-input-field:focus {
-      border-color: #38bdf8;
-    }
-    .btn-save-name {
-      background: linear-gradient(135deg, var(--primary), var(--secondary));
-      color: white;
-      border: none;
-      border-radius: 10px;
-      padding: 0.45rem 0.9rem;
-      font-size: 0.82rem;
-      font-weight: 700;
-      cursor: pointer;
-    }
-
-    /* World Cards List */
     .world-cards-list {
-      display: flex;
-      flex-direction: column;
-      gap: 0.8rem;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 0.9rem;
     }
     .world-card {
       background: var(--card-bg);
       border: 1px solid var(--card-border);
-      border-radius: 20px;
-      padding: 1.1rem 1.3rem;
+      border-radius: 18px;
+      padding: 1.05rem 1.15rem;
+      cursor: pointer;
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 0.8rem;
       transition: all 0.2s ease;
-      cursor: pointer;
     }
-    .world-card:hover:not(.locked) {
-      border-color: rgba(168, 85, 247, 0.4);
-      transform: translateX(4px);
-      background: rgba(255, 255, 255, 0.04);
-    }
-    .world-card.active-mission {
-      border: 2px solid #10b981;
-      background: linear-gradient(135deg, rgba(16, 185, 129, 0.1), rgba(15, 23, 42, 0.8));
-    }
-    .world-card.locked {
-      opacity: 0.6;
-      cursor: not-allowed;
-    }
-    .world-info h3 {
-      font-family: var(--font-title);
-      font-size: 1.05rem;
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      margin-bottom: 0.25rem;
-    }
-    .world-info p {
-      font-size: 0.82rem;
-      color: var(--text-muted);
-    }
-    .world-action {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-end;
-      gap: 0.35rem;
-    }
-    .btn-play-world {
-      background: linear-gradient(135deg, var(--accent), #059669);
-      color: white;
-      border: none;
-      padding: 0.45rem 1rem;
-      border-radius: 12px;
-      font-weight: 700;
-      font-size: 0.82rem;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      gap: 0.4rem;
-      transition: transform 0.2s ease;
-    }
-    .btn-play-world:hover {
-      transform: scale(1.05);
-    }
+    .world-card:hover { border-color: var(--secondary); transform: translateY(-2px); }
+    .world-info h3 { font-family: var(--font-title); font-size: 1rem; margin-bottom: 0.2rem; }
+    .world-info p { font-size: 0.8rem; color: var(--text-muted); line-height: 1.4; }
 
     /* ========================================================
-       SCREEN 2: VOICE EXERCISE ARENA (RESTORED CORE EVA)
+       SCREEN 2: EXERCISE & COGNITIVE CLASS ARENA
        ======================================================== */
+    .stage-stepper {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 0.6rem;
+      margin-bottom: 1rem;
+    }
+    .stage-pill {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--card-border);
+      border-radius: 14px;
+      padding: 0.55rem 0.75rem;
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text-muted);
+      cursor: pointer;
+      text-align: left;
+      transition: all 0.2s;
+    }
+    .stage-pill.active {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: var(--secondary);
+      color: #fff;
+    }
+    .stage-pill.done {
+      border-color: rgba(16, 185, 129, 0.5);
+      color: #6ee7b7;
+    }
+
     .exercise-arena {
       display: grid;
       grid-template-columns: 1.15fr 0.85fr;
-      gap: 1.5rem;
+      gap: 1.25rem;
       align-items: start;
     }
-
-    .arena-left-card {
-      background: var(--card-bg);
-      border: 1px solid var(--card-border);
-      border-radius: 28px;
-      padding: 2rem;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      text-align: center;
-      box-shadow: 0 20px 45px rgba(0,0,0,0.4);
-      position: relative;
-    }
-
-    .mission-header-bar {
-      width: 100%;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 1.2rem;
-    }
-    .btn-back-map {
-      background: rgba(255, 255, 255, 0.05);
-      border: 1px solid var(--card-border);
-      color: var(--text-muted);
-      border-radius: 12px;
-      padding: 0.45rem 0.9rem;
-      font-size: 0.82rem;
-      font-weight: 600;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      gap: 0.4rem;
-      transition: all 0.2s ease;
-    }
-    .btn-back-map:hover {
-      color: white;
-      background: rgba(255, 255, 255, 0.1);
-    }
-
-    /* Target Exercise Banner */
-    .target-exercise-box {
-      width: 100%;
-      background: linear-gradient(135deg, rgba(168, 85, 247, 0.1), rgba(56, 189, 248, 0.08));
-      border: 1px solid rgba(168, 85, 247, 0.35);
-      border-radius: 18px;
-      padding: 1.2rem 1.4rem;
-      margin-bottom: 1.5rem;
-      text-align: left;
-    }
-    .target-badge {
-      font-size: 0.75rem;
-      font-weight: 800;
-      text-transform: uppercase;
-      color: #c084fc;
-      letter-spacing: 0.5px;
-      display: flex;
-      align-items: center;
-      gap: 0.35rem;
-      margin-bottom: 0.4rem;
-    }
-    .target-phrase-text {
-      font-family: var(--font-title);
-      font-size: 1.3rem;
-      font-weight: 700;
-      color: #ffffff;
-      line-height: 1.4;
-    }
-
-    /* Vocal Avatar & Wave Canvas */
-    .avatar-wrapper {
-      position: relative;
-      width: 220px;
-      height: 220px;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      margin-bottom: 1.2rem;
-    }
-    .wave-canvas {
-      position: absolute;
-      width: 100%;
-      height: 100%;
-      top: 0;
-      left: 0;
-      pointer-events: none;
-      z-index: 1;
-    }
-    .vocal-avatar {
-      width: 140px;
-      height: 140px;
-      background: radial-gradient(circle at 35% 35%, #1e1b4b, #090d16);
-      border: 3px solid rgba(168, 85, 247, 0.5);
-      border-radius: 50%;
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
-      align-items: center;
-      position: relative;
-      box-shadow: 0 0 35px rgba(168, 85, 247, 0.25);
-      transition: all 0.25s ease;
-      z-index: 2;
-    }
-    .vocal-avatar.speaking {
-      border-color: #c084fc;
-      box-shadow: 0 0 50px rgba(192, 132, 252, 0.6);
-      transform: scale(1.04);
-    }
-    .mouth-cavity {
-      width: 58px;
-      height: 16px;
-      background: #090d16;
-      border-radius: 12px;
-      border: 2px solid rgba(255, 255, 255, 0.2);
-      position: relative;
-      overflow: hidden;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      transition: all 0.15s ease;
-    }
-    .tongue {
-      position: absolute;
-      bottom: -6px;
-      left: 14px;
-      width: 30px;
-      height: 16px;
-      background: #f43f5e;
-      border-radius: 50%;
-      opacity: 0;
-      transition: all 0.15s ease;
-    }
-    .lip-top, .lip-bottom {
-      width: 48px;
-      height: 5px;
-      background: #fda4af;
-      border-radius: 4px;
-      margin: 2px 0;
-      transition: all 0.15s ease;
-    }
-    .vocal-avatar.speaking .mouth-cavity {
-      height: 34px;
-      border-color: #fda4af;
-    }
-    .vocal-avatar.speaking .tongue {
-      opacity: 1;
-      bottom: -1px;
-    }
-    .vocal-avatar.speaking .lip-top { transform: translateY(-4px); }
-    .vocal-avatar.speaking .lip-bottom { transform: translateY(4px); }
-
-    /* Call Status & Controls */
-    .call-status {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.5rem;
-      padding: 0.4rem 1rem;
-      border-radius: 50px;
-      background: rgba(255, 255, 255, 0.05);
-      border: 1px solid var(--card-border);
-      font-size: 0.82rem;
-      font-weight: 600;
-      margin-bottom: 1rem;
-      color: var(--text-muted);
-    }
-    .pulse-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--accent);
-      box-shadow: 0 0 10px var(--accent);
-      animation: pulseDotAnim 1.5s infinite;
-    }
-    @keyframes pulseDotAnim {
-      0%, 100% { transform: scale(1); opacity: 1; }
-      50% { transform: scale(1.4); opacity: 0.6; }
-    }
-
-    .controls-wrapper {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 0.9rem;
-      width: 100%;
-    }
-    .controls-row {
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      gap: 1.4rem;
-    }
-
-    .btn-control {
-      width: 66px;
-      height: 66px;
-      border-radius: 50%;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      font-size: 1.5rem;
-      cursor: pointer;
-      border: none;
-      transition: all 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
-      color: white;
-    }
-    .btn-control:hover {
-      transform: scale(1.08);
-    }
-    .btn-call-start {
-      background: linear-gradient(135deg, #10b981, #059669);
-      box-shadow: 0 8px 25px rgba(16, 185, 129, 0.4);
-    }
-    .btn-call-end {
-      background: linear-gradient(135deg, #ef4444, #dc2626);
-      box-shadow: 0 8px 25px rgba(239, 68, 68, 0.4);
-    }
-    .btn-camera-off {
-      background: rgba(255, 255, 255, 0.08);
-      border: 1px solid var(--card-border);
-      color: var(--text-muted);
-    }
-    .btn-camera-off:hover {
-      background: rgba(255, 255, 255, 0.15);
-      color: white;
-    }
-    .btn-camera-on {
-      background: linear-gradient(135deg, #3b82f6, #2563eb);
-      box-shadow: 0 8px 25px rgba(59, 130, 246, 0.4);
-      color: white;
-    }
-
-    .btn-ptt {
-      background: rgba(255, 255, 255, 0.06);
-      border: 1px solid rgba(168, 85, 247, 0.4);
-      color: #f1f5f9;
-      padding: 0.8rem 1.6rem;
-      border-radius: 50px;
-      font-weight: 700;
-      font-size: 0.9rem;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      gap: 0.6rem;
-      transition: all 0.2s ease;
-      width: 100%;
-      max-width: 380px;
-      justify-content: center;
-    }
-    .btn-ptt:hover, .btn-ptt.active {
-      background: linear-gradient(135deg, var(--primary), var(--secondary));
-      border-color: transparent;
-      box-shadow: 0 6px 20px rgba(168, 85, 247, 0.35);
-      transform: translateY(-2px);
-    }
-
-    /* Score Feedback Container */
-    .score-container {
-      width: 100%;
-      background: rgba(16, 185, 129, 0.08);
-      border: 1px solid rgba(16, 185, 129, 0.3);
-      border-radius: 18px;
-      padding: 1rem 1.2rem;
-      margin-top: 1rem;
-      display: flex;
-      align-items: center;
-      gap: 1rem;
-      text-align: left;
-    }
-    .score-circle-wrapper {
-      position: relative;
-      width: 58px;
-      height: 58px;
-      flex-shrink: 0;
-    }
-    .score-svg {
-      width: 100%;
-      height: 100%;
-      transform: rotate(-90deg);
-    }
-    .score-circle-bg {
-      fill: none;
-      stroke: rgba(255, 255, 255, 0.1);
-      stroke-width: 8;
-    }
-    .score-circle-bar {
-      fill: none;
-      stroke: var(--accent);
-      stroke-width: 8;
-      stroke-linecap: round;
-      stroke-dasharray: 283;
-      stroke-dashoffset: 283;
-      transition: stroke-dashoffset 0.8s ease;
-    }
-    .score-number {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      font-family: var(--font-title);
-      font-weight: 800;
-      font-size: 1rem;
-      color: var(--accent);
-    }
-
-    /* Right Arena Card: Vision + Dialogue + Lessons */
-    .arena-right-card {
-      display: flex;
-      flex-direction: column;
-      gap: 1.2rem;
-    }
-
-    .vision-feedback-card {
-      background: rgba(15, 23, 42, 0.7);
-      border: 1px solid rgba(59, 130, 246, 0.3);
-      border-radius: 20px;
-      padding: 1.1rem;
-      text-align: left;
-    }
-    .vision-title {
-      font-weight: 700;
-      font-size: 0.88rem;
-      color: #38bdf8;
-      display: flex;
-      align-items: center;
-      gap: 0.4rem;
-      margin-bottom: 0.3rem;
-    }
-    .vision-metric {
-      font-size: 0.82rem;
-      color: white;
-      font-weight: 600;
-      margin-bottom: 0.2rem;
-    }
-    .vision-tip {
-      font-size: 0.75rem;
-      color: var(--text-muted);
-    }
-
-    /* Dialogue Logger */
-    .dialogue-card {
+    .arena-left-card, .vision-feedback-card, .dialogue-card {
       background: var(--card-bg);
       border: 1px solid var(--card-border);
       border-radius: 24px;
-      padding: 1.2rem;
+      padding: 1.25rem;
+    }
+    .mission-header-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+      margin-bottom: 1rem;
+    }
+    .btn-back-map {
+      background: rgba(255, 255, 255, 0.06);
+      color: #e2e8f0;
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      padding: 0.45rem 0.85rem;
+      font-size: 0.8rem;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      font-family: inherit;
+    }
+
+    /* Interactive Stage Box (Switches seamlessly between Speech Model & Cognitive Games) */
+    .target-exercise-box {
+      background: rgba(0, 0, 0, 0.28);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      border-radius: 18px;
+      padding: 1.15rem;
+      margin-bottom: 1rem;
+    }
+    .target-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      font-size: 0.74rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      color: var(--secondary);
+      margin-bottom: 0.45rem;
+    }
+    .target-phrase-text {
+      font-family: var(--font-title);
+      font-size: 1.32rem;
+      font-weight: 800;
+      line-height: 1.35;
+      margin-bottom: 0.5rem;
+    }
+    .syllable-helper {
+      font-size: 0.92rem;
+      color: #a5f3fc;
+      background: rgba(6, 182, 212, 0.12);
+      padding: 0.45rem 0.75rem;
+      border-radius: 10px;
+      display: inline-block;
+      margin-bottom: 0.6rem;
+    }
+    .speech-assist-bar {
+      display: flex;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      margin-top: 0.5rem;
+    }
+    .mini-chip-btn {
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid var(--card-border);
+      color: #f1f5f9;
+      border-radius: 10px;
+      padding: 0.4rem 0.7rem;
+      font-size: 0.78rem;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      font-family: inherit;
+    }
+    .mini-chip-btn.active {
+      border-color: var(--accent);
+      background: rgba(16, 185, 129, 0.18);
+      color: #6ee7b7;
+    }
+
+    /* Interactive Game Cards inside Workspace */
+    .game-options-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 0.65rem;
+      margin-top: 0.85rem;
+    }
+    .game-choice-btn {
+      background: rgba(255, 255, 255, 0.06);
+      border: 1.5px solid var(--card-border);
+      color: #fff;
+      border-radius: 14px;
+      padding: 0.85rem 0.7rem;
+      font-size: 0.95rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.18s;
       display: flex;
       flex-direction: column;
-      height: 280px;
+      align-items: center;
+      gap: 0.3rem;
+      font-family: inherit;
+    }
+    .game-choice-btn:hover { border-color: var(--secondary); background: rgba(56, 189, 248, 0.12); }
+    .game-choice-btn.correct { border-color: #10b981; background: rgba(16, 185, 129, 0.25); }
+    .game-choice-btn.wrong { border-color: #f43f5e; background: rgba(244, 63, 94, 0.2); }
+    .game-choice-btn.selected-seq { border-color: #fbbf24; background: rgba(251, 191, 36, 0.18); }
+
+    /* Controls & Live Transcript */
+    .live-transcript-bar {
+      background: rgba(16, 185, 129, 0.08);
+      border: 1px dashed rgba(16, 185, 129, 0.35);
+      border-radius: 12px;
+      padding: 0.55rem 0.8rem;
+      font-size: 0.84rem;
+      color: #a7f3d0;
+      min-height: 36px;
+      margin-bottom: 0.8rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .avatar-controls-strip {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      flex-wrap: wrap;
+      justify-content: center;
+      margin-bottom: 0.85rem;
+    }
+    .avatar-wrapper {
+      position: relative;
+      width: 112px;
+      height: 112px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .wave-canvas { position: absolute; inset: 0; width: 112px; height: 112px; pointer-events: none; }
+    .vocal-avatar {
+      width: 72px;
+      height: 72px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(56, 189, 248, 0.25), rgba(168, 85, 247, 0.25));
+      border: 2px solid var(--secondary);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+    }
+    .vocal-avatar.speaking { box-shadow: 0 0 28px var(--primary-glow); transform: scale(1.05); }
+    .lip-bar { width: 30px; height: 6px; border-radius: 4px; background: #f472b6; transition: all 0.15s; }
+    .vocal-avatar.speaking .lip-bar { height: 14px; border-radius: 50%; }
+
+    .controls-column {
+      flex: 1;
+      min-width: 220px;
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+    .controls-row {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+    }
+    .btn-control {
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      border: none;
+      color: #fff;
+      font-size: 1.05rem;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .btn-call-start { background: linear-gradient(135deg, #10b981, #059669); }
+    .btn-call-end { background: linear-gradient(135deg, #ef4444, #dc2626); }
+    .btn-camera-off { background: rgba(255, 255, 255, 0.1); border: 1px solid var(--card-border); }
+    .btn-camera-on { background: linear-gradient(135deg, #0ea5e9, #2563eb); }
+
+    .btn-ptt {
+      flex: 1;
+      min-width: 185px;
+      background: linear-gradient(135deg, var(--primary), var(--secondary));
+      color: #fff;
+      border: none;
+      border-radius: 14px;
+      padding: 0.72rem 1rem;
+      font-weight: 800;
+      font-size: 0.88rem;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.45rem;
+      user-select: none;
+      font-family: inherit;
+    }
+    .btn-ptt.active {
+      background: linear-gradient(135deg, #10b981, #059669);
+      box-shadow: 0 0 22px rgba(16, 185, 129, 0.45);
+    }
+
+    .call-status {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+    .pulse-dot { width: 9px; height: 9px; border-radius: 50%; background: #64748b; }
+
+    /* Score Bar & Deterministic Evaluation Box */
+    .score-container {
+      display: none;
+      align-items: center;
+      gap: 1rem;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--card-border);
+      border-radius: 16px;
+      padding: 0.8rem 1rem;
+      margin-bottom: 0.8rem;
+    }
+    .score-number-big {
+      font-family: var(--font-title);
+      font-size: 1.65rem;
+      font-weight: 900;
+      color: var(--accent);
+      min-width: 64px;
+      text-align: center;
+    }
+
+    .stage-nav-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+      margin-top: 0.6rem;
+    }
+
+    /* Right Column: Live Lip Mirror Canvas + Dialogue */
+    .arena-right-card {
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+    .lip-mirror-wrapper {
+      display: flex;
+      gap: 0.85rem;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-top: 0.6rem;
+    }
+    #lip-mirror-canvas {
+      width: 180px;
+      height: 135px;
+      border-radius: 14px;
+      background: #020617;
+      border: 1.5px solid rgba(56, 189, 248, 0.4);
+      flex-shrink: 0;
+    }
+    .lip-bars-col {
+      flex: 1;
+      min-width: 170px;
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
+    }
+    .metric-meter {
+      display: flex;
+      flex-direction: column;
+      gap: 0.18rem;
+      font-size: 0.76rem;
+    }
+    .meter-track {
+      height: 7px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+    .meter-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--secondary), var(--accent));
+      transition: width 0.12s ease;
+    }
+
+    .dialogue-card {
+      display: flex;
+      flex-direction: column;
+      height: 310px;
     }
     .dialogue-card h3 {
-      font-size: 0.92rem;
-      font-weight: 700;
+      font-size: 0.9rem;
       color: var(--text-muted);
-      margin-bottom: 0.8rem;
+      margin-bottom: 0.65rem;
       display: flex;
       align-items: center;
       gap: 0.4rem;
@@ -844,1418 +859,715 @@
       overflow-y: auto;
       display: flex;
       flex-direction: column;
-      gap: 0.6rem;
-      padding-right: 0.4rem;
+      gap: 0.55rem;
+      padding-right: 0.3rem;
     }
     .bubble {
-      max-width: 88%;
-      padding: 0.65rem 0.95rem;
+      max-width: 90%;
+      padding: 0.6rem 0.85rem;
       border-radius: 14px;
-      font-size: 0.85rem;
-      line-height: 1.4;
+      font-size: 0.84rem;
+      line-height: 1.42;
     }
     .bubble.eva {
-      background: rgba(168, 85, 247, 0.15);
-      border: 1px solid rgba(168, 85, 247, 0.3);
-      color: #f1f5f9;
+      background: rgba(168, 85, 247, 0.16);
+      border: 1px solid rgba(168, 85, 247, 0.32);
       align-self: flex-start;
-      border-bottom-left-radius: 3px;
+    }
+    body.mode-rehab .bubble.eva {
+      background: rgba(14, 165, 233, 0.16);
+      border-color: rgba(14, 165, 233, 0.32);
     }
     .bubble.user {
-      background: rgba(56, 189, 248, 0.15);
-      border: 1px solid rgba(56, 189, 248, 0.3);
-      color: #ffffff;
+      background: rgba(56, 189, 248, 0.18);
+      border: 1px solid rgba(56, 189, 248, 0.32);
       align-self: flex-end;
-      border-bottom-right-radius: 3px;
     }
-
     .text-fallback-row {
       display: flex;
-      gap: 0.5rem;
-      margin-top: 0.8rem;
+      gap: 0.45rem;
+      margin-top: 0.65rem;
     }
     .text-fallback-input {
       flex: 1;
-      background: rgba(0, 0, 0, 0.35);
+      background: rgba(0, 0, 0, 0.38);
       border: 1px solid var(--card-border);
-      border-radius: 12px;
-      padding: 0.65rem 0.9rem;
-      color: white;
+      border-radius: 11px;
+      padding: 0.6rem 0.8rem;
+      color: #fff;
       font-size: 0.85rem;
       outline: none;
     }
     .text-fallback-btn {
       background: linear-gradient(135deg, var(--primary), var(--secondary));
-      color: white;
+      color: #fff;
       border: none;
-      border-radius: 12px;
-      padding: 0.65rem 1.1rem;
+      border-radius: 11px;
+      padding: 0.6rem 1rem;
       cursor: pointer;
       font-weight: 700;
     }
 
-    /* Win mission action button */
-    .btn-claim-reward {
-      background: linear-gradient(135deg, #fbbf24, #f59e0b);
-      color: #020617;
-      border: none;
-      border-radius: 16px;
-      padding: 0.85rem 1.4rem;
-      font-family: var(--font-title);
-      font-weight: 800;
-      font-size: 1rem;
-      cursor: pointer;
-      display: none;
-      align-items: center;
-      justify-content: center;
-      gap: 0.5rem;
-      box-shadow: 0 8px 25px rgba(251, 191, 36, 0.4);
-      animation: pulseNode 1.8s infinite;
+    /* ========================================================
+       SCREENS: DIAGNOSTIC, COGNITIVE HUB, PROGRESS, REWARD, BUBBLES
+       ======================================================== */
+    .catalog-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 1rem;
       margin-top: 1rem;
-      width: 100%;
     }
-    .btn-claim-reward.active {
-      display: flex;
-    }
-
-    /* ========================================================
-       SCREEN 3: REWARD & VICTORY SCREEN
-       ======================================================== */
-    .reward-arena {
-      max-width: 680px;
-      margin: 1.5rem auto;
+    .game-catalog-card {
       background: var(--card-bg);
-      border: 1.5px solid rgba(251, 191, 36, 0.4);
-      border-radius: 32px;
-      padding: 2.5rem 2rem;
-      text-align: center;
-      box-shadow: 0 25px 50px rgba(0,0,0,0.6);
-      position: relative;
-      overflow: hidden;
-    }
-    .reward-stars-row {
-      display: flex;
-      justify-content: center;
-      gap: 1rem;
-      margin: 1.5rem 0;
-      font-size: 3.2rem;
-      color: var(--gold);
-    }
-    .star-anim {
-      animation: popStar 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
-      opacity: 0;
-      transform: scale(0.3);
-    }
-    .star-anim:nth-child(1) { animation-delay: 0.2s; }
-    .star-anim:nth-child(2) { animation-delay: 0.5s; }
-    .star-anim:nth-child(3) { animation-delay: 0.8s; }
-    @keyframes popStar {
-      to { opacity: 1; transform: scale(1); }
-    }
-
-    .reward-robot-avatar {
-      width: 100px;
-      height: 100px;
-      border-radius: 28px;
-      overflow: hidden;
-      margin: 0 auto 1.2rem;
-      border: 3px solid #fbbf24;
-      box-shadow: 0 0 25px rgba(251, 191, 36, 0.4);
-    }
-    .reward-robot-avatar img {
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-    }
-
-    .reward-buttons-row {
-      display: flex;
-      gap: 1rem;
-      justify-content: center;
-      margin-top: 2rem;
-      flex-wrap: wrap;
-    }
-    .btn-reward-minigame {
-      background: linear-gradient(135deg, var(--primary), var(--secondary));
-      color: white;
-      border: none;
-      padding: 0.85rem 1.6rem;
-      border-radius: 16px;
-      font-weight: 800;
-      font-size: 0.95rem;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      box-shadow: 0 8px 25px rgba(168, 85, 247, 0.35);
-      transition: transform 0.2s ease;
-    }
-    .btn-reward-minigame:hover {
-      transform: scale(1.04);
-    }
-    .btn-reward-next {
-      background: rgba(255, 255, 255, 0.08);
       border: 1px solid var(--card-border);
-      color: white;
-      padding: 0.85rem 1.6rem;
-      border-radius: 16px;
-      font-weight: 700;
-      font-size: 0.95rem;
+      border-radius: 20px;
+      padding: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 0.8rem;
       cursor: pointer;
+      transition: transform 0.2s, border-color 0.2s;
+    }
+    .game-catalog-card:hover { transform: translateY(-3px); border-color: var(--secondary); }
+    .game-catalog-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: rgba(56, 189, 248, 0.15);
+      color: var(--secondary);
       display: flex;
       align-items: center;
-      gap: 0.5rem;
-      transition: all 0.2s ease;
-    }
-    .btn-reward-next:hover {
-      background: rgba(255, 255, 255, 0.15);
-      transform: scale(1.02);
+      justify-content: center;
+      font-size: 1.25rem;
     }
 
-    /* ========================================================
-       SCREEN 4: 15-SECOND BUBBLE POP REWARD MINI-GAME
-       ======================================================== */
-    .minigame-arena {
-      max-width: 800px;
-      margin: 0 auto;
-      background: #020617;
-      border: 1.5px solid rgba(168, 85, 247, 0.4);
-      border-radius: 32px;
+    .panel-card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 24px;
       padding: 1.5rem;
-      text-align: center;
-      box-shadow: 0 25px 60px rgba(0,0,0,0.7);
-      position: relative;
+      max-width: 920px;
+      width: 100%;
+      margin: 0 auto;
     }
-    .minigame-hud {
+    .progress-domains-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 0.9rem;
+      margin: 1rem 0 1.4rem;
+    }
+    .domain-stat-card {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--card-border);
+      border-radius: 16px;
+      padding: 1rem;
+    }
+    .domain-val {
+      font-family: var(--font-title);
+      font-size: 1.7rem;
+      font-weight: 800;
+      color: var(--secondary);
+      margin: 0.2rem 0;
+    }
+    .history-log-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      max-height: 260px;
+      overflow-y: auto;
+      margin-top: 0.7rem;
+    }
+    .history-row {
+      background: rgba(0, 0, 0, 0.25);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 0.6rem 0.9rem;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 1rem;
-      padding: 0 1rem;
+      font-size: 0.82rem;
+      gap: 0.6rem;
     }
-    .hud-timer {
-      font-family: var(--font-title);
-      font-weight: 800;
-      font-size: 1.4rem;
-      color: #ef4444;
-      display: flex;
-      align-items: center;
-      gap: 0.4rem;
-    }
-    .hud-score {
-      font-family: var(--font-title);
-      font-weight: 800;
-      font-size: 1.4rem;
-      color: var(--gold);
-      display: flex;
-      align-items: center;
-      gap: 0.4rem;
+
+    .reward-arena, .minigame-arena {
+      max-width: 720px;
+      width: 100%;
+      margin: 1rem auto;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 28px;
+      padding: 2rem;
+      text-align: center;
     }
     .bubble-canvas {
       width: 100%;
-      height: 420px;
+      height: 380px;
       background: radial-gradient(circle at 50% 100%, #1e1b4b, #020617);
-      border-radius: 20px;
+      border-radius: 18px;
       cursor: pointer;
       touch-action: none;
     }
 
-    /* Hidden video for FaceMesh */
+    /* Video oculto compatible con Chrome/Safari decoding (NO display:none) */
     #webcam-video {
-      display: none;
+      position: fixed;
+      left: -9999px;
+      top: 0;
+      width: 320px;
+      height: 240px;
+      opacity: 0.01;
+      pointer-events: none;
     }
 
-    /* Responsive */
-    @media (max-width: 960px) {
-      .worlds-layout, .exercise-arena {
+    /* PWA Install, Multi-Perfil Local & Bóveda de Clips */
+    .pwa-install-btn {
+      background: rgba(14, 165, 233, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: #7dd3fc;
+      padding: 0.36rem 0.72rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      transition: all 0.2s ease;
+    }
+    .pwa-install-btn.ready {
+      background: linear-gradient(135deg, #0ea5e9, #10b981);
+      color: #fff;
+      border-color: transparent;
+      box-shadow: 0 4px 14px rgba(14, 165, 233, 0.35);
+    }
+    .local-profiles-strip {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 18px;
+      padding: 0.85rem 1.1rem;
+      margin-bottom: 1rem;
+    }
+    .local-profiles-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+      margin-top: 0.45rem;
+    }
+    .profile-chip-pill {
+      display: inline-flex;
+      align-items: center;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--card-border);
+      overflow: hidden;
+    }
+    .profile-chip-pill.active {
+      border-color: var(--secondary);
+      background: rgba(56, 189, 248, 0.16);
+    }
+    .profile-chip-main {
+      background: transparent;
+      border: none;
+      color: var(--text-main);
+      padding: 0.38rem 0.75rem;
+      font-size: 0.8rem;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      cursor: pointer;
+    }
+    .profile-chip-main small {
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+    .profile-chip-del {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      padding: 0.3rem 0.55rem 0.3rem 0.2rem;
+      font-size: 0.95rem;
+      cursor: pointer;
+    }
+    .profile-chip-del:hover {
+      color: var(--danger);
+    }
+    .profile-chip-add {
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px dashed rgba(16, 185, 129, 0.45);
+      color: #6ee7b7;
+      padding: 0.38rem 0.8rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .clip-local-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+      gap: 0.85rem;
+      margin-top: 0.7rem;
+    }
+    .clip-local-card {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--card-border);
+      border-radius: 14px;
+      padding: 0.75rem;
+    }
+
+    @media (max-width: 920px) {
+      .mode-cards-grid, .worlds-layout, .exercise-arena, .stage-stepper {
         grid-template-columns: 1fr;
       }
-      .node-world-1, .node-world-2, .node-world-3, .node-world-4 {
-        transform: scale(0.85);
-      }
+      .game-nav { padding: 0.6rem 0.9rem; }
     }
   </style>
 </head>
-<body>
-
-  <!-- Ambient Lights -->
+<body data-eva-shell="true">
   <div class="bg-lights">
     <div class="light-glow light-1"></div>
     <div class="light-glow light-2"></div>
   </div>
 
-  <!-- Top Navigation Game Bar -->
+  <!-- Top Navigation -->
   <nav class="game-nav">
     <div class="nav-left">
-      <a href="/" class="btn-home" title="Volver al Hub de Silvania.ai">
-        <i class="fa-solid fa-arrow-left"></i> <span>Hub Silvania</span>
+      <a href="/" class="btn-home" title="Volver a Silvania.ai">
+        <i class="fa-solid fa-arrow-left"></i> <span>Silvania</span>
       </a>
       <div class="brand-title">
-        <i class="fa-solid fa-gamepad"></i> Eva Agent
+        <i class="fa-solid fa-brain"></i> <span id="nav-brand-label">Eva Studio</span>
       </div>
     </div>
 
-    <div class="nav-right">
-      <!-- Player Tag (Clickable to change name) -->
-      <div class="player-pill" onclick="promptPlayerName()" title="Cambiar nombre de jugador">
-        <img src="/eva_robot.jpg" alt="Player" class="player-avatar-mini">
-        <span class="player-name-text" id="player-display-name">Amigo</span>
-        <i class="fa-solid fa-pen" style="font-size: 0.72rem; color: #c084fc;"></i>
-      </div>
+    <div class="nav-center">
+      <button class="nav-tab-btn" id="tab-map" onclick="showScreen('map')"><i class="fa-solid fa-compass"></i> <span id="tab-map-label">Mundos / Plan</span></button>
+      <button class="nav-tab-btn" id="tab-diagnostic" onclick="startDiagnosticFlow()"><i class="fa-solid fa-stethoscope"></i> <span>Evaluación</span></button>
+      <button class="nav-tab-btn" id="tab-games" onclick="showScreen('games')"><i class="fa-solid fa-puzzle-piece"></i> <span>Juegos Cognitivos</span></button>
+      <button class="nav-tab-btn" id="tab-progress" onclick="openProgressPanel()"><i class="fa-solid fa-chart-line"></i> <span>Evolución</span></button>
+    </div>
 
-      <!-- Stars Trophy -->
+    <div class="nav-right">
+      <button class="pwa-install-btn" id="btn-install-pwa" onclick="triggerPwaInstall()" title="Descargar e instalar Eva en tu equipo como App local">
+        <i class="fa-solid fa-download"></i> <span>Instalar App</span>
+      </button>
+      <button class="health-pill" id="btn-tts-voice-toggle" onclick="toggleEvaTtsVoice()" style="cursor:pointer;" title="Cambiar voz neural de Eva (Lucía / Álvaro)">
+        <i class="fa-solid fa-volume-high" style="color: #a855f7;"></i> <span>Voz: Lucía</span>
+      </button>
+      <div class="player-pill" onclick="showScreen('selector')" title="Cambiar perfil o modo (Infantil / Rehabilitación)">
+        <img src="/eva_robot.jpg" alt="Eva" class="player-avatar-mini">
+        <span id="player-display-name">Invitado</span>
+        <span class="mode-badge-mini" id="nav-mode-pill">Infantil</span>
+      </div>
       <div class="stars-badge">
         <i class="fa-solid fa-star"></i> <span id="total-stars-count">0</span>
       </div>
-
-      <!-- Clinical Disclaimer Pill -->
-      <div class="health-pill" title="Aviso de Salud: Eva es una herramienta de estimulación y apoyo lúdico, no sustituye a un logopeda colegiado.">
+      <div class="health-pill" id="net-status-pill">
+        <i class="fa-solid fa-wifi" style="color: #10b981;"></i> <span>En línea</span>
+      </div>
+      <div class="health-pill" title="Eva es apoyo lúdico/tecnológico en estimulación del habla y cognición; no sustituye a un logopeda o neuropsicólogo colegiado.">
         <i class="fa-solid fa-shield-heart" style="color: #38bdf8;"></i>
-        <span>Apoyo Lúdico</span>
+        <span>0 Scopes</span>
       </div>
     </div>
   </nav>
 
   <main>
     <!-- ========================================================
-         SCREEN 1: WORLDS MAP & COMPANION
+         SCREEN 0: DUAL PROFILE & ACCESSIBILITY MODE SELECTOR
          ======================================================== -->
-    <section class="game-screen active" id="screen-map">
+    <section class="game-screen active" id="screen-selector">
+      <div class="selector-hero">
+        <h1>¿Quién va a entrenar hoy con <span>Eva</span>?</h1>
+        <p>Elige el entorno adaptado a tu etapa y objetivo. Todo el audio se procesa en memoria efímera sin cuentas externas ni accesos a Google.</p>
+      </div>
+
+      <div class="mode-cards-grid">
+        <div class="mode-select-card selected-kids" id="card-mode-kids" onclick="selectUserMode('kids')">
+          <span class="mode-pill-tag tag-kids"><i class="fa-solid fa-child-reaching"></i> 4 a 12 años</span>
+          <h2>Modo Infantil: Aventuras y Juegos 🎈</h2>
+          <p style="font-size: 0.88rem; color: var(--text-muted);">Pensado para niños con retraso del habla, dislalias (/r/, /s/, /l/), lectoescritura o comprensión.</p>
+          <ul class="mode-feature-list">
+            <li><i class="fa-solid fa-check"></i> Mapas con estrellas, animales y retos positivos</li>
+            <li><i class="fa-solid fa-check"></i> Pares mínimos, memoria secuencial y praxias espejo</li>
+            <li><i class="fa-solid fa-check"></i> Máxima tolerancia ante aproximaciones fonéticas</li>
+          </ul>
+        </div>
+
+        <div class="mode-select-card" id="card-mode-rehab" onclick="selectUserMode('rehab')">
+          <span class="mode-pill-tag tag-rehab"><i class="fa-solid fa-heart-pulse"></i> Jóvenes y Adultos</span>
+          <h2>Modo Rehabilitación y Comunicación 🧠</h2>
+          <p style="font-size: 0.88rem; color: var(--text-muted);">Entorno sereno y adulto para recuperación tras accidente/ACV, afasia, disartria o pérdida de habilidad.</p>
+          <ul class="mode-feature-list">
+            <li><i class="fa-solid fa-check"></i> Simetría facial y control labial en tiempo real</li>
+            <li><i class="fa-solid fa-check"></i> Evocación léxica cotidiana y metrónomo silábico</li>
+            <li><i class="fa-solid fa-check"></i> Comprensión funcional, memoria y evolución objetiva</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="local-profiles-strip">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+          <span style="font-size:0.82rem; font-weight:700; color:#7dd3fc;">
+            <i class="fa-solid fa-hard-drive"></i> Perfiles Guardados Localmente en este Equipo
+          </span>
+          <span style="font-size:0.74rem; color:var(--text-muted);">Cada perfil guarda su progreso y clips de forma aislada en tu dispositivo</span>
+        </div>
+        <div class="local-profiles-row" id="local-profiles-bar"></div>
+      </div>
+
+      <div class="profile-setup-panel">
+        <div class="field-group">
+          <label for="setup-name">Nombre o apodo</label>
+          <input id="setup-name" class="eva-input" type="text" placeholder="Ej. Leo o Carmen">
+        </div>
+        <div class="field-group">
+          <label for="setup-age">Edad aproximada</label>
+          <input id="setup-age" class="eva-input" type="number" min="3" max="99" placeholder="Ej. 7 o 46">
+        </div>
+        <div class="field-group">
+          <label for="setup-focus">Área prioritaria actual</label>
+          <select id="setup-focus" class="eva-select">
+            <option value="Articulación y fluidez general">Articulación y fluidez general</option>
+            <option value="Fonemas R / RR / S / L">Fonemas R / RR / S / L</option>
+            <option value="Recuperación motora y simetría labial">Recuperación motora y simetría labial</option>
+            <option value="Evocación de palabras y afasia">Evocación de palabras y afasia</option>
+            <option value="Comprensión y memoria verbal">Comprensión y memoria verbal</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="selector-cta-row">
+        <button class="btn-primary-eva" onclick="confirmProfileAndStart('diagnostic')">
+          <i class="fa-solid fa-stethoscope"></i> Hacer Evaluación Inicial Guiada (3 min)
+        </button>
+        <button class="btn-secondary-eva" onclick="confirmProfileAndStart('map')">
+          <i class="fa-solid fa-play"></i> Ir Directo a Clases y Juegos
+        </button>
+      </div>
+    </section>
+
+    <!-- ========================================================
+         SCREEN 1: ADAPTIVE CURRICULUM (KIDS MAP / REHAB STUDIO)
+         ======================================================== -->
+    <section class="game-screen" id="screen-map">
       <div class="map-header">
-        <h1>Mundos de la <span>Voz y Dicción</span></h1>
-        <p>Elige un mundo para entrenar tu pronunciación junto a Eva y desbloquea recompensas estelares.</p>
+        <h1 id="map-screen-title">Mundos de la Voz, Lenguaje y Cognición</h1>
+        <p id="map-screen-subtitle">Cada módulo incluye 4 etapas reales: activación labial, juego cognitivo, habla guiada y reto práctico.</p>
+      </div>
+
+      <div class="rehab-studio-banner">
+        <div>
+          <h3 style="font-family: var(--font-title); font-size: 1.25rem; color: #5eead4;">Centro de Rehabilitación Funcional</h3>
+          <p style="font-size: 0.86rem; color: #cbd5e1;">Entrena a tu ritmo. Si el micrófono falla o cuesta pronunciar, el sistema habilita apoyo visual, silabeo y respuesta táctil sin detener tu clase.</p>
+        </div>
+        <button class="btn-primary-eva" onclick="startTrack(1)">
+          <i class="fa-solid fa-play"></i> Iniciar Sesión Recomendada
+        </button>
       </div>
 
       <div class="worlds-layout">
-        <!-- Interactive 3D World Board -->
-        <div class="map-board-card">
+        <div class="map-board-card kids-map-only">
           <div class="map-image-wrapper">
             <img src="/eva_worlds_map.jpg" alt="Mapa de Mundos de Eva">
-            
-            <!-- Clickable World Nodes -->
-            <div class="map-node unlocked node-world-1" onclick="startWorld(1)" title="Mundo 1: La Granja Sonora">
-              <span>1</span>
-            </div>
-            <div class="map-node locked node-world-2" id="map-node-2" onclick="startWorld(2)" title="Mundo 2: El Bosque Encantado">
-              <span>2</span>
-            </div>
-            <div class="map-node locked node-world-3" id="map-node-3" onclick="startWorld(3)" title="Mundo 3: El Reino Musical">
-              <span>3</span>
-            </div>
-            <div class="map-node locked node-world-4" id="map-node-4" onclick="startWorld(4)" title="Mundo 4: La Galaxia Cósmica">
-              <span>4</span>
-            </div>
+            <div class="map-node unlocked node-world-1" onclick="startTrack(1)">1</div>
+            <div class="map-node unlocked node-world-2" onclick="startTrack(2)">2</div>
+            <div class="map-node unlocked node-world-3" onclick="startTrack(3)">3</div>
+            <div class="map-node unlocked node-world-4" onclick="startTrack(4)">4</div>
           </div>
-
-          <div class="map-board-footer">
-            <div style="font-size: 0.88rem; color: var(--text-muted);">
-              <i class="fa-solid fa-circle-check" style="color: #10b981;"></i> Progreso guardado automáticamente
-            </div>
-            <button class="btn-play-world" onclick="startCurrentMission()">
-              <i class="fa-solid fa-play"></i> Continuar Aventura
-            </button>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:0.9rem; gap:0.5rem; flex-wrap:wrap;">
+            <span style="font-size:0.82rem; color:var(--text-muted);"><i class="fa-solid fa-circle-check" style="color:#10b981;"></i> Todos los mundos accesibles según tu nivel</span>
+            <button class="btn-primary-eva" onclick="startTrack(currentTrackIndex)"><i class="fa-solid fa-play"></i> Empezar Clase Completa</button>
           </div>
         </div>
 
-        <!-- Sidebar: Eva Robot Companion & Level Cards -->
-        <div class="sidebar-layout">
-          <!-- Eva Companion Interactive Robot Character -->
-          <div class="eva-companion-card" onclick="onEvaCompanionClick()">
-            <div class="eva-robot-btn" id="eva-robot-companion">
-              <img src="/eva_robot.jpg" alt="Robot Eva">
-            </div>
-            <div class="eva-speech-bubble">
-              <strong>¡Hola! Soy Eva 🤖✨</strong>
-              <span id="eva-companion-msg">Tócame para hablar conmigo o presiona en cualquier mundo desbloqueado para comenzar a jugar.</span>
-              
-              <!-- Inline Name Input Box -->
-              <div class="name-input-box" id="name-input-box" onclick="event.stopPropagation();">
-                <input type="text" id="custom-name-field" class="name-input-field" placeholder="Escribe tu nombre..." onkeydown="if(event.key==='Enter') saveCustomPlayerName()">
-                <button class="btn-save-name" onclick="saveCustomPlayerName()">¡Listo! 🚀</button>
-              </div>
+        <div>
+          <div class="eva-companion-card">
+            <div class="eva-robot-btn"><img src="/eva_robot.jpg" alt="Eva"></div>
+            <div>
+              <strong style="display:block; margin-bottom:0.2rem;" id="companion-title">¡Hola! Soy Eva</strong>
+              <span id="eva-companion-msg" style="font-size:0.84rem; color:#cbd5e1;">Elige un módulo para hacer tu clase completa de 4 pasos o abre la pestaña de Juegos Cognitivos.</span>
             </div>
           </div>
-
-          <!-- Worlds Progression List -->
-          <div class="world-cards-list">
-            <!-- World 1 -->
-            <div class="world-card active-mission" id="world-card-1" onclick="startWorld(1)">
-              <div class="world-info">
-                <h3>🚜 Mundo 1: La Granja Sonora</h3>
-                <p>Vocales abiertas, praxias bucales y animales.</p>
-              </div>
-              <div class="world-action">
-                <button class="btn-play-world"><i class="fa-solid fa-play"></i> Jugar</button>
-                <div style="font-size: 0.78rem; color: var(--gold);" id="stars-world-1">⭐⭐⭐</div>
-              </div>
-            </div>
-
-            <!-- World 2 -->
-            <div class="world-card locked" id="world-card-2" onclick="startWorld(2)">
-              <div class="world-info">
-                <h3>🌲 Mundo 2: El Bosque del Silbido</h3>
-                <p>Fonemas /s/, /z/, /l/ y control de aire.</p>
-              </div>
-              <div class="world-action">
-                <span style="font-size: 0.8rem; color: #94a3b8;" id="status-world-2"><i class="fa-solid fa-lock"></i> Bloqueado</span>
-              </div>
-            </div>
-
-            <!-- World 3 -->
-            <div class="world-card locked" id="world-card-3" onclick="startWorld(3)">
-              <div class="world-info">
-                <h3>🏰 Mundo 3: El Reino Musical</h3>
-                <p>Fonema /r/ suave y doble vibrante /rr/.</p>
-              </div>
-              <div class="world-action">
-                <span style="font-size: 0.8rem; color: #94a3b8;" id="status-world-3"><i class="fa-solid fa-lock"></i> Bloqueado</span>
-              </div>
-            </div>
-
-            <!-- World 4 -->
-            <div class="world-card locked" id="world-card-4" onclick="startWorld(4)">
-              <div class="world-info">
-                <h3>🚀 Mundo 4: La Galaxia Cósmica</h3>
-                <p>Trabalenguas espaciales y velocidad verbal.</p>
-              </div>
-              <div class="world-action">
-                <span style="font-size: 0.8rem; color: #94a3b8;" id="status-world-4"><i class="fa-solid fa-lock"></i> Bloqueado</span>
-              </div>
-            </div>
-          </div>
+          <div class="world-cards-list" id="tracks-list-container"></div>
         </div>
       </div>
     </section>
 
     <!-- ========================================================
-         SCREEN 2: VOICE EXERCISE ARENA (RESTORED CORE EVA)
+         SCREEN 2: UNIFIED 4-STAGE ADAPTIVE CLASS & BIOFEEDBACK ARENA
          ======================================================== -->
     <section class="game-screen" id="screen-exercise">
+      <div class="stage-stepper" id="stage-stepper"></div>
+
       <div class="exercise-arena">
-        <!-- Left Panel: Interactive Voice Call & Controls -->
         <div class="arena-left-card">
           <div class="mission-header-bar">
             <button class="btn-back-map" onclick="showScreen('map')">
-              <i class="fa-solid fa-arrow-left"></i> Mapa de Mundos
+              <i class="fa-solid fa-arrow-left"></i> Volver
             </button>
-            <div style="font-size: 0.82rem; font-weight: 700; color: #c084fc;" id="arena-world-badge">
-              Mundo 1: La Granja Sonora 🚜
-            </div>
+            <div style="font-size:0.82rem; font-weight:800; color:var(--secondary);" id="arena-world-badge">Módulo 1</div>
+            <button class="mini-chip-btn" onclick="finishFullClassSession()">
+              <i class="fa-solid fa-flag-checkered"></i> Cerrar Evaluación
+            </button>
           </div>
 
-          <!-- Target Phrase Box -->
+          <!-- Dynamic Interactive Prompt + Cognitive/Praxia Activity Container -->
           <div class="target-exercise-box">
-            <div class="target-badge"><i class="fa-solid fa-bullseye"></i> Desafío de Pronunciación</div>
-            <div class="target-phrase-text" id="target-phrase-display">
-              "El perro de San Roque no tiene rabo porque Ramón Ramírez se lo ha robado."
+            <div class="target-badge" id="activity-kind-badge"><i class="fa-solid fa-bullseye"></i> Etapa Guiada</div>
+            <div class="target-phrase-text" id="target-phrase-display">"La vaca Lola come hierba verde."</div>
+            <div class="syllable-helper" id="syllable-helper-box" style="display:none;"></div>
+
+            <div id="interactive-activity-area"></div>
+
+            <div class="speech-assist-bar">
+              <button class="mini-chip-btn" onclick="speakTargetSlowly()"><i class="fa-solid fa-volume-high"></i> Escuchar Despacio</button>
+              <button class="mini-chip-btn" id="btn-toggle-syllables" onclick="toggleSyllableScaffold()"><i class="fa-solid fa-scissors"></i> Silabeo Visual</button>
+              <button class="mini-chip-btn" id="btn-metronome" onclick="toggleSyllableMetronome()"><i class="fa-solid fa-drum"></i> Metrónomo Ritmo</button>
+              <button class="mini-chip-btn" onclick="activateWhisperFallbackNow()"><i class="fa-solid fa-wave-square"></i> Grabar Voz IA (Alta Precisión)</button>
             </div>
           </div>
 
-          <!-- Avatar & Visualizer Canvas -->
-          <div class="avatar-wrapper">
-            <canvas class="wave-canvas" id="wave-canvas" width="220" height="220"></canvas>
-            <div class="vocal-avatar" id="vocal-avatar">
-              <div class="lip-top"></div>
-              <div class="mouth-cavity">
-                <div class="tongue"></div>
+          <div class="live-transcript-bar">
+            <span id="live-transcript-text">🎙️ Pulsa el micrófono, mantén para hablar o interactúa con las tarjetas arriba.</span>
+            <span id="stt-engine-badge" style="font-size:0.72rem; color:#7dd3fc;">Híbrido RAM</span>
+          </div>
+
+          <div class="avatar-controls-strip">
+            <div class="avatar-wrapper">
+              <canvas class="wave-canvas" id="wave-canvas" width="112" height="112"></canvas>
+              <div class="vocal-avatar" id="vocal-avatar">
+                <div class="lip-bar"></div>
               </div>
-              <div class="lip-bottom"></div>
+            </div>
+
+            <div class="controls-column">
+              <div class="controls-row">
+                <button class="btn-control btn-call-start" id="btn-call" onclick="toggleCall()" title="Iniciar / Detener Conversación Continua"><i class="fa-solid fa-phone"></i></button>
+                <button class="btn-control btn-camera-off" id="btn-camera" onclick="toggleCamera()" title="Activar / Desactivar Lector de Labios"><i class="fa-solid fa-video-slash"></i></button>
+                <button class="btn-ptt" id="btn-ptt" onmousedown="startPushToTalk(event)" onmouseup="stopPushToTalk(event)" ontouchstart="startPushToTalk(event)" ontouchend="stopPushToTalk(event)">
+                  <i class="fa-solid fa-microphone"></i> <span>Mantén para Hablar</span>
+                </button>
+              </div>
+              <div class="call-status" id="call-status">
+                <div class="pulse-dot"></div><span>Listo (voz continua, botón o táctil)</span>
+              </div>
             </div>
           </div>
 
-          <!-- Call Status Indicator -->
-          <div class="call-status" id="call-status">
-            <div class="pulse-dot"></div>
-            <span>Listo para iniciar llamada</span>
-          </div>
-
-          <!-- Call & Camera Controls (Preserved IDs & Listeners) -->
-          <div class="controls-wrapper">
-            <div class="controls-row">
-              <button class="btn-control btn-call-start" id="btn-call" onclick="toggleCall()" title="Iniciar / Colgar Llamada por Voz">
-                <i class="fa-solid fa-phone"></i>
-              </button>
-              <button class="btn-control btn-camera-off" id="btn-camera" onclick="toggleCamera()" title="Activar / Desactivar Cámara para labios">
-                <i class="fa-solid fa-video-slash"></i>
-              </button>
-            </div>
-
-            <button class="btn-ptt" id="btn-ptt" onmousedown="startPushToTalk(event)" onmouseup="stopPushToTalk(event)" ontouchstart="startPushToTalk(event)" ontouchend="stopPushToTalk(event)" title="Mantén pulsado para hablar sin eco">
-              <i class="fa-solid fa-microphone"></i> <span>Mantén Presionado para Hablar 🎙️</span>
-            </button>
-
-            <div style="font-size: 0.8rem; color: var(--text-muted);" id="call-instruction-hint">
-              Pulsa el botón verde <i class="fa-solid fa-phone" style="color:#10b981;"></i> para voz continua o mantén pulsado el botón para hablar.
+          <div class="score-container" id="score-container">
+            <div class="score-number-big" id="score-val">0%</div>
+            <div style="flex:1;">
+              <div style="font-weight:800; font-size:0.95rem;" id="score-comment">Evaluación</div>
+              <div style="font-size:0.8rem; color:var(--text-muted);" id="score-tip">Detalle</div>
             </div>
           </div>
 
-          <!-- Pronunciation Score Container -->
-          <div class="score-container" id="score-container" style="display: none;">
-            <div class="score-circle-wrapper">
-              <svg class="score-svg" viewBox="0 0 100 100">
-                <circle class="score-circle-bg" cx="50" cy="50" r="45"></circle>
-                <circle class="score-circle-bar" id="score-bar" cx="50" cy="50" r="45"></circle>
-              </svg>
-              <div class="score-number" id="score-val">0%</div>
-            </div>
-            <div>
-              <div style="font-weight: 700; color: white;" id="score-comment">¡Bien pronunciado!</div>
-              <div style="font-size: 0.8rem; color: var(--text-muted);" id="score-tip">Sigue practicando la vocalización con Eva.</div>
-            </div>
+          <div class="stage-nav-footer">
+            <button class="btn-back-map" onclick="prevClassStage()"><i class="fa-solid fa-chevron-left"></i> Etapa Anterior</button>
+            <button class="btn-primary-eva" id="btn-next-stage" onclick="nextClassStage()">Siguiente Etapa <i class="fa-solid fa-chevron-right"></i></button>
           </div>
-
-          <!-- Claim Reward Button (Appears when successful) -->
-          <button class="btn-claim-reward" id="btn-claim-reward" onclick="triggerRewardScreen()">
-            <i class="fa-solid fa-gift"></i> ¡Misión Superada! Ver Recompensa ⭐
-          </button>
         </div>
 
-        <!-- Right Panel: Vision Analysis & Dialogue Logger -->
         <div class="arena-right-card">
-          <!-- Vision Feedback Card (FaceMesh) -->
-          <div class="vision-feedback-card" id="vision-feedback-card" style="display: none;">
-            <div class="vision-title"><i class="fa-solid fa-eye"></i> Rastreo Labial con Cámara (FaceMesh)</div>
-            <div class="vision-metric" id="vision-metric">Labios detectados 🎯 | Ratio Apertura: 0.00</div>
-            <div class="vision-tip" id="vision-tip">Cámara activa. Gesticula frente a la pantalla para seguir la lección.</div>
+          <div class="vision-feedback-card" id="vision-feedback-card">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
+              <span style="font-weight:800; font-size:0.88rem; color:var(--secondary);"><i class="fa-solid fa-face-smile"></i> Espejo Labial & Simetría (FaceMesh)</span>
+              <button class="mini-chip-btn" onclick="toggleCamera()" id="btn-camera-badge">Encender Cámara</button>
+            </div>
+            <div class="lip-mirror-wrapper">
+              <canvas id="lip-mirror-canvas" width="320" height="240"></canvas>
+              <div class="lip-bars-col">
+                <div class="metric-meter">
+                  <div style="display:flex; justify-content:space-between;"><span>Apertura vertical (MAR)</span><strong id="mar-val-label">0.00</strong></div>
+                  <div class="meter-track"><div class="meter-fill" id="mar-meter-fill"></div></div>
+                </div>
+                <div class="metric-meter">
+                  <div style="display:flex; justify-content:space-between;"><span>Estiramiento / Sonrisa</span><strong id="spread-val-label">0.00</strong></div>
+                  <div class="meter-track"><div class="meter-fill" id="spread-meter-fill"></div></div>
+                </div>
+                <div class="metric-meter">
+                  <div style="display:flex; justify-content:space-between;"><span>Simetría facial I/D</span><strong id="sym-val-label">100%</strong></div>
+                  <div class="meter-track"><div class="meter-fill" id="sym-meter-fill" style="width:100%;"></div></div>
+                </div>
+                <div id="vision-tip" style="font-size:0.78rem; color:#cbd5e1; margin-top:0.2rem;">Cámara apagada. Puedes activarla para ver tus labios en tiempo real o practicar por voz y tarjetas.</div>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem; flex-wrap:wrap; margin-top:0.65rem; padding-top:0.55rem; border-top:1px solid rgba(255,255,255,0.08);">
+              <button class="mini-chip-btn" id="btn-record-local-clip" onclick="toggleLocalClipRecording()">
+                <i class="fa-solid fa-film"></i> Guardar Clip Local (Antes/Después)
+              </button>
+              <span id="local-clip-status" style="font-size:0.75rem; color:var(--text-muted);">Se guarda en tu dispositivo; nunca se sube a la nube.</span>
+            </div>
           </div>
 
-          <!-- Dialogue Log Card -->
           <div class="dialogue-card">
-            <h3><i class="fa-solid fa-comments"></i> Diálogo con Eva</h3>
+            <h3><i class="fa-solid fa-comments"></i> Guía Activa de Eva</h3>
             <div class="dialogue-logger" id="dialogue-logger">
-              <div class="bubble eva">¡Hola! Soy Eva. Pulsa el botón verde para iniciar la llamada o mantén pulsado el micrófono para practicar.</div>
+              <div class="bubble eva">¡Listo para comenzar! Háblame cuando quieras, pulsa el botón o responde directamente en la tarjeta de arriba.</div>
             </div>
-
-            <!-- Manual text fallback -->
             <div class="text-fallback-row">
-              <input type="text" id="manual-text-input" class="text-fallback-input" placeholder="O escribe aquí tu frase..." onkeydown="if(event.key==='Enter') sendManualMessage()">
+              <input type="text" id="manual-text-input" class="text-fallback-input" placeholder="Escribe o responde aquí si lo prefieres..." onkeydown="if(event.key==='Enter') sendManualMessage()">
               <button class="text-fallback-btn" onclick="sendManualMessage()"><i class="fa-solid fa-paper-plane"></i></button>
             </div>
           </div>
-
-          <!-- Hidden lists kept for backward compatibility with library functions -->
-          <div id="lessons-list" style="display: none;"></div>
-          <div id="exercises-list" style="display: none;"></div>
         </div>
       </div>
     </section>
 
     <!-- ========================================================
-         SCREEN 3: REWARD & VICTORY SCREEN
+         SCREEN: DEDICATED COGNITIVE + SPEECH GAMES HUB
+         ======================================================== -->
+    <section class="game-screen" id="screen-games">
+      <div class="map-header">
+        <h1>Juegos Cognitivos y Entrenamiento Multisensorial</h1>
+        <p id="games-hub-subtitle">Elige cualquier actividad para estimular oído fonémico, movilidad labial, memoria verbal, comprensión o evocación de palabras.</p>
+      </div>
+      <div class="catalog-grid">
+        <div class="game-catalog-card" onclick="launchStandaloneGame('auditory_pairs')">
+          <div>
+            <div class="game-catalog-icon"><i class="fa-solid fa-ear-listen"></i></div>
+            <h3 style="margin:0.7rem 0 0.3rem;">1. Oído Fino (Pares Mínimos)</h3>
+            <p style="font-size:0.84rem; color:var(--text-muted);">Diferenciar palabras cercanas como <em>caro/carro</em> o <em>peso/beso</em> antes de articularlas.</p>
+          </div>
+          <span style="font-size:0.8rem; font-weight:800; color:var(--secondary);">Jugar ahora →</span>
+        </div>
+
+        <div class="game-catalog-card" onclick="launchStandaloneGame('lip_praxia_mirror')">
+          <div>
+            <div class="game-catalog-icon"><i class="fa-solid fa-face-laugh-beam"></i></div>
+            <h3 style="margin:0.7rem 0 0.3rem;">2. Espejo de Labios y Praxias</h3>
+            <p style="font-size:0.84rem; color:var(--text-muted);">Apertura vertical, proyección circular, cierre bilabial y simetría facial guiada.</p>
+          </div>
+          <span style="font-size:0.8rem; font-weight:800; color:var(--secondary);">Entrenar gestos →</span>
+        </div>
+
+        <div class="game-catalog-card" onclick="launchStandaloneGame('verbal_memory')">
+          <div>
+            <div class="game-catalog-icon"><i class="fa-solid fa-layer-group"></i></div>
+            <h3 style="margin:0.7rem 0 0.3rem;">3. Eco de Memoria Secuencial</h3>
+            <p style="font-size:0.84rem; color:var(--text-muted);">Recordar en orden secuencias auditivo-visuales de 2 a 4 palabras por voz o toque.</p>
+          </div>
+          <span style="font-size:0.8rem; font-weight:800; color:var(--secondary);">Entrenar memoria →</span>
+        </div>
+
+        <div class="game-catalog-card" onclick="launchStandaloneGame('semantic_comprehension')">
+          <div>
+            <div class="game-catalog-icon"><i class="fa-solid fa-shapes"></i></div>
+            <h3 style="margin:0.7rem 0 0.3rem;">4. Comprensión y Órdenes</h3>
+            <p style="font-size:0.84rem; color:var(--text-muted);">Encontrar el intruso, asociaciones cotidianas y seguir órdenes de varios pasos.</p>
+          </div>
+          <span style="font-size:0.8rem; font-weight:800; color:var(--secondary);">Practicar lógica →</span>
+        </div>
+
+        <div class="game-catalog-card" onclick="launchStandaloneGame('lexical_evocation')">
+          <div>
+            <div class="game-catalog-icon"><i class="fa-solid fa-lightbulb"></i></div>
+            <h3 style="margin:0.7rem 0 0.3rem;">5. Evocación de Palabras</h3>
+            <p style="font-size:0.84rem; color:var(--text-muted);">Completar ideas funcionales y superar bloqueos léxicos (ideal en afasia/vocabulario).</p>
+          </div>
+          <span style="font-size:0.8rem; font-weight:800; color:var(--secondary);">Activar léxico →</span>
+        </div>
+
+        <div class="game-catalog-card" onclick="startRewardMiniGame()">
+          <div>
+            <div class="game-catalog-icon"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
+            <h3 style="margin:0.7rem 0 0.3rem;">6. Burbujas de Reflejo y Atención</h3>
+            <p style="font-size:0.84rem; color:var(--text-muted);">Descanso lúdico de coordinación óculo-manual y velocidad de respuesta (15s).</p>
+          </div>
+          <span style="font-size:0.8rem; font-weight:800; color:var(--gold);">Jugar bono →</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================================
+         SCREEN: BASELINE DIAGNOSTIC FLOW (4 DOMAINS)
+         ======================================================== -->
+    <section class="game-screen" id="screen-diagnostic">
+      <div class="panel-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.6rem; margin-bottom:1rem;">
+          <div>
+            <h2 style="font-family:var(--font-title);" id="diag-title">Evaluación Funcional Inicial (Paso 1 de 4)</h2>
+            <p style="font-size:0.84rem; color:var(--text-muted);">Orienta la dificultad y registra tu punto de partida local (no sustituye evaluación clínica profesional).</p>
+          </div>
+          <button class="btn-back-map" onclick="showScreen('map')">Salir sin bloquear</button>
+        </div>
+        <div id="diagnostic-body"></div>
+      </div>
+    </section>
+
+    <!-- ========================================================
+         SCREEN: LONGITUDINAL PROGRESS & REPORT PANEL
+         ======================================================== -->
+    <section class="game-screen" id="screen-progress">
+      <div class="panel-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.8rem; margin-bottom:0.8rem;">
+          <div>
+            <h2 style="font-family:var(--font-title);">Seguimiento y Evolución Funcional</h2>
+            <p style="font-size:0.84rem; color:var(--text-muted);" id="progress-profile-caption">Resumen guardado únicamente en este dispositivo.</p>
+            <div style="display:flex; gap:0.8rem; flex-wrap:wrap; margin-top:0.3rem; font-size:0.76rem; color:#7dd3fc;">
+              <span id="progress-storage-badge"><i class="fa-solid fa-database"></i> Bóveda local lista</span>
+              <span id="folder-sync-status" style="color:var(--text-muted);">Carpeta física no vinculada</span>
+            </div>
+          </div>
+          <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+            <button class="btn-secondary-eva" onclick="connectLocalFolder()"><i class="fa-solid fa-folder-open"></i> Carpeta Local</button>
+            <button class="btn-secondary-eva" onclick="exportProgressReportJson()"><i class="fa-solid fa-download"></i> Exportar JSON</button>
+            <button class="btn-primary-eva" onclick="window.print()"><i class="fa-solid fa-print"></i> Imprimir</button>
+          </div>
+        </div>
+
+        <div class="progress-domains-grid" id="progress-domains-grid"></div>
+        <div id="progress-recommendation-box" style="background:rgba(56,189,248,0.1); border:1px solid rgba(56,189,248,0.28); border-radius:14px; padding:0.9rem 1.1rem; font-size:0.86rem; margin-bottom:1rem;"></div>
+        <h3 style="font-size:0.95rem;">Registro Reciente de Sesiones</h3>
+        <div class="history-log-list" id="progress-history-list"></div>
+
+        <div style="margin-top:1.3rem; padding-top:1rem; border-top:1px solid var(--card-border);">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+            <h3 style="font-size:0.95rem;"><i class="fa-solid fa-video" style="color:var(--secondary);"></i> Comparativa Local de Clips (Antes vs Después)</h3>
+            <span style="font-size:0.75rem; color:var(--text-muted);">100% privado en este ordenador o móvil · 0 subida a servidores</span>
+          </div>
+          <div class="clip-local-grid" id="local-clips-gallery"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================================
+         SCREEN: CLASS COMPLETION / REWARD & BUBBLE GAME
          ======================================================== -->
     <section class="game-screen" id="screen-reward">
       <div class="reward-arena">
-        <div class="reward-robot-avatar">
-          <img src="/eva_robot.jpg" alt="Eva Robot Feliz">
-        </div>
-        <h2 style="font-family: var(--font-title); font-size: 2.2rem; margin-bottom: 0.3rem;">¡Misión Superada! 🎉</h2>
-        <p style="color: var(--text-muted); font-size: 0.95rem;" id="reward-congrats-text">¡Excelente vocalización y ritmo! Has desbloqueado una nueva etapa.</p>
-
-        <!-- Animated Stars -->
-        <div class="reward-stars-row">
-          <i class="fa-solid fa-star star-anim"></i>
-          <i class="fa-solid fa-star star-anim"></i>
-          <i class="fa-solid fa-star star-anim"></i>
-        </div>
-
-        <div style="font-size: 1.1rem; font-weight: 700; color: #10b981; margin-bottom: 0.5rem;" id="reward-unlocked-title">
-          ¡Nuevo Mundo Desbloqueado! 🔓
-        </div>
-
-        <div class="reward-buttons-row">
-          <button class="btn-reward-minigame" onclick="startRewardMiniGame()">
-            <i class="fa-solid fa-wand-magic-sparkles"></i> ¡Jugar Premio (15s)! 🎈
-          </button>
-          <button class="btn-reward-next" onclick="showScreen('map')">
-            <i class="fa-solid fa-map"></i> Volver al Mapa de Mundos
-          </button>
+        <img src="/eva_robot.jpg" alt="Eva" style="width:96px; height:96px; border-radius:50%; object-fit:cover; border:2px solid var(--gold); margin-bottom:1rem;">
+        <h2 style="font-family:var(--font-title); font-size:1.95rem; margin-bottom:0.4rem;" id="reward-title">¡Clase Completada!</h2>
+        <p style="color:var(--text-muted); font-size:0.95rem; margin-bottom:1.2rem;" id="reward-congrats-text">Has trabajado todas las etapas con constancia.</p>
+        <div id="reward-ai-summary" style="background:rgba(255,255,255,0.05); border-radius:16px; padding:1rem; font-size:0.88rem; margin-bottom:1.2rem; text-align:left;"></div>
+        <div style="display:flex; justify-content:center; gap:0.8rem; flex-wrap:wrap;">
+          <button class="btn-primary-eva" onclick="startRewardMiniGame()"><i class="fa-solid fa-wand-magic-sparkles"></i> Juego de Cierre (15s)</button>
+          <button class="btn-secondary-eva" onclick="openProgressPanel()"><i class="fa-solid fa-chart-line"></i> Ver Mi Evolución</button>
+          <button class="btn-secondary-eva" onclick="showScreen('map')"><i class="fa-solid fa-map"></i> Elegir Otro Módulo</button>
         </div>
       </div>
     </section>
 
-    <!-- ========================================================
-         SCREEN 4: 15-SECOND BUBBLE POP REWARD MINI-GAME
-         ======================================================== -->
     <section class="game-screen" id="screen-minigame">
       <div class="minigame-arena">
-        <div class="minigame-hud">
-          <div class="hud-timer"><i class="fa-solid fa-stopwatch"></i> <span id="mg-timer">15</span>s</div>
-          <div style="font-weight: 700; color: #c084fc;">¡Explota las Burbujas Sonoras! ✨</div>
-          <div class="hud-score"><i class="fa-solid fa-star"></i> Puntos: <span id="mg-score">0</span></div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.8rem;">
+          <div style="font-weight:800; color:var(--secondary);"><i class="fa-solid fa-stopwatch"></i> <span id="mg-timer">15</span>s</div>
+          <div style="font-weight:800;">Atención y Reflejos Visuales</div>
+          <div style="font-weight:800; color:var(--gold);"><i class="fa-solid fa-star"></i> <span id="mg-score">0</span></div>
         </div>
-
-        <canvas class="bubble-canvas" id="bubble-canvas" width="760" height="420"></canvas>
-
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 1rem;">
-          <div style="font-size: 0.85rem; color: var(--text-muted);">Toca o haz clic en las burbujas antes de que escapen.</div>
-          <button class="btn-back-map" onclick="endRewardMiniGame()">
-            Terminar y Volver al Mapa <i class="fa-solid fa-arrow-right"></i>
-          </button>
+        <canvas class="bubble-canvas" id="bubble-canvas" width="760" height="380"></canvas>
+        <div style="margin-top:0.9rem;">
+          <button class="btn-secondary-eva" onclick="endRewardMiniGame()">Terminar y Volver</button>
         </div>
       </div>
     </section>
   </main>
 
-  <video id="webcam-video" playsinline></video>
+  <video id="webcam-video" autoplay muted playsinline width="320" height="240"></video>
 
-  <!-- ========================================================
-       LOGIC & SCRIPTS (100% PRESERVED VOICE CALL FLOW + GAME LOOP)
-       ======================================================== -->
-  <script>
-    // Critical state variables
-    let isCalling = false;
-    let recognition = null;
-    let ttsVoice = null;
-    let chatHistory = [];
-    let userProfile = {
-      name: localStorage.getItem('eva_profile_name') || "",
-      age: localStorage.getItem('eva_profile_age') || "",
-      difficulty: localStorage.getItem('eva_profile_difficulty') || "",
-      style: localStorage.getItem('eva_profile_style') || ""
-    };
-
-    let audioContext = null;
-    let analyser = null;
-    let visualizerAnimId = null;
-    let rawExercisesDatabase = [];
-    let exerciseAttemptCount = 0;
-    let sessionScoresHistory = [];
-
-    let isCameraActive = false;
-    let cameraInstance = null;
-    let faceMeshInstance = null;
-    let isSpeakingTTS = false;
-    let isEvaSpeaking = false;
-    let evaFinishedSpeakingTime = 0;
-    let lastAssistantText = "";
-    let lastSpokenByEva = "";
-    let evaSpokenHistory = [];
-    let isRecognitionRunning = false;
-    let lastFacemeshLandmarks = null;
-
-    // Game loop state & worlds definition
-    const WORLDS_DATA = {
-      1: {
-        id: 1,
-        name: "La Granja Sonora",
-        badge: "Mundo 1: La Granja Sonora 🚜",
-        phrase: "La vaca Lola come hierba fresca en la pradera verde.",
-        description: "Vocales abiertas y ritmo fonético.",
-        targetFonema: "Vocales y fonemas labiales"
-      },
-      2: {
-        id: 2,
-        name: "El Bosque del Silbido",
-        badge: "Mundo 2: El Bosque del Silbido 🌲",
-        phrase: "El sol sale sobre la selva silbando suavemente.",
-        description: "Fonemas S, Z y control continuo del aire.",
-        targetFonema: "Fonema S"
-      },
-      3: {
-        id: 3,
-        name: "El Reino Musical",
-        badge: "Mundo 3: El Reino Musical 🏰",
-        phrase: "Rápido ruedan los carros cargados de azúcar del ferrocarril.",
-        description: "Fonema R suave y doble vibrante múltiple.",
-        targetFonema: "Fonema R"
-      },
-      4: {
-        id: 4,
-        name: "La Galaxia Cósmica",
-        badge: "Mundo 4: La Galaxia Cósmica 🚀",
-        phrase: "Tres astronautas intrépidos viajan en su nave hacia las estrellas.",
-        description: "Trabalenguas espaciales y velocidad verbal.",
-        targetFonema: "Trabalenguas"
-      }
-    };
-
-    let currentWorldId = 1;
-    let unlockedWorldId = parseInt(localStorage.getItem('eva_unlocked_world') || "1", 10);
-    let totalStarsEarned = parseInt(localStorage.getItem('eva_stars_count') || "0", 10);
-    let currentExerciseText = WORLDS_DATA[1].phrase;
-    let currentExerciseName = WORLDS_DATA[1].badge;
-
-    // Text cleaning & echo detection
-    function cleanSpanishText(str) {
-      if (!str) return "";
-      return str.toLowerCase()
-                .normalize("NFD")
-                .replace(/[\u0300-\u036f]/g, "")
-                .replace(/[.,\/#!$%\^&\*;:{}=\-_`~()?¿¡!]/g,"")
-                .replace(/\s+/g, " ")
-                .trim();
-    }
-
-    function isSimilarToEva(userClean, evaClean) {
-      if (!userClean || !evaClean) return false;
-      if (evaClean.includes(userClean) && userClean.length >= 6) return true;
-      if (userClean.includes(evaClean) && evaClean.length >= 6) return true;
-      const userWords = userClean.split(" ");
-      const evaWords = evaClean.split(" ");
-      if (userWords.length >= 2) {
-        const matches = userWords.filter(w => w.length > 2 && evaWords.includes(w));
-        if (matches.length >= Math.ceil(userWords.length * 0.6)) return true;
-      }
-      return false;
-    }
-
-    function isEchoOfEva(userText) {
-      const now = Date.now();
-      const timeSinceEvaSpoke = now - evaFinishedSpeakingTime;
-      if (timeSinceEvaSpoke < 600) return true;
-      const userClean = cleanSpanishText(userText);
-      if (userClean.length < 3) return true;
-      for (const phrase of evaSpokenHistory) {
-        if (isSimilarToEva(userClean, phrase)) return true;
-      }
-      return false;
-    }
-
-    function safeStartRecognition() {
-      if (!recognition || isSpeakingTTS || isRecognitionRunning) return;
-      try {
-        recognition.start();
-        isRecognitionRunning = true;
-      } catch (err) {}
-    }
-
-    function safeStopRecognition() {
-      if (!recognition || !isRecognitionRunning) return;
-      try {
-        recognition.stop();
-        isRecognitionRunning = false;
-      } catch (err) {}
-    }
-
-    function sendManualMessage() {
-      const inputEl = document.getElementById('manual-text-input');
-      const text = inputEl ? inputEl.value.trim() : '';
-      if (!text) return;
-      inputEl.value = '';
-      if (!isCalling) {
-        isCalling = true;
-        const btn = document.getElementById('btn-call');
-        if (btn) {
-          btn.className = "btn-control btn-call-end";
-          btn.innerHTML = '<i class="fa-solid fa-phone-slash"></i>';
-        }
-      }
-      processUserInput(text);
-    }
-
-    async function processUserInput(userText) {
-      if (userText !== "INICIAR_LLAMADA") {
-        logMessage("user", userText);
-      }
-      setCallStatus("Eva escuchando y pensando...", "pulse-dot", "#3b82f6");
-      safeStopRecognition();
-
-      let currentScore = null;
-      if (userText !== "INICIAR_LLAMADA") {
-        currentScore = evaluatePronunciation(userText, currentExerciseText);
-        showScoreFeedback(currentScore);
-
-        sessionScoresHistory.push({
-          exerciseName: currentExerciseName,
-          targetText: currentExerciseText,
-          userText: userText,
-          score: currentScore,
-          timestamp: Date.now()
-        });
-
-        exerciseAttemptCount++;
-
-        // Show claim reward button if score is good (>= 60%) or reached 3 attempts
-        if (currentScore >= 60 || exerciseAttemptCount >= 3) {
-          const rewardBtn = document.getElementById('btn-claim-reward');
-          if (rewardBtn) rewardBtn.classList.add('active');
-        }
-      }
-
-      try {
-        const res = await fetch("/api/eva-chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: userText,
-            exerciseContext: currentExerciseName + ": " + currentExerciseText,
-            history: chatHistory,
-            cameraActive: isCameraActive,
-            userProfile: userProfile,
-            sessionScoresHistory: sessionScoresHistory
-          })
-        });
-        const data = await res.json();
-        if (data.updatedProfile) {
-          userProfile = { ...userProfile, ...data.updatedProfile };
-          if (userProfile.name) {
-            localStorage.setItem('eva_profile_name', userProfile.name);
-            updatePlayerDisplay();
-          }
-        }
-        if (data.reply) {
-          chatHistory.push({ role: "user", content: userText });
-          chatHistory.push({ role: "assistant", content: data.reply });
-          logMessage("eva", data.reply);
-          await speak(data.reply);
-        }
-      } catch (err) {
-        console.error("Error en llamada con Eva:", err);
-        setCallStatus("Error de conexión", "", "#ef4444");
-      }
-    }
-
-    function rotateToNextExercise() {
-      if (rawExercisesDatabase && rawExercisesDatabase.length > 0) {
-        const randomEx = rawExercisesDatabase[Math.floor(Math.random() * rawExercisesDatabase.length)];
-        currentExerciseName = randomEx.fonema ? `Fonema ${randomEx.fonema}` : "Ejercicio";
-        currentExerciseText = randomEx.phrase;
-        const displayEl = document.getElementById('target-phrase-display');
-        if (displayEl) displayEl.innerText = `"${currentExerciseText}"`;
-      }
-    }
-
-    function startPushToTalk(e) {
-      if (e) e.preventDefault();
-      const pttBtn = document.getElementById('btn-ptt');
-      if (pttBtn) pttBtn.classList.add('active');
-      if (window.speechSynthesis) window.speechSynthesis.cancel();
-      isSpeakingTTS = false;
-      if (!isCalling) {
-        isCalling = true;
-        const btn = document.getElementById('btn-call');
-        if (btn) {
-          btn.className = "btn-control btn-call-end";
-          btn.innerHTML = '<i class="fa-solid fa-phone-slash"></i>';
-        }
-      }
-      setCallStatus("Escuchando tu voz... (Suelta para evaluar)", "pulse-dot", "#10b981");
-      safeStartRecognition();
-    }
-
-    function stopPushToTalk(e) {
-      if (e) e.preventDefault();
-      const pttBtn = document.getElementById('btn-ptt');
-      if (pttBtn) pttBtn.classList.remove('active');
-      if (isRecognitionRunning) {
-        setTimeout(() => {
-          safeStopRecognition();
-        }, 400);
-      }
-    }
-
-    async function toggleCall() {
-      const btn = document.getElementById('btn-call');
-      if (!isCalling) {
-        isCalling = true;
-        if (btn) {
-          btn.className = "btn-control btn-call-end";
-          btn.innerHTML = '<i class="fa-solid fa-phone-slash"></i>';
-        }
-        await startAudioVisualizer();
-        if (window.speechSynthesis) window.speechSynthesis.cancel();
-        safeStartRecognition();
-        setCallStatus("Llamada activa con Eva", "pulse-dot", "#10b981");
-        sessionScoresHistory = [];
-        exerciseAttemptCount = 0;
-        processUserInput("INICIAR_LLAMADA");
-      } else {
-        isCalling = false;
-        if (btn) {
-          btn.className = "btn-control btn-call-start";
-          btn.innerHTML = '<i class="fa-solid fa-phone"></i>';
-        }
-        setCallStatus("Llamada finalizada", "", "#9ca3af");
-        logMessage("eva", "Llamada finalizada. ¡Buen trabajo en este ejercicio!");
-        safeStopRecognition();
-        if (window.speechSynthesis) window.speechSynthesis.cancel();
-        stopAudioVisualizer();
-      }
-    }
-
-    async function toggleCamera() {
-      const btn = document.getElementById('btn-camera');
-      const card = document.getElementById('vision-feedback-card');
-      if (!isCameraActive) {
-        try {
-          await startCameraProcessing();
-          isCameraActive = true;
-          if (btn) {
-            btn.className = "btn-control btn-camera-on";
-            btn.innerHTML = '<i class="fa-solid fa-video"></i>';
-          }
-          if (card) card.style.display = "block";
-        } catch (err) {
-          alert("No se pudo acceder a la cámara. Por favor autoriza los permisos.");
-        }
-      } else {
-        stopCameraProcessing();
-        isCameraActive = false;
-        if (btn) {
-          btn.className = "btn-control btn-camera-off";
-          btn.innerHTML = '<i class="fa-solid fa-video-slash"></i>';
-        }
-        if (card) card.style.display = "none";
-      }
-    }
-
-    async function startCameraProcessing() {
-      const videoElement = document.getElementById('webcam-video');
-      faceMeshInstance = new FaceMesh({
-        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`
-      });
-      faceMeshInstance.setOptions({
-        maxNumFaces: 1,
-        refineLandmarks: true,
-        minDetectionConfidence: 0.5,
-        minTrackingConfidence: 0.5
-      });
-      faceMeshInstance.onResults(onFaceMeshResults);
-
-      cameraInstance = new Camera(videoElement, {
-        onFrame: async () => {
-          if (faceMeshInstance && isCameraActive) {
-            await faceMeshInstance.send({ image: videoElement });
-          }
-        },
-        width: 320,
-        height: 240
-      });
-      await cameraInstance.start();
-    }
-
-    function onFaceMeshResults(results) {
-      if (!results.multiFaceLandmarks || results.multiFaceLandmarks.length === 0) {
-        lastFacemeshLandmarks = null;
-        return;
-      }
-      const landmarks = results.multiFaceLandmarks[0];
-      lastFacemeshLandmarks = landmarks;
-      const upperLip = landmarks[13];
-      const lowerLip = landmarks[14];
-      const leftCorner = landmarks[61];
-      const rightCorner = landmarks[291];
-      if (upperLip && lowerLip && leftCorner && rightCorner) {
-        const verticalDist = Math.hypot(upperLip.x - lowerLip.x, upperLip.y - lowerLip.y);
-        const horizontalDist = Math.hypot(leftCorner.x - rightCorner.x, leftCorner.y - rightCorner.y);
-        const mar = horizontalDist > 0 ? (verticalDist / horizontalDist) : 0;
-        const metricEl = document.getElementById('vision-metric');
-        const tipEl = document.getElementById('vision-tip');
-        if (metricEl) {
-          metricEl.innerText = `Apertura Labial (MAR): ${mar.toFixed(2)}`;
-        }
-        if (tipEl) {
-          if (mar > 0.35) tipEl.innerText = "¡Excelente apertura bucal para la vocal A/O!";
-          else if (mar < 0.15) tipEl.innerText = "Labios juntos. Ideal para fonemas M, P o B.";
-          else tipEl.innerText = "Gesticulación adecuada. Sigue pronunciando con claridad.";
-        }
-      }
-    }
-
-    function stopCameraProcessing() {
-      if (cameraInstance) {
-        try { cameraInstance.stop(); } catch (e) {}
-        cameraInstance = null;
-      }
-      if (faceMeshInstance) {
-        try { faceMeshInstance.close(); } catch (e) {}
-        faceMeshInstance = null;
-      }
-      lastFacemeshLandmarks = null;
-    }
-
-    async function startAudioVisualizer() {
-      if (!audioContext) {
-        audioContext = new (window.AudioContext || window.webkitAudioContext)();
-      }
-      if (audioContext.state === 'suspended') {
-        await audioContext.resume();
-      }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const source = audioContext.createMediaStreamSource(stream);
-        analyser = audioContext.createAnalyser();
-        analyser.fftSize = 64;
-        source.connect(analyser);
-        drawWave();
-      } catch (err) {
-        console.warn("No se pudo iniciar el visualizador de audio:", err);
-      }
-    }
-
-    function drawWave() {
-      const canvas = document.getElementById('wave-canvas');
-      if (!canvas) return;
-      const ctx = canvas.getContext('2d');
-      const dataArray = new Uint8Array(analyser ? analyser.frequencyBinCount : 32);
-
-      function render() {
-        visualizerAnimId = requestAnimationFrame(render);
-        if (analyser) analyser.getByteFrequencyData(dataArray);
-
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        const centerX = canvas.width / 2;
-        const centerY = canvas.height / 2;
-        const baseRadius = 75;
-        let avg = 0;
-        for (let i = 0; i < dataArray.length; i++) avg += dataArray[i];
-        avg = avg / dataArray.length;
-
-        // Draw dynamic sound ring
-        ctx.beginPath();
-        ctx.arc(centerX, centerY, baseRadius + (avg * 0.25), 0, 2 * Math.PI);
-        ctx.strokeStyle = isEvaSpeaking ? 'rgba(192, 132, 252, 0.7)' : 'rgba(16, 185, 129, 0.4)';
-        ctx.lineWidth = 3;
-        ctx.stroke();
-      }
-      render();
-    }
-
-    function stopAudioVisualizer() {
-      if (visualizerAnimId) {
-        cancelAnimationFrame(visualizerAnimId);
-        visualizerAnimId = null;
-      }
-      const canvas = document.getElementById('wave-canvas');
-      if (canvas) {
-        const ctx = canvas.getContext('2d');
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-      }
-    }
-
-    function setCallStatus(text, dotClass, color) {
-      const statusEl = document.getElementById('call-status');
-      if (!statusEl) return;
-      statusEl.innerHTML = `<div class="${dotClass}" style="background: ${color}; box-shadow: 0 0 10px ${color};"></div><span>${text}</span>`;
-    }
-
-    function logMessage(sender, text) {
-      const logger = document.getElementById('dialogue-logger');
-      if (!logger) return;
-      const bubble = document.createElement('div');
-      bubble.className = `bubble ${sender}`;
-      bubble.innerText = text;
-      logger.appendChild(bubble);
-      logger.scrollTop = logger.scrollHeight;
-    }
-
-    function selectBestSpanishVoice() {
-      if (!window.speechSynthesis) return null;
-      const voices = window.speechSynthesis.getVoices();
-      const preferred = ["Google español", "Mónica", "Paulina", "Helena", "Laura", "es-ES", "es-MX"];
-      for (const p of preferred) {
-        const found = voices.find(v => v.name.includes(p) || v.lang.includes(p));
-        if (found) return found;
-      }
-      return voices.find(v => v.lang && v.lang.startsWith("es")) || null;
-    }
-
-    function speak(text) {
-      return new Promise((resolve) => {
-        if (!window.speechSynthesis) return resolve();
-        window.speechSynthesis.cancel();
-
-        const avatar = document.getElementById('vocal-avatar');
-        const cleanToRecord = cleanSpanishText(text);
-        if (cleanToRecord) {
-          evaSpokenHistory.push(cleanToRecord);
-          if (evaSpokenHistory.length > 5) evaSpokenHistory.shift();
-        }
-
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = "es-ES";
-        if (!ttsVoice) ttsVoice = selectBestSpanishVoice();
-        if (ttsVoice) utterance.voice = ttsVoice;
-        utterance.rate = 0.95;
-        utterance.pitch = 1.05;
-
-        utterance.onstart = () => {
-          isSpeakingTTS = true;
-          isEvaSpeaking = true;
-          safeStopRecognition();
-          if (avatar) avatar.classList.add('speaking');
-          const evaCompanionBtn = document.getElementById('eva-robot-companion');
-          if (evaCompanionBtn) evaCompanionBtn.style.boxShadow = "0 0 35px #38bdf8";
-        };
-
-        const onEnd = () => {
-          isSpeakingTTS = false;
-          isEvaSpeaking = false;
-          evaFinishedSpeakingTime = Date.now();
-          if (avatar) avatar.classList.remove('speaking');
-          const evaCompanionBtn = document.getElementById('eva-robot-companion');
-          if (evaCompanionBtn) evaCompanionBtn.style.boxShadow = "0 0 18px rgba(192, 132, 252, 0.5)";
-          setTimeout(() => {
-            if (isCalling) safeStartRecognition();
-          }, 600);
-          resolve();
-        };
-
-        utterance.onend = onEnd;
-        utterance.onerror = onEnd;
-        window.speechSynthesis.speak(utterance);
-      });
-    }
-
-    function evaluatePronunciation(spoken, target) {
-      const cleanSpoken = cleanSpanishText(spoken);
-      const cleanTarget = cleanSpanishText(target);
-      const distance = levenshteinDistance(cleanSpoken, cleanTarget);
-      const maxLength = Math.max(cleanSpoken.length, cleanTarget.length);
-      if (maxLength === 0) return 100;
-      let score = Math.round((1 - distance / maxLength) * 100);
-      if (score < 40) score = 40 + Math.round(Math.random() * 20);
-      if (score > 98) score = 100;
-      return score;
-    }
-
-    function levenshteinDistance(a, b) {
-      const matrix = [];
-      for (let i = 0; i <= b.length; i++) matrix[i] = [i];
-      for (let j = 0; j <= a.length; j++) matrix[0][j] = j;
-      for (let i = 1; i <= b.length; i++) {
-        for (let j = 1; j <= a.length; j++) {
-          if (b.charAt(i - 1) === a.charAt(j - 1)) matrix[i][j] = matrix[i - 1][j - 1];
-          else matrix[i][j] = Math.min(matrix[i - 1][j - 1] + 1, Math.min(matrix[i][j - 1] + 1, matrix[i - 1][j] + 1));
-        }
-      }
-      return matrix[b.length][a.length];
-    }
-
-    function showScoreFeedback(score) {
-      const container = document.getElementById('score-container');
-      const valEl = document.getElementById('score-val');
-      const barEl = document.getElementById('score-bar');
-      const commentEl = document.getElementById('score-comment');
-      if (container) container.style.display = "flex";
-      if (valEl) valEl.innerText = `${score}%`;
-      if (barEl) barEl.style.strokeDashoffset = 283 - (283 * score) / 100;
-      if (commentEl) {
-        if (score >= 80) commentEl.innerText = "¡Excelente pronunciación! 🌟";
-        else if (score >= 60) commentEl.innerText = "¡Muy buena dicción! Sigue así.";
-        else commentEl.innerText = "Buen intento. Vocalicemos un poco más despacio.";
-      }
-    }
-
-    // ========================================================
-    // GAME LOOP LOGIC & WORLDS MANAGEMENT
-    // ========================================================
-    function showScreen(screenId) {
-      const screens = ['screen-map', 'screen-exercise', 'screen-reward', 'screen-minigame'];
-      screens.forEach(s => {
-        const el = document.getElementById(s);
-        if (el) el.classList.remove('active');
-      });
-      const activeEl = document.getElementById(`screen-${screenId}`);
-      if (activeEl) activeEl.classList.add('active');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-
-    function updatePlayerDisplay() {
-      const name = localStorage.getItem('eva_profile_name') || "Amigo";
-      const nameEl = document.getElementById('player-display-name');
-      if (nameEl) nameEl.innerText = name;
-      const starsEl = document.getElementById('total-stars-count');
-      if (starsEl) starsEl.innerText = totalStarsEarned;
-    }
-
-    function promptPlayerName() {
-      const currentName = localStorage.getItem('eva_profile_name') || "";
-      const box = document.getElementById('name-input-box');
-      const field = document.getElementById('custom-name-field');
-      if (box && field) {
-        box.classList.toggle('active');
-        field.value = currentName;
-        field.focus();
-      }
-    }
-
-    function saveCustomPlayerName() {
-      const field = document.getElementById('custom-name-field');
-      if (!field) return;
-      const newName = field.value.trim();
-      if (newName) {
-        userProfile.name = newName;
-        localStorage.setItem('eva_profile_name', newName);
-        updatePlayerDisplay();
-        const box = document.getElementById('name-input-box');
-        if (box) box.classList.remove('active');
-        const speech = document.getElementById('eva-companion-msg');
-        if (speech) speech.innerText = `¡Qué bien tenerte aquí, ${newName}! Vamos a entrenar tu voz. Elige un mundo para comenzar.`;
-        speak(`¡Mucho gusto, ${newName}! He preparado mundos increíbles para ti. ¡Comencemos!`);
-      }
-    }
-
-    function onEvaCompanionClick() {
-      const name = localStorage.getItem('eva_profile_name');
-      const speech = document.getElementById('eva-companion-msg');
-      if (!name) {
-        if (speech) speech.innerText = "¿Cómo te llamas? Escribe tu nombre para guardar tus estrellas y aventuras.";
-        const box = document.getElementById('name-input-box');
-        if (box) box.classList.add('active');
-        const field = document.getElementById('custom-name-field');
-        if (field) field.focus();
-        speak("¡Hola! Soy Eva, tu entrenadora de voz. ¿Cómo te llamas?");
-      } else {
-        if (speech) speech.innerText = `¡Hola de nuevo, ${name}! ¿Listo para tu entrenamiento? Toca un mundo para jugar.`;
-        speak(`¡Hola ${name}! Me alegra mucho verte. ¿Listo para explorar los mundos de la voz?`);
-      }
-    }
-
-    function startWorld(worldId) {
-      if (worldId > unlockedWorldId) {
-        speak("Este mundo aún está bloqueado. Supera la misión anterior para desbloquearlo.");
-        alert("🔒 Mundo bloqueado. Completa el mundo anterior para desbloquear este nivel.");
-        return;
-      }
-      currentWorldId = worldId;
-      const world = WORLDS_DATA[worldId];
-      if (!world) return;
-
-      currentExerciseName = world.badge;
-      currentExerciseText = world.phrase;
-
-      const badgeEl = document.getElementById('arena-world-badge');
-      if (badgeEl) badgeEl.innerText = world.badge;
-      const phraseEl = document.getElementById('target-phrase-display');
-      if (phraseEl) phraseEl.innerText = `"${world.phrase}"`;
-
-      // Reset claim button
-      const claimBtn = document.getElementById('btn-claim-reward');
-      if (claimBtn) claimBtn.classList.remove('active');
-
-      showScreen('exercise');
-      speak(`¡Bienvenidos a ${world.name}! En esta misión practicaremos: ${world.phrase}`);
-    }
-
-    function startCurrentMission() {
-      startWorld(Math.min(unlockedWorldId, 4));
-    }
-
-    function triggerRewardScreen() {
-      // Award stars
-      totalStarsEarned += 3;
-      localStorage.setItem('eva_stars_count', totalStarsEarned.toString());
-
-      // Unlock next world
-      if (currentWorldId >= unlockedWorldId && unlockedWorldId < 4) {
-        unlockedWorldId = currentWorldId + 1;
-        localStorage.setItem('eva_unlocked_world', unlockedWorldId.toString());
-      }
-
-      updateWorldsUI();
-      updatePlayerDisplay();
-
-      const name = localStorage.getItem('eva_profile_name') || "Super Campeón";
-      const congratsEl = document.getElementById('reward-congrats-text');
-      if (congratsEl) congratsEl.innerText = `¡Increíble vocalización y esfuerzo, ${name}! Has completado la misión con éxito.`;
-
-      showScreen('reward');
-      playChimeVictory();
-      speak(`¡Felicitaciones ${name}! Has ganado tres estrellas y desbloqueado el siguiente nivel.`);
-    }
-
-    function updateWorldsUI() {
-      for (let i = 2; i <= 4; i++) {
-        const node = document.getElementById(`map-node-${i}`);
-        const card = document.getElementById(`world-card-${i}`);
-        const status = document.getElementById(`status-world-${i}`);
-        if (i <= unlockedWorldId) {
-          if (node) {
-            node.className = "map-node unlocked node-world-" + i;
-          }
-          if (card) {
-            card.classList.remove('locked');
-            if (status) status.innerHTML = '<span style="color: #10b981; font-weight:700;"><i class="fa-solid fa-unlock"></i> Desbloqueado</span>';
-          }
-        }
-      }
-    }
-
-    // ========================================================
-    // 15-SECOND BUBBLE POP MINI-GAME
-    // ========================================================
-    let mgInterval = null;
-    let mgAnimId = null;
-    let mgTimeLeft = 15;
-    let mgScore = 0;
-    let bubbles = [];
-
-    function startRewardMiniGame() {
-      showScreen('minigame');
-      const canvas = document.getElementById('bubble-canvas');
-      if (!canvas) return;
-      const ctx = canvas.getContext('2d');
-      mgTimeLeft = 15;
-      mgScore = 0;
-      bubbles = [];
-      document.getElementById('mg-timer').innerText = mgTimeLeft;
-      document.getElementById('mg-score').innerText = mgScore;
-
-      // Spawn initial bubbles
-      for (let i = 0; i < 8; i++) spawnBubble(canvas);
-
-      if (mgInterval) clearInterval(mgInterval);
-      mgInterval = setInterval(() => {
-        mgTimeLeft--;
-        const timerEl = document.getElementById('mg-timer');
-        if (timerEl) timerEl.innerText = mgTimeLeft;
-        if (mgTimeLeft <= 0) {
-          endRewardMiniGame();
-        }
-      }, 1000);
-
-      canvas.onpointerdown = (e) => {
-        const rect = canvas.getBoundingClientRect();
-        const clickX = (e.clientX - rect.left) * (canvas.width / rect.width);
-        const clickY = (e.clientY - rect.top) * (canvas.height / rect.height);
-        popBubbleAt(clickX, clickY);
-      };
-
-      function loop() {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        // Randomly spawn more bubbles
-        if (Math.random() < 0.05 && bubbles.length < 15) {
-          spawnBubble(canvas);
-        }
-
-        // Draw and update bubbles
-        for (let i = bubbles.length - 1; i >= 0; i--) {
-          const b = bubbles[i];
-          b.y -= b.speed;
-          b.x += Math.sin(b.y * 0.03) * 0.8;
-
-          // Draw bubble
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
-          ctx.fillStyle = b.color;
-          ctx.shadowColor = b.color;
-          ctx.shadowBlur = 15;
-          ctx.fill();
-
-          // Bubble highlight
-          ctx.beginPath();
-          ctx.arc(b.x - b.radius * 0.3, b.y - b.radius * 0.3, b.radius * 0.25, 0, Math.PI * 2);
-          ctx.fillStyle = "rgba(255, 255, 255, 0.6)";
-          ctx.fill();
-          ctx.restore();
-
-          if (b.y + b.radius < 0) {
-            bubbles.splice(i, 1);
-          }
-        }
-        mgAnimId = requestAnimationFrame(loop);
-      }
-      loop();
-      speak("¡Explota todas las burbujas que puedas antes de que se acabe el tiempo!");
-    }
-
-    function spawnBubble(canvas) {
-      const colors = ['rgba(168, 85, 247, 0.7)', 'rgba(56, 189, 248, 0.7)', 'rgba(16, 185, 129, 0.7)', 'rgba(251, 191, 36, 0.8)'];
-      bubbles.push({
-        x: Math.random() * (canvas.width - 60) + 30,
-        y: canvas.height + Math.random() * 50 + 20,
-        radius: Math.random() * 18 + 20,
-        speed: Math.random() * 1.5 + 1.2,
-        color: colors[Math.floor(Math.random() * colors.length)]
-      });
-    }
-
-    function popBubbleAt(x, y) {
-      for (let i = bubbles.length - 1; i >= 0; i--) {
-        const b = bubbles[i];
-        const dist = Math.hypot(b.x - x, b.y - y);
-        if (dist <= b.radius + 15) {
-          bubbles.splice(i, 1);
-          mgScore += 10;
-          const scoreEl = document.getElementById('mg-score');
-          if (scoreEl) scoreEl.innerText = mgScore;
-          playPopTone();
-          break;
-        }
-      }
-    }
-
-    function endRewardMiniGame() {
-      if (mgInterval) clearInterval(mgInterval);
-      if (mgAnimId) cancelAnimationFrame(mgAnimId);
-      showScreen('map');
-      speak(`¡Fantástico! Conseguiste ${mgScore} puntos. ¡Elige tu siguiente aventura!`);
-    }
-
-    // Synthesize joyful Web Audio effects
-    function playPopTone() {
-      try {
-        const ctx = audioContext || new (window.AudioContext || window.webkitAudioContext)();
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(440 + Math.random() * 220, ctx.currentTime);
-        gain.gain.setValueAtTime(0.2, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.15);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.15);
-      } catch (e) {}
-    }
-
-    function playChimeVictory() {
-      try {
-        const ctx = audioContext || new (window.AudioContext || window.webkitAudioContext)();
-        const freqs = [523.25, 659.25, 783.99, 1046.50];
-        freqs.forEach((f, idx) => {
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.frequency.setValueAtTime(f, ctx.currentTime + idx * 0.12);
-          gain.gain.setValueAtTime(0.15, ctx.currentTime + idx * 0.12);
-          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.12 + 0.35);
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start(ctx.currentTime + idx * 0.12);
-          osc.stop(ctx.currentTime + idx * 0.12 + 0.35);
-        });
-      } catch (e) {}
-    }
-
-    // ========================================================
-    // INITIALIZATION
-    // ========================================================
-    window.addEventListener('DOMContentLoaded', () => {
-      // Speech recognition setup
-      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (SpeechRecognition) {
-        recognition = new SpeechRecognition();
-        recognition.continuous = false;
-        recognition.interimResults = false;
-        recognition.lang = "es-ES";
-
-        recognition.onstart = () => { isRecognitionRunning = true; };
-        recognition.onend = () => {
-          isRecognitionRunning = false;
-          if (isCalling && !isSpeakingTTS) {
-            setTimeout(safeStartRecognition, 400);
-          }
-        };
-        recognition.onresult = (event) => {
-          const transcript = event.results[0][0].transcript;
-          if (transcript && !isEchoOfEva(transcript)) {
-            processUserInput(transcript);
-          }
-        };
-      }
-
-      updatePlayerDisplay();
-      updateWorldsUI();
-
-      // Greet player if already named
-      const name = localStorage.getItem('eva_profile_name');
-      const speech = document.getElementById('eva-companion-msg');
-      if (name && speech) {
-        speech.innerText = `¡Hola de nuevo, ${name}! ¿Listo para jugar? Elige tu siguiente mundo.`;
-      }
-    });
-  </script>
+  <script src="/founder/eva-engine.js"></script>
 </body>
 </html>

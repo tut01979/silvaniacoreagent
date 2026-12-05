@@ -1,0 +1,29 @@
+{
+  "id": "/founder/eva",
+  "name": "Eva · Silvania Logopedia y Rehabilitación",
+  "short_name": "Eva Logopedia",
+  "description": "Entrenador cognitivo y de habla con privacidad 100% local: lectura labial en tu dispositivo, juegos cognitivos y bóveda local sin nube.",
+  "lang": "es-ES",
+  "dir": "ltr",
+  "start_url": "/founder/eva",
+  "scope": "/founder/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#030712",
+  "theme_color": "#0ea5e9",
+  "categories": ["education", "medical", "accessibility"],
+  "icons": [
+    {
+      "src": "/eva-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/eva-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

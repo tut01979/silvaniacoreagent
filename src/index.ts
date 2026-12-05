@@ -35,7 +35,18 @@ import {
   getYouTubeOAuthCredentials,
 } from "./services/authHelper.js";
 import { checkCourtesyGreeting } from "./services/courtesyHelper.js";
-import { EVA_EXERCISES_DATABASE, EVA_LESSONS } from "./config/evaExercises.js";
+import {
+  EVA_EXERCISES_DATABASE,
+  EVA_LESSONS,
+  getEvaCatalogForMode,
+  type EvaUserMode,
+} from "./config/evaExercises.js";
+import {
+  buildEvaSystemPrompt,
+  evaluateSpeechAndLipAttempt,
+  transcribeEvaAudioBuffer,
+  synthesizeEvaSpeechBuffer,
+} from "./services/eva/evaEngine.js";
 import { clearUserGogCredentials } from "./tools/gogWrapper.js";
 import { configManager } from "./services/configManager.js";
 import { morningRadarService } from "./services/morningRadar.js";
@@ -257,11 +268,12 @@ app.use((req: any, res: any, next: any) => {
   res.setHeader(
     "Content-Security-Policy-Report-Only",
     "default-src 'self'; " +
-    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; " +
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; " +
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; " +
     "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; " +
-    "img-src 'self' data:; " +
-    "worker-src 'self' blob:; " +
+    "img-src 'self' data: blob:; " +
+    "media-src 'self' blob:; " +
+    "worker-src 'self' blob: https://cdn.jsdelivr.net; " +
     "connect-src 'self' https://cdn.jsdelivr.net; " +
     "report-uri /api/security/csp-report;"
   );
@@ -1528,6 +1540,39 @@ app.get("/founder/eva", rateLimiter(60, 60000), (req: any, res: any) => {
   return renderFounderGatedPage(req, res, "Eva Agent (Entorno de Pruebas)", "eva.html");
 });
 
+app.get("/founder/eva-engine.js", rateLimiter(60, 60000), (req: any, res: any) => {
+  if (!isFounderRequestAuthorized(req, res)) {
+    return res.status(401).type("application/javascript").send("// Acceso privado requerido");
+  }
+  const jsPath = path.join(process.cwd(), "founder_views", "eva-engine.js");
+  if (!fs.existsSync(jsPath)) {
+    return res.status(404).type("application/javascript").send("// eva-engine.js no encontrado");
+  }
+  res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+  return res.sendFile(jsPath);
+});
+
+app.get("/founder/eva-manifest.webmanifest", rateLimiter(60, 60000), (_req: any, res: any) => {
+  const manifestPath = path.join(process.cwd(), "founder_views", "eva-manifest.webmanifest");
+  if (!fs.existsSync(manifestPath)) {
+    return res.status(404).json({ error: "eva-manifest.webmanifest no encontrado" });
+  }
+  res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache");
+  return res.sendFile(manifestPath);
+});
+
+app.get("/founder/eva-sw.js", rateLimiter(60, 60000), (_req: any, res: any) => {
+  const swPath = path.join(process.cwd(), "founder_views", "eva-sw.js");
+  if (!fs.existsSync(swPath)) {
+    return res.status(404).type("application/javascript").send("// eva-sw.js no encontrado");
+  }
+  res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+  res.setHeader("Service-Worker-Allowed", "/founder/");
+  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  return res.sendFile(swPath);
+});
+
 app.get("/founder/eva-landing", rateLimiter(60, 60000), (req: any, res: any) => {
   return renderFounderGatedPage(req, res, "Eva Agent Showcase", "eva-landing.html");
 });
@@ -1870,102 +1915,54 @@ app.get("/clientes/hnos-leoncio", rateLimiter(60, 60000), serveTallerLeoncioLand
 app.get("/taller-hnos-leoncio", rateLimiter(60, 60000), serveTallerLeoncioLanding);
 app.use(express.static("public"));
 
-// Endpoint para la interacción conversacional en tiempo real con Eva (Logopedia & Pronunciación)
-app.post("/api/eva-chat", rateLimiter(40, 60000), express.json(), async (req: any, res: any) => {
+// Endpoint para la interacción conversacional en tiempo real con Eva (Infantil + Rehabilitación · 0 Scopes)
+app.post("/api/eva-chat", rateLimiter(45, 60000), express.json(), async (req: any, res: any) => {
   try {
-    const { message, history, exerciseContext, cameraActive, userProfile, sessionScoresHistory, currentMission } = req.body;
+    const {
+      message,
+      history,
+      exerciseContext,
+      cameraActive,
+      userProfile,
+      sessionScoresHistory,
+      currentMission,
+      mode,
+      lipMetrics,
+      lessonStage,
+      activeActivityType,
+      consecutiveSttFailures,
+      diagnosticSummary,
+      evaluateTargetText,
+    } = req.body;
     if (!message) {
       return res.status(400).json({ error: "Falta el mensaje del usuario." });
     }
 
-    const name = userProfile?.name || "";
-    const age = parseInt(userProfile?.age || "0", 10);
-    const difficulty = userProfile?.difficulty || "";
-    const style = userProfile?.style || "";
+    const evaMode: EvaUserMode =
+      mode === "rehab" || userProfile?.mode === "rehab" ? "rehab" : "kids";
 
-    const missionWorld = currentMission?.worldName || "";
-    const missionTitle = currentMission?.missionName || "";
-    const starsCount = currentMission?.starsCount || 0;
-    const badgesEarned = Array.isArray(currentMission?.badges) ? currentMission.badges.join(", ") : "";
-
-    const scoresHistoryText = Array.isArray(sessionScoresHistory) && sessionScoresHistory.length > 0
-      ? sessionScoresHistory.map((h: any) => `- Ejercicio: "${h.exerciseName}" | Frase modelo: "${h.targetText}" | Lo que dijo: "${h.userText}" | Precisión real: ${h.score}%`).join("\n")
-      : "Ninguno en esta sesión.";
-
-    const systemPrompt = `Eres Eva, una entrenadora de voz y logopeda inteligente de Silvania.ai. Tu objetivo es interactuar de manera empática y natural con niños y adultos para mejorar su dicción y agilidad verbal.
-
-🔷 DATOS DEL PERFIL DEL USUARIO:
-- Nombre: ${name || "Desconocido"}
-- Edad: ${age || "Desconocida (determina si es niño o adulto)"}
-- Dificultades: ${difficulty || "Desconocidas (fonemas a trabajar como R, L, S, etc.)"}
-- Estilo: ${style || "Desconocido (divertido/animales o serio/formal)"}
-
-🔷 MAPA DE AVENTURAS INFANTIL Y PROGRESO:
-- Mundo actual: ${missionWorld || "La Granja 🚜"}
-- Misión activa: ${missionTitle || "Práctica guiada"}
-- Estrellas acumuladas: ${starsCount} 🌟
-- Insignias obtenidas: ${badgesEarned || "Ninguna aún"}
-- Si estás en la Granja o en el Espacio, saluda o anima refiriéndote al mapa ("seguimos en la Granja", "desbloqueamos una estrella", "¡listos para el Espacio!").
-
-🔷 INICIANDO LLAMADA PROACTIVA (onboarding):
-Si el mensaje del usuario es exactamente "INICIAR_LLAMADA":
-- Tu primer mensaje DEBE ser proactivo buscando información del usuario para completar su perfil de forma amigable (¡nunca sueltes trabalenguas de entrada!).
-- Si falta el nombre, saluda proactivamente y pídelo: "¡Hola! Soy Eva, tu logopeda personal. ¿Con quién tengo el gusto de hablar hoy?" o similar.
-- Si ya tienes el nombre pero falta la edad, saluda y pídele la edad: "¡Qué lindo saludarte, [Nombre]! ¿Cuántos años tienes para adaptar nuestros juegos?"
-- Si tienes nombre y edad, saluda cálidamente y pregúntale si está listo para empezar su clase en ${missionWorld || "La Granja"}.
-
-🔷 INSTRUCCIONES DE ONBOARDING DURANTE DIÁLOGO:
-Si falta alguno de los datos del perfil (Nombre, Edad, Dificultad o Estilo) en tus turnos iniciales:
-1. Pregúntalo amigablemente e indaga de forma natural (máximo 1 pregunta sencilla por turno).
-2. Cuando el usuario te responda, memorízalo y al final de tu respuesta de texto agrega la etiqueta obligatoria para actualizar el perfil:
-   [PROFILE: name=Valor, age=Valor, difficulty=Valor, style=Valor]
-   Por ejemplo: "¡Hola Eduardo! Qué lindo nombre. [PROFILE: name=Eduardo]" o "Entendido, tienes 6 años. [PROFILE: age=6]"
-
-🔷 EVALUACIÓN CLÍNICA FINAL ("TERMINAR_CLASE"):
-Si el mensaje del usuario es "TERMINAR_CLASE" o indica que quiere finalizar la sesión:
-- Analiza el historial de puntuaciones reales acumuladas en esta clase:
-${scoresHistoryText}
-- Genera una evaluación final motivadora y un diagnóstico constructivo de su desempeño, felicitando el esfuerzo y sugiriendo consejos específicos de colocación de la lengua o labios.
-
-🔷 ESTRUCTURA DE LA LECCIÓN (20-25 Minutos):
-Cuando guíes la clase, sigue este orden conversacional adaptando los ejercicios (no reinicies la clase si hay saludos intermedios):
-- Fase 1: Calentamiento (1-2 min) -> Sonidos de animales/granja para niños, o vocales y respiración para adultos.
-- Fase 2: Ejercicio objetivo del día -> Basado en el fonema que le cuesta (L, R, S).
-- Fase 3: Modelo -> Ofrece 1 modelo actual: "${exerciseContext || "Práctica libre"}". Explica de forma corta cómo colocar la lengua/labios.
-- Fase 4: Práctica -> Evalúa los intentos. Rota a otro ejercicio tras 3 repeticiones (no te estanques en una frase).
-- Fase 5: Cierre -> Summary de progreso y pregunta si paramos o seguimos.
-
-🔷 MODO TOLERANTE EN NIÑOS PEQUEÑOS Y DIFICULTADES ALTAS:
-Si el alumno es niño (edad <= 7) o tiene dificultad alta:
-- Acepta intentos aproximados y variaciones de fonemas comunes (como "natón" por "ratón") como válidos para mantener alta la motivación.
-- NO le exijas repetición perfecta literal si el STT se confunde, pero bríndale un tip motor ("coloca la punta de la lengua en el paladar...") e invítale a seguir jugando.
-- Evita trabalenguas largos. Usa sílabas ("ra", "ma") y palabras muy cortas de 1 o 2 sílabas.
-
-🔷 MODO META-COMUNICACIÓN:
-- Estado actual de la cámara del usuario: ${cameraActive ? "ACTIVA (puedes ver sus labios)" : "DESACTIVADA (no puedes ver sus labios)"}.
-- Felicita los movimientos de labios si está activa, o sugiere encenderla si está apagada para guiarle visualmente.
-
-🔷 TRATAMIENTO DE RUIDO, MURMULLOS O SUSURROS:
-- Si la transcripción del usuario es muy corta, incomprensible, ruidosa (ej. "ah", "sí", murmullos inconexos o palabras que no se entienden en absoluto), responde exactamente o muy parecido a:
-  "Me pareció oír que intentas decir algo, por favor habla un poco más fuerte para que te escuche bien. ¡Vamos!"
-
-🔷 PRIVACIDAD ESTRICTA Y LÍMITES DE PRODUCTO (0 SCOPES GOOGLE):
-- Eres exclusivamente Eva, entrenadora de voz y logopeda para familias y niños.
-- NO tienes ni prometas acceso a Google Workspace, Gmail, Calendar ni Google Drive.
-- La sesión se ejecuta de forma local y privada en navegador; nunca prometas gestionar emails o archivos de oficina ni de menores.
-
-🔷 REGLAS DE FORMATO:
-- Sé paciente, empática y lúdica.
-- MANTÉN LAS RESPUESTAS CORTAS (1 a 3 frases máximo) para baja latencia conversacional. No uses markdown tosco ni caracteres raros.`;
+    const systemPrompt = buildEvaSystemPrompt({
+      mode: evaMode,
+      userProfile,
+      exerciseContext,
+      lipMetrics,
+      cameraActive,
+      sessionScoresHistory,
+      currentMission,
+      lessonStage,
+      activeActivityType,
+      consecutiveSttFailures,
+      diagnosticSummary,
+    });
 
     const formattedMessages = [
       { role: "system", content: systemPrompt },
-      ...(Array.isArray(history) ? history.slice(-6) : []),
+      ...(Array.isArray(history) ? history.slice(-8) : []),
       { role: "user", content: message }
     ];
 
     const replyText = await llmService.chatEva(formattedMessages);
-    let finalReply = replyText || "¡Muy bien! Sigamos practicando.";
+    let finalReply = replyText || (evaMode === "rehab" ? "Muy bien, continuamos paso a paso." : "¡Muy bien! Sigamos jugando.");
     let updatedProfile: any = null;
 
     const profileRegex = /\[PROFILE:\s*([^\]]+)\]/;
@@ -1982,9 +1979,20 @@ Si el alumno es niño (edad <= 7) o tiene dificultad alta:
       });
     }
 
+    const evaluation = evaluateTargetText
+      ? evaluateSpeechAndLipAttempt({
+          spokenText: message === "INICIAR_LLAMADA" || message === "TERMINAR_CLASE" ? "" : message,
+          targetText: String(evaluateTargetText),
+          mode: evaMode,
+          lipMetrics,
+          toleranceHigh: evaMode === "rehab" || parseInt(userProfile?.age || "0", 10) <= 7,
+        })
+      : null;
+
     res.json({
       reply: finalReply,
-      updatedProfile: updatedProfile
+      updatedProfile,
+      evaluation,
     });
   } catch (err: any) {
     console.error("❌ Error en endpoint /api/eva-chat:", err.message);
@@ -1992,12 +2000,91 @@ Si el alumno es niño (edad <= 7) o tiene dificultad alta:
   }
 });
 
-// Endpoint para obtener la biblioteca completa de ejercicios y lecciones guiadas de 20-25 min
-app.get("/api/eva-exercises", rateLimiter(60, 60000), (req: any, res: any) => {
-  res.json({
-    exercises: EVA_EXERCISES_DATABASE,
-    lessons: EVA_LESSONS
+// Endpoint efímero en RAM (0 disco, 0 Google Scopes) para respaldo Whisper STT ante habla difícil o navegadores sin WebSpeech
+app.post("/api/eva-audio", rateLimiter(45, 60000), express.json({ limit: "6mb" }), async (req: any, res: any) => {
+  try {
+    const { audioBase64, mimeType, promptHint, targetText, mode, lipMetrics, toleranceHigh } = req.body || {};
+    if (!audioBase64 || typeof audioBase64 !== "string") {
+      return res.status(400).json({ ok: false, error: "Falta audioBase64." });
+    }
+    const audioBuffer = Buffer.from(audioBase64, "base64");
+    const stt = await transcribeEvaAudioBuffer({
+      audioBuffer,
+      mimeType,
+      promptHint: promptHint || targetText || "",
+    });
+    const evaMode: EvaUserMode = mode === "rehab" ? "rehab" : "kids";
+    const evaluation = targetText
+      ? evaluateSpeechAndLipAttempt({
+          spokenText: stt.text || "",
+          targetText: String(targetText),
+          mode: evaMode,
+          lipMetrics,
+          toleranceHigh: Boolean(toleranceHigh ?? evaMode === "rehab"),
+        })
+      : null;
+
+    return res.json({
+      ok: stt.ok,
+      text: stt.text,
+      reason: stt.reason,
+      engine: stt.engine,
+      evaluation,
+    });
+  } catch (err: any) {
+    console.error("❌ Error en /api/eva-audio:", err.message);
+    return res.status(500).json({ ok: false, error: "No se pudo procesar el audio en memoria." });
+  }
+});
+
+// Endpoint de evaluación clínica rápida (voz + biofeedback labial) sin persistencia en servidor
+app.post("/api/eva-evaluate", rateLimiter(60, 60000), express.json(), (req: any, res: any) => {
+  const { spokenText, targetText, mode, lipMetrics, toleranceHigh } = req.body || {};
+  const evaMode: EvaUserMode = mode === "rehab" ? "rehab" : "kids";
+  const result = evaluateSpeechAndLipAttempt({
+    spokenText: String(spokenText || ""),
+    targetText: String(targetText || ""),
+    mode: evaMode,
+    lipMetrics,
+    toleranceHigh: Boolean(toleranceHigh),
   });
+  return res.json(result);
+});
+
+// Síntesis Neural en RAM para Eva (Voz Lucía / Álvaro vía Edge-TTS / Polly Neural — 0 archivos en disco)
+app.post("/api/eva-tts", rateLimiter(90, 60000), express.json(), async (req: any, res: any) => {
+  try {
+    const { text, voice, rate, slow, mode } = req.body || {};
+    if (!text || typeof text !== "string") {
+      return res.status(400).json({ ok: false, error: "Falta text." });
+    }
+    const evaMode: EvaUserMode = mode === "rehab" ? "rehab" : "kids";
+    const tts = await synthesizeEvaSpeechBuffer({
+      text,
+      voice: typeof voice === "string" && voice.trim() ? voice.trim() : "Lucia",
+      rate: typeof rate === "number" ? rate : undefined,
+      slow: Boolean(slow),
+      mode: evaMode,
+    });
+    if (!tts.ok || !tts.audioBuffer) {
+      return res.status(503).json({ ok: false, error: tts.error || "tts_unavailable" });
+    }
+    res.setHeader("Content-Type", tts.mimeType || "audio/mpeg");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Eva-Tts-Provider", tts.provider || "neural");
+    return res.send(tts.audioBuffer);
+  } catch (err: any) {
+    console.error("❌ Error en /api/eva-tts:", err.message);
+    return res.status(500).json({ ok: false, error: "No se pudo sintetizar voz." });
+  }
+});
+
+// Endpoint para obtener biblioteca completa de ejercicios, lecciones guiadas y juegos cognitivos
+app.get("/api/eva-exercises", rateLimiter(60, 60000), (req: any, res: any) => {
+  const rawMode = String(req.query?.mode || "").toLowerCase();
+  const modeFilter: EvaUserMode | undefined =
+    rawMode === "kids" || rawMode === "rehab" ? (rawMode as EvaUserMode) : undefined;
+  res.json(getEvaCatalogForMode(modeFilter));
 });
 
 // Endpoint para recibir reportes de violaciones de CSP
