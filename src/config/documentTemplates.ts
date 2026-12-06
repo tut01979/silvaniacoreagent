@@ -85,7 +85,7 @@ export const SECTOR_TEMPLATES: Record<DocumentTemplateSector, BudgetSectorTempla
     defaultNote: "Condiciones: Setup inicial al aceptar; cuota de mantenimiento mensual con soporte SLA e infraestructura cloud/IA.",
     columnCount: 5,
     tableHeaders: ["SERVICIO / ENTREGABLE", "MODALIDAD", "CANT. / HORAS", "TARIFA (€)", "TOTAL (€)"],
-    colWidths: [295, 130, 120, 145, 155],
+    colWidths: [285, 135, 110, 195, 160],
     qtyColIndex: 2,
     priceColIndex: 3,
     totalColIndex: 4,

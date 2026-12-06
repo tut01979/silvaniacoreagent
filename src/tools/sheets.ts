@@ -631,12 +631,12 @@ export async function formatInvoiceSheet(
           fields: "userEnteredFormat.textFormat.bold"
         }
       },
-      // Cantidad centrada
+      // Cantidad centrada (sin formato "0.##" para evitar "1." con punto suelto)
       {
         repeatCell: {
           range: { sheetId, startRowIndex: firstItemIdx, endRowIndex: itemsEndIdx, startColumnIndex: qtyColIdx, endColumnIndex: qtyColIdx + 1 },
-          cell: { userEnteredFormat: { horizontalAlignment: "CENTER", numberFormat: { type: "NUMBER", pattern: "0.##" } } },
-          fields: "userEnteredFormat(horizontalAlignment,numberFormat)"
+          cell: { userEnteredFormat: { horizontalAlignment: "CENTER" } },
+          fields: "userEnteredFormat.horizontalAlignment"
         }
       },
       // Formato moneda € en partidas y totales
@@ -858,12 +858,12 @@ export async function formatBudgetSheet(
           fields: "userEnteredFormat.textFormat.bold"
         }
       },
-      // Cantidad centrada
+      // Cantidad centrada (sin formato "0.##" para evitar "1." con punto suelto)
       {
         repeatCell: {
           range: { sheetId, startRowIndex: firstItemIdx, endRowIndex: itemsEndIdx, startColumnIndex: qtyCol, endColumnIndex: qtyCol + 1 },
-          cell: { userEnteredFormat: { horizontalAlignment: "CENTER", numberFormat: { type: "NUMBER", pattern: "0.##" } } },
-          fields: "userEnteredFormat(horizontalAlignment,numberFormat)"
+          cell: { userEnteredFormat: { horizontalAlignment: "CENTER" } },
+          fields: "userEnteredFormat.horizontalAlignment"
         }
       },
       // Formato moneda € en precio unitario y total
@@ -881,14 +881,25 @@ export async function formatBudgetSheet(
           fields: "userEnteredFormat.horizontalAlignment"
         }
       },
-      // Bloque de totales resaltado
+      // Bloque de totales: filas intermedias suaves (#F8FAFC) y fila TOTAL final destacada
+      ...(totalsEndRow - totalsStart > 1
+        ? [
+            {
+              repeatCell: {
+                range: { sheetId, startRowIndex: totalsStart, endRowIndex: totalsEndRow - 1, startColumnIndex: moneyStartCol, endColumnIndex: colCount },
+                cell: { userEnteredFormat: { backgroundColor: { red: 248 / 255, green: 250 / 255, blue: 252 / 255 }, textFormat: { bold: true } } },
+                fields: "userEnteredFormat(backgroundColor,textFormat.bold)"
+              }
+            }
+          ]
+        : []),
       {
         repeatCell: {
-          range: { sheetId, startRowIndex: totalsStart, endRowIndex: totalsEndRow, startColumnIndex: 0, endColumnIndex: colCount },
+          range: { sheetId, startRowIndex: Math.max(totalsStart, totalsEndRow - 1), endRowIndex: totalsEndRow, startColumnIndex: 0, endColumnIndex: colCount },
           cell: {
             userEnteredFormat: {
               backgroundColor: { red: aCol.r, green: aCol.g, blue: aCol.b },
-              textFormat: { bold: true, foregroundColor: { red: bCol.r, green: bCol.g, blue: bCol.b } }
+              textFormat: { bold: true, fontSize: 11, foregroundColor: { red: bCol.r, green: bCol.g, blue: bCol.b } }
             }
           },
           fields: "userEnteredFormat(backgroundColor,textFormat)"
@@ -1626,6 +1637,14 @@ async function renameSpreadsheetIfNeeded(spreadsheetId: string, newTitle: string
   }
 }
 
+function toLocaleSafePercentExpr(ratePct: number): string {
+  // Evita coma vs punto decimal en fórmulas (*21/100 funciona en es_ES, es_419, en_US, etc.)
+  const clean = Math.round(ratePct * 100);
+  if (clean % 100 === 0) return `${clean / 100}/100`;
+  if (clean % 10 === 0) return `${clean / 10}/1000`;
+  return `${clean}/10000`;
+}
+
 async function writeStructuredMatrixWithLocaleRetry(
   spreadsheetId: string,
   baseLocale: "es" | "en",
@@ -1641,7 +1660,8 @@ async function writeStructuredMatrixWithLocaleRetry(
 
   let checkLocaleFailed = false;
   try {
-    const readRange = `D${Math.max(2, matrix.length - 4)}:D${matrix.length}`;
+    const startRow = Math.max(2, matrix.length - 6);
+    const readRange = `D${startRow}:E${matrix.length}`;
     const readRes = await sheetsRead(spreadsheetId, readRange, uId);
     if (/#NAME\?|#VALUE!|#NAME|#VALOR|#ERROR!|#¿NOMBRE\?/i.test(readRes)) {
       checkLocaleFailed = true;
@@ -1808,21 +1828,20 @@ export function buildInvoiceMatrix(opts?: InvoiceOptions): (string | number)[][]
   matrix.push(subRowArr);
 
   const taxPctStr = String(resolved.taxRate).replace(".", isEn ? "." : ",");
-  const ivaFactor = resolved.taxRate / 100;
-  const ivaFactorStr = String(ivaFactor).replace(".", isEn ? "." : ",");
+  const ivaRatioExpr = toLocaleSafePercentExpr(resolved.taxRate);
   const ivaRow = matrix.length + 1;
   const ivaRowArr = new Array(colCount).fill("");
   ivaRowArr[priceCol] = resolved.taxRate === 0 ? "IVA 0% (Exento)" : `IVA ${taxPctStr}%`;
-  ivaRowArr[totalCol] = resolved.taxRate === 0 ? 0 : `=${totalL}${subtotalRow}*${ivaFactorStr}`;
+  ivaRowArr[totalCol] = resolved.taxRate === 0 ? 0 : `=${totalL}${subtotalRow}*${ivaRatioExpr}`;
   matrix.push(ivaRowArr);
 
   let irpfRow = -1;
   if (resolved.irpfRate > 0) {
     irpfRow = matrix.length + 1;
-    const irpfFactorStr = String(resolved.irpfRate / 100).replace(".", isEn ? "." : ",");
+    const irpfRatioExpr = toLocaleSafePercentExpr(resolved.irpfRate);
     const irpfRowArr = new Array(colCount).fill("");
     irpfRowArr[priceCol] = `Retención IRPF (-${resolved.irpfRate}%)`;
-    irpfRowArr[totalCol] = `=-${totalL}${subtotalRow}*${irpfFactorStr}`;
+    irpfRowArr[totalCol] = `=-${totalL}${subtotalRow}*${irpfRatioExpr}`;
     matrix.push(irpfRowArr);
   }
 
@@ -2203,7 +2222,7 @@ export function buildBudgetMatrix(opts?: BudgetOptions): (string | number)[][] {
     const subtotalRow = matrix.length + 1;
     const ivaRow = matrix.length + 2;
     const taxStr = String(taxRate).replace(".", isEn ? "." : ",");
-    const factorStr = String(taxRate / 100).replace(".", isEn ? "." : ",");
+    const ratioExpr = toLocaleSafePercentExpr(taxRate);
 
     const subRowArr = new Array(colCount).fill("");
     subRowArr[priceCol] = "Subtotal";
@@ -2214,16 +2233,16 @@ export function buildBudgetMatrix(opts?: BudgetOptions): (string | number)[][] {
 
     const ivaRowArr = new Array(colCount).fill("");
     ivaRowArr[priceCol] = `IVA ${taxStr}%`;
-    ivaRowArr[totalCol] = `=${totalL}${subtotalRow}*${factorStr}`;
+    ivaRowArr[totalCol] = `=${totalL}${subtotalRow}*${ratioExpr}`;
     matrix.push(ivaRowArr);
 
     let irpfRow = -1;
     if (irpfRate > 0) {
       irpfRow = matrix.length + 1;
-      const irpfFactor = String(irpfRate / 100).replace(".", isEn ? "." : ",");
+      const irpfRatioExpr = toLocaleSafePercentExpr(irpfRate);
       const irpfArr = new Array(colCount).fill("");
       irpfArr[priceCol] = `IRPF (-${irpfRate}%)`;
-      irpfArr[totalCol] = `=-${totalL}${subtotalRow}*${irpfFactor}`;
+      irpfArr[totalCol] = `=-${totalL}${subtotalRow}*${irpfRatioExpr}`;
       matrix.push(irpfArr);
     }
 
