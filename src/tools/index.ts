@@ -270,9 +270,18 @@ export const tools = {
     title?: string;
     number?: string;
     date?: string;
+    invoice_type?: string;
+    template_type?: string;
+    tax_rate?: number;
+    irpf_rate?: number;
+    billing_period?: string;
+    payment_terms?: string;
+    rectified_number?: string;
+    rectification_reason?: string;
+    note?: string;
     issuer?: { name?: string; nif?: string; address?: string; phone?: string; email?: string };
     client?: { name?: string; nif?: string; address?: string; phone?: string; email?: string };
-    items?: Array<{ unit?: number | string; description: string; unit_price?: number | string }>;
+    items?: Array<{ unit?: number | string; description: string; unit_price?: number | string; category?: string }>;
     extra_fields?: Array<{ label: string; value: string }>;
     locale?: "es" | "en";
     userId?: number;
@@ -282,7 +291,8 @@ export const tools = {
       ? params.items.map(it => ({
           unit: it.unit,
           description: it.description,
-          unitPrice: it.unit_price
+          unitPrice: it.unit_price,
+          category: it.category
         }))
       : undefined;
     return await sheetsCreateInvoice({
@@ -290,6 +300,15 @@ export const tools = {
       title: params.title,
       number: params.number,
       date: params.date,
+      invoiceType: params.invoice_type,
+      templateType: params.template_type,
+      taxRate: params.tax_rate,
+      irpfRate: params.irpf_rate,
+      billingPeriod: params.billing_period,
+      paymentTerms: params.payment_terms,
+      rectifiedNumber: params.rectified_number,
+      rectificationReason: params.rectification_reason,
+      note: params.note,
       issuer: params.issuer,
       client: params.client,
       items: normalizedItems,
@@ -304,15 +323,30 @@ export const tools = {
     company?: string;
     number?: string;
     date?: string;
+    template_type?: string;
     client?: string;
+    project?: string;
+    reference?: string;
+    validity?: string;
+    payment_terms?: string;
+    email?: string;
     vehicle?: string;
     plate?: string;
     phone?: string;
     km?: string | number;
-    items?: Array<{ unit?: number | string; description: string; unit_price?: number | string; total?: number | string }>;
+    items?: Array<{
+      unit?: number | string;
+      description: string;
+      unit_price?: number | string;
+      total?: number | string;
+      category?: string;
+      periodicity?: string;
+    }>;
     extra_fields?: Array<{ label: string; value: string }>;
     note?: string;
     include_iva?: boolean;
+    tax_rate?: number;
+    irpf_rate?: number;
     locale?: "es" | "en";
     userId?: number;
   }) => {
@@ -322,7 +356,9 @@ export const tools = {
           unit: it.unit,
           description: it.description,
           unitPrice: it.unit_price,
-          total: it.total ?? it.unit_price ?? 0
+          total: it.total ?? it.unit_price ?? 0,
+          category: it.category,
+          periodicity: it.periodicity
         }))
       : undefined;
     return await sheetsCreateBudget({
@@ -331,7 +367,13 @@ export const tools = {
       company: params.company,
       number: params.number,
       date: params.date,
+      templateType: params.template_type,
       client: params.client,
+      project: params.project,
+      reference: params.reference,
+      validity: params.validity,
+      paymentTerms: params.payment_terms,
+      email: params.email,
       vehicle: params.vehicle,
       plate: params.plate,
       phone: params.phone,
@@ -340,6 +382,8 @@ export const tools = {
       extraFields: params.extra_fields,
       note: params.note,
       includeIva: params.include_iva,
+      taxRate: params.tax_rate,
+      irpfRate: params.irpf_rate,
       locale: params.locale,
       userId: uId
     });

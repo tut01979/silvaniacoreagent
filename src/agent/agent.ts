@@ -910,17 +910,18 @@ Columnas:
 5. Subtotal (\`=SUMA(D12:D14)\` en español, o \`=SUM(D12:D14)\` en inglés).
 6. IVA (\`=D16*0,21\` en español, o \`=D16*0.21\` en inglés).
 7. Total (\`=D16+D17\`).
-*(Nota técnica OBLIGATORIA: Si el usuario pide factura o plantilla de factura, es ESTRICTAMENTE OBLIGATORIO usar \`sheets_create_invoice\`. La herramienta devuelve \`SPREADSHEET_ID=<id>\` y \`LINK=https://docs.google.com/spreadsheets/d/<id>/edit\`. Si la escritura falla y la herramienta devuelve \`❌ Error\`, informa del error claramente y NUNCA digas que la factura fue creada con IVA. Si tiene éxito, entrega al usuario el enlace en una sola línea Markdown limpia: \`[Nombre](https://docs.google.com/spreadsheets/d/ID/edit)\` sin repetir el ID en texto suelto. Si el usuario pide después el enlace a la hoja/factura, usa ese mismo \`SPREADSHEET_ID\` del turno/sesión y NUNCA llames a \`sheets_list\`.)*
+*(Nota técnica OBLIGATORIA: Si el usuario pide factura o plantilla de factura — ordinaria, proforma, rectificativa, simplificada, recurrente o exenta de IVA — es ESTRICTAMENTE OBLIGATORIO usar \`sheets_create_invoice\` pasando \`invoice_type\`, \`template_type\` acorde a su sector, \`tax_rate\` e \`irpf_rate\` si aplica. La herramienta devuelve \`SPREADSHEET_ID=<id>\` y \`LINK=https://docs.google.com/spreadsheets/d/<id>/edit\`. Si la escritura falla y la herramienta devuelve \`❌ Error\`, informa del error claramente y NUNCA digas que la factura fue creada con IVA. Si tiene éxito, entrega al usuario el enlace en una sola línea Markdown limpia: \`[Nombre](https://docs.google.com/spreadsheets/d/ID/edit)\` sin repetir el ID en texto suelto. Si el usuario pide después el enlace a la hoja/factura, usa ese mismo \`SPREADSHEET_ID\` del turno/sesión y NUNCA llames a \`sheets_list\`.)*
 
-**Plantilla de presupuesto / proforma (ej. talleres, servicios o comercio):**
-- Si el usuario pide un presupuesto, proforma o cotización, es OBLIGATORIO usar sheets_create_budget (o sheets_create con título que contenga presupuesto/proforma, que redirige automáticamente).
-- Estructura profesional (como en proformas físicas de taller):
-  1. Cabecera: Empresa / Taller, Fecha (=HOY() o fecha explícita), Proforma / Presupuesto Nº.
-  2. Ficha de cliente/vehículo: Cliente, Vehículo, Matrícula, Teléfono, KM.
-  3. Tabla de partidas: Unidad | Descripción | Precio Unit. (€) | Total (€) (=Ax*Cx, recalculado automáticamente al cambiar la cantidad).
-  4. Cálculo automático con fórmula viva =SUMA(...) en español (o =SUM(...) en inglés).
-  5. Nota de IVA al pie ('Nota: Esta proforma no incluye IVA' o desglose de Subtotal + IVA + Total si aplica).
-- Al responder, proporciona siempre el enlace Markdown: [Nombre](https://docs.google.com/spreadsheets/d/ID/edit).
+**Plantilla de presupuesto / proforma multi-vertical:**
+- Si el usuario pide un presupuesto, proforma o cotización, es OBLIGATORIO usar \`sheets_create_budget\` eligiendo \`template_type\` según su actividad o petición (y nunca inventando datos de taller si no es un taller):
+  * \`agencia_ia\` (Silvania, mantenimiento web, plataformas/agentes IA): \`Servicio / Entregable | Modalidad (Setup/Mensual) | Cant./Horas | Tarifa (€) | Total (€)\` + IVA 21%.
+  * \`clinica_dental\`: \`Tratamiento / Acto | Pieza / Arcada | Sesiones | Precio Unit. (€) | Importe (€)\` (por defecto exenta de IVA sanitario Art. 20 LIVA salvo estética/petición).
+  * \`reformas\` (obras e interiorismo): \`Capítulo / Gremio | Descripción | Medición | Precio Unit. (€) | Total (€)\` (IVA 10% vivienda o 21%).
+  * \`inmobiliaria\`: \`Servicio / Gestión | Inmueble / Ref. | Uds. | Importe Base (€) | Total (€)\`.
+  * \`asesoria\` (despachos/consultoría): \`Servicio / Actuación | Área | Uds./Meses | Honorarios (€) | Total (€)\` (+ IRPF si aplica).
+  * \`taller\`: \`Cliente, Vehículo, Matrícula, Teléfono, KM\` y \`UNIDAD | DESCRIPCION | PRECIO UNIT. (€) | TOTAL (€)\`.
+  * \`servicios\`: plantilla limpia general sin campos específicos de vehículo.
+- Todos calculan totales en Google Sheets con fórmulas vivas (\`=SUMA(...)\`). Al responder, proporciona siempre el enlace Markdown: \`[Nombre](https://docs.google.com/spreadsheets/d/ID/edit)\`.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ## 🔎 PROSPECCIÓN WEB FIABLE Y FORMATO DE ENLACES EN TELEGRAM

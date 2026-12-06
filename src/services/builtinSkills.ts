@@ -65,9 +65,11 @@ Esta habilidad establece el flujo obligatorio para la generación y emisión de 
 1. **Herramienta Obligatoria:** Si el usuario solicita una factura o plantilla de factura, es ESTRICTAMENTE OBLIGATORIO usar \`sheets_create_invoice\`. Está prohibido usar \`sheets_create\` para facturas.
 2. **Parámetros:**
    - \`title\`: Título claro en formato \`Factura_<Número/Cliente>\`.
-   - \`number\`: Número de factura correlativo si el usuario lo indica (por defecto "001").
-   - \`date\`: Fecha de emisión si se especifica (por defecto fecha actual).
-   - \`locale\`: "es" (España, IVA 21%) o "en" según el idioma solicitado.
+   - \`invoice_type\`: \`ordinaria\` (estándar), \`proforma\`, \`rectificativa\` (abono), \`simplificada\`, \`recurrente\` (cuota/mantenimiento mensual) o \`exenta\` (0% IVA sanitario/educativo).
+   - \`template_type\`: \`agencia_ia\`, \`clinica_dental\`, \`reformas\`, \`taller\`, \`inmobiliaria\`, \`asesoria\` o \`servicios\`.
+   - \`tax_rate\` / \`irpf_rate\`: porcentaje de IVA (ej. 21, 10, 0) y retención IRPF opcional (ej. 15).
+   - \`number\` y \`date\`: número correlativo y fecha (por defecto =HOY()).
+   - \`locale\`: "es" o "en" según idioma.
 3. **Cálculo y Organización:** La herramienta creará automáticamente la hoja en la carpeta canónica \`silvania/\` del Drive del usuario, con desglose de Base Imponible, IVA y Total.
 4. **Respuesta al Usuario:**
    - Si la herramienta devuelve un error, informa al usuario claramente y no afirmes que la factura fue creada.
@@ -195,7 +197,7 @@ Usa esta habilidad siempre que el usuario solicite crear o rellenar en Google Sh
 - Inventario simple o tabla genérica.
 
 ## Flujo Atómico Obligatorio
-1. \`sheets_create_invoice\` (facturas), \`sheets_create_budget\` (presupuestos), o \`sheets_create\` (CRM/tablas).
+1. \`sheets_create_invoice\` (facturas: ordinaria, proforma, rectificativa, simplificada, recurrente o exenta), \`sheets_create_budget\` (presupuestos multi-vertical: agencia_ia, clinica_dental, reformas, inmobiliaria, asesoria, taller, servicios), o \`sheets_create\` (CRM/tablas).
 2. UNA sola \`sheets_write\` desde \`"A1"\` con la matriz 2D \`any[][]\` completa \`[cabeceras, ...filas]\`. Prohibido celda a celda.
 3. Devolver solo \`spreadsheetId\` y enlace real Markdown \`[Título](https://docs.google.com/spreadsheets/d/ID/edit)\`.
 

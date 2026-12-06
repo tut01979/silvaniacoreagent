@@ -869,12 +869,29 @@ export const llmService = {
         type: "function",
         function: {
           name: "sheets_create_invoice",
-          description: "HERRAMIENTA OBLIGATORIA Y ATÓMICA para crear o modificar facturas/plantillas de factura en Google Sheets. Si se pasa `spreadsheet_id` (recomendado al modificar/rectificar/añadir campos a una factura existente), actualiza ESA MISMA hoja in-place preservando datos previos no sobrescritos. Si se omite `spreadsheet_id`, crea una hoja nueva en silvania/, escribe en A1 con fórmulas vivas y devuelve SPREADSHEET_ID=<id> y LINK=... Al responder incluye [Nombre](https://docs.google.com/spreadsheets/d/ID/edit).",
+          description: "HERRAMIENTA OBLIGATORIA Y ATÓMICA para crear o modificar facturas adaptadas al sector (`template_type`: agencia_ia, clinica_dental, reformas, taller, inmobiliaria, asesoria, servicios) y tipo fiscal (`invoice_type`: ordinaria, proforma, rectificativa, simplificada, recurrente, exenta). Si se pasa `spreadsheet_id`, actualiza ESA MISMA hoja in-place. Al responder incluye [Nombre](https://docs.google.com/spreadsheets/d/ID/edit).",
           parameters: {
             type: "object",
             properties: {
               spreadsheet_id: { type: "string", description: "ID de la factura existente a modificar in-place (obligatorio si el usuario pide modificar/añadir campos a una factura previa; omitir solo si pide una factura nueva)." },
               title: { type: "string", description: "Título de la hoja de cálculo de la factura (obligatorio al crear; opcional al actualizar in-place)" },
+              invoice_type: {
+                type: "string",
+                enum: ["ordinaria", "proforma", "rectificativa", "simplificada", "recurrente", "exenta"],
+                description: "Tipo legal/fiscal de factura (ordinaria por defecto, exenta=0% IVA p.ej. clínica dental, proforma, rectificativa, simplificada, recurrente)"
+              },
+              template_type: {
+                type: "string",
+                enum: ["agencia_ia", "clinica_dental", "reformas", "taller", "inmobiliaria", "asesoria", "servicios"],
+                description: "Sector o plantilla visual/columnar de la factura (se autodetecta del perfil y petición si se omite)"
+              },
+              tax_rate: { type: "number", description: "Porcentaje de IVA (ej: 21, 10, 4, 0). Por defecto 21 (0 si exenta/clinica_dental, 10 si reformas)." },
+              irpf_rate: { type: "number", description: "Retención IRPF opcional en % (ej: 15 o 7 para autónomos/agencias/asesores)" },
+              billing_period: { type: "string", description: "Periodo facturado (para facturas recurrentes o mantenimiento mensual, ej: 'Diciembre 2026')" },
+              payment_terms: { type: "string", description: "Forma de pago o IBAN" },
+              rectified_number: { type: "string", description: "Número de factura original que se rectifica (solo en rectificativa)" },
+              rectification_reason: { type: "string", description: "Motivo de rectificación o abono (solo en rectificativa)" },
+              note: { type: "string", description: "Nota legal o fiscal al pie opcional" },
               number: { type: "string", description: "Número de la factura (ej: '001', opcional)" },
               date: { type: "string", description: "Fecha de la factura (ej: '2026-10-31', opcional; por defecto usa =HOY())" },
               issuer: {
@@ -907,14 +924,15 @@ export const llmService = {
                   properties: {
                     unit: { type: "number" },
                     description: { type: "string" },
-                    unit_price: { type: "number" }
+                    unit_price: { type: "number" },
+                    category: { type: "string", description: "Modalidad (Setup/Mensual), Pieza dental, Capítulo de obra o Área" }
                   },
                   required: ["description"]
                 }
               },
               extra_fields: {
                 type: "array",
-                description: "Campos adicionales opcionales en cabecera (ej: [{ label: 'Forma de pago', value: 'Transferencia' }, { label: 'IBAN', value: 'ES...' }])",
+                description: "Campos adicionales opcionales en cabecera (ej: [{ label: 'IBAN', value: 'ES...' }])",
                 items: {
                   type: "object",
                   properties: {
@@ -933,23 +951,33 @@ export const llmService = {
         type: "function",
         function: {
           name: "sheets_create_budget",
-          description: "HERRAMIENTA OBLIGATORIA Y ATÓMICA para crear o modificar presupuestos/proformas en Google Sheets con cálculo automático (=Ax*Cx y =SUMA(...)). Si se pasa `spreadsheet_id` (obligatorio cuando el usuario pide modificar/rectificar/añadir campos a un presupuesto existente), actualiza ESA MISMA hoja in-place conservando sus datos previos no modificados. Al responder entrega [Nombre](https://docs.google.com/spreadsheets/d/ID/edit).",
+          description: "HERRAMIENTA OBLIGATORIA Y ATÓMICA para crear o modificar presupuestos/proformas adaptados por sector (`template_type`: agencia_ia, clinica_dental, reformas, taller, inmobiliaria, asesoria, servicios) con cálculo automático. NUNCA uses campos de taller (vehículo/matrícula) si el negocio es agencia IA, clínica dental, reformas o servicios; elige `template_type` acorde o deja que se autodetecte. Si se pasa `spreadsheet_id`, actualiza ESA MISMA hoja in-place.",
           parameters: {
             type: "object",
             properties: {
               spreadsheet_id: { type: "string", description: "ID del presupuesto existente a actualizar in-place (obligatorio si el usuario pide modificar, rectificar o añadir campos a un presupuesto existente)." },
-              title: { type: "string", description: "Título de la hoja (ej: 'Presupuesto_0142_Taller')" },
-              company: { type: "string", description: "Nombre de la empresa o taller emisor (ej: 'TALLER HNOS LEONCIO')" },
-              number: { type: "string", description: "Número de proforma o presupuesto (ej: '0142')" },
+              title: { type: "string", description: "Título de la hoja (ej: 'Presupuesto_Mantenimiento_Web_Silvania')" },
+              template_type: {
+                type: "string",
+                enum: ["agencia_ia", "clinica_dental", "reformas", "taller", "inmobiliaria", "asesoria", "servicios"],
+                description: "Sector de la plantilla: agencia_ia (Silvania/Web/IA), clinica_dental (tratamientos/piezas/exento IVA), reformas (capítulos/mediciones/10% IVA), taller (vehículo/matrícula/km), inmobiliaria, asesoria, servicios."
+              },
+              company: { type: "string", description: "Nombre de la empresa emisora (ej: 'SILVANIA AI', 'Clínica Dental Sonrisa', etc.)" },
+              number: { type: "string", description: "Número o código de presupuesto (ej: 'P-001')" },
               date: { type: "string", description: "Fecha del presupuesto (ej: '21/10/2026')" },
-              client: { type: "string", description: "Nombre del cliente" },
-              vehicle: { type: "string", description: "Vehículo o modelo (ej: 'PEUGEOT SCOOTER')" },
-              plate: { type: "string", description: "Matrícula del vehículo" },
+              client: { type: "string", description: "Nombre del cliente o paciente" },
+              project: { type: "string", description: "Proyecto / Especialista / Dirección de obra / Inmueble / Asunto" },
+              reference: { type: "string", description: "Alcance / Nº Historia / Plazo estimado / Operación / NIF" },
+              validity: { type: "string", description: "Validez de la oferta (ej: '15 días naturales')" },
+              payment_terms: { type: "string", description: "Forma de pago o hitos (ej: '50% inicio / Cuota mensual')" },
+              email: { type: "string", description: "Email de contacto del cliente" },
+              vehicle: { type: "string", description: "Solo para template_type='taller': Vehículo o modelo" },
+              plate: { type: "string", description: "Solo para template_type='taller': Matrícula del vehículo" },
               phone: { type: "string", description: "Teléfono de contacto" },
-              km: { type: "string", description: "Kilometraje del vehículo" },
+              km: { type: "string", description: "Solo para template_type='taller': Kilometraje" },
               extra_fields: {
                 type: "array",
-                description: "Campos personalizados extra en la ficha (ej: Email, NIF, Dirección, Forma de pago, Observaciones, Validez)",
+                description: "Campos personalizados extra en la ficha (ej: Dirección, NIF, Observaciones)",
                 items: {
                   type: "object",
                   properties: {
@@ -965,16 +993,20 @@ export const llmService = {
                 items: {
                   type: "object",
                   properties: {
-                    unit: { type: "number", description: "Unidades o cantidad numérica (por defecto 1)" },
-                    description: { type: "string", description: "Descripción de la pieza o trabajo" },
-                    unit_price: { type: "number", description: "Precio unitario en euros (opcional; si se omite se deriva de total/unit)" },
+                    unit: { type: "number", description: "Cantidad / Horas / Sesiones / Medición (por defecto 1)" },
+                    description: { type: "string", description: "Descripción de la partida, tratamiento o servicio" },
+                    periodicity: { type: "string", description: "Solo agencia_ia/servicios: 'Pago único (Setup)', 'Mensual', 'Anual'" },
+                    category: { type: "string", description: "Columna sectorial: Modalidad, Pieza/Arcada, Capítulo/Gremio, Inmueble o Área" },
+                    unit_price: { type: "number", description: "Precio unitario o tarifa en euros" },
                     total: { type: "number", description: "Importe total de la partida en euros si no se pasa unit_price" }
                   },
                   required: ["description"]
                 }
               },
-              note: { type: "string", description: "Nota explicativa de pie (ej: 'Nota: Esta proforma no incluye IVA')" },
-              include_iva: { type: "boolean", description: "Indica si se desglosa Subtotal, IVA 21% y Total con IVA (por defecto false si la proforma es sin IVA)" },
+              note: { type: "string", description: "Nota explicativa o condiciones al pie" },
+              include_iva: { type: "boolean", description: "Si desglosa Subtotal, IVA y Total (por defecto true en agencia_ia/reformas/servicios, false en clinica_dental/taller)" },
+              tax_rate: { type: "number", description: "Porcentaje de IVA (ej: 21, 10, 4, 0)" },
+              irpf_rate: { type: "number", description: "Retención IRPF opcional en % (ej: 15)" },
               locale: { type: "string", enum: ["es", "en"], description: "Locale para fórmulas de Sheets ('es' para SUMA, 'en' para SUM)" }
             }
           }

@@ -5,6 +5,16 @@ import { userContextStore } from "../services/context.js";
 import { dbService } from "../database/db.js";
 import { getGoogleAuthForUser } from "./googleAuth.js";
 import { google } from "googleapis";
+import {
+  SECTOR_TEMPLATES,
+  INVOICE_TYPES,
+  resolveDocumentSector,
+  resolveInvoiceType,
+  type BudgetSectorTemplateConfig,
+  type DocumentTemplateSector,
+  type InvoiceDocumentType,
+} from "../config/documentTemplates.js";
+import { userWorkspaceProfile } from "../services/userWorkspaceProfile.js";
 
 const SEP = "\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━";
 
@@ -483,32 +493,97 @@ export async function clearSheetValuesAndFormatting(spreadsheetId: string, userI
   }
 }
 
-export async function formatInvoiceSheet(spreadsheetId: string, rowCountOrMatrix: number | any[][], userId: number): Promise<void> {
+function colIdxToLetter(idx0: number): string {
+  return String.fromCharCode(65 + Math.max(0, Math.min(25, idx0)));
+}
+
+function getSafeUserBrandContext(userId?: number): { brand: string; sector: string } {
+  if (!userId || userId <= 0) return { brand: "", sector: "" };
+  try {
+    const prof = userWorkspaceProfile.getLocalProfile(userId, false);
+    return {
+      brand: String(prof?.nombreMarca || "").trim(),
+      sector: `${prof?.sectorActividad || ""} ${prof?.queOfrece || ""}`.trim(),
+    };
+  } catch {
+    return { brand: "", sector: "" };
+  }
+}
+
+export async function formatInvoiceSheet(
+  spreadsheetId: string,
+  rowCountOrMatrix: number | any[][],
+  userId: number,
+  sectorOpt?: DocumentTemplateSector
+): Promise<void> {
   try {
     const ctx = await getSheetGridAndClient(spreadsheetId, userId);
     if (!ctx) return;
     const { sheets, sheetId } = ctx;
     const matrix = Array.isArray(rowCountOrMatrix) ? rowCountOrMatrix : null;
     const totalRows = Math.max(Array.isArray(rowCountOrMatrix) ? rowCountOrMatrix.length : rowCountOrMatrix, 18);
-    const detectedHeader = matrix ? matrix.findIndex(r => String(r?.[0] || "").trim().toLowerCase() === "concepto") : -1;
+    const detectedHeader = matrix
+      ? matrix.findIndex((r) => {
+          const c0 = String(r?.[0] || "").trim().toLowerCase();
+          return (
+            c0 === "concepto" ||
+            c0 === "servicio / entregable" ||
+            c0 === "tratamiento / acto" ||
+            c0 === "capítulo / gremio" ||
+            c0 === "servicio / gestión" ||
+            c0 === "servicio / actuación"
+          );
+        })
+      : -1;
     const itemsHeaderIdx = detectedHeader >= 0 ? detectedHeader : 10;
+    const colCount = matrix && matrix[itemsHeaderIdx]?.length ? Math.max(4, matrix[itemsHeaderIdx].length) : 4;
     const firstItemIdx = itemsHeaderIdx + 1;
-    const detectedSubtotal = matrix ? matrix.findIndex(r => String(r?.[2] || "").trim().toLowerCase() === "subtotal") : -1;
+
+    const detectedSubtotal = matrix
+      ? matrix.findIndex(
+          (r, idx) =>
+            idx > itemsHeaderIdx &&
+            /^(subtotal|iva|retenci[oó]n|total)/i.test(String(r?.[colCount - 2] || "").trim())
+        )
+      : -1;
     const totalsStart = detectedSubtotal >= 0 ? detectedSubtotal : Math.max(firstItemIdx + 1, totalRows - 3);
-    const itemsEndIdx = Math.max(firstItemIdx, totalsStart - 1);
+    // Encontrar última fila real de ítem excluyendo fila en blanco antes de totales
+    let itemsEndIdx = Math.max(firstItemIdx, totalsStart);
+    if (matrix) {
+      while (itemsEndIdx > firstItemIdx && matrix[itemsEndIdx - 1]?.every((c: any) => String(c ?? "").trim() === "")) {
+        itemsEndIdx--;
+      }
+    } else {
+      itemsEndIdx = Math.max(firstItemIdx, totalsStart - 1);
+    }
+
+    const totalMainIdx = matrix
+      ? matrix.findIndex((r, idx) => idx >= totalsStart && /^total\b/i.test(String(r?.[colCount - 2] || "").trim()))
+      : totalRows - 1;
+    const totalEndRow = totalMainIdx >= 0 ? totalMainIdx + 1 : totalRows;
+
     const issuerEndIdx = Math.max(5, itemsHeaderIdx - 1);
+    const qtyColIdx = colCount >= 5 ? 2 : 1;
+    const moneyStartCol = colCount - 2;
+    const tplColors = sectorOpt && SECTOR_TEMPLATES[sectorOpt] ? SECTOR_TEMPLATES[sectorOpt] : SECTOR_TEMPLATES.servicios;
+    const bCol = tplColors.bannerColor;
+    const hCol = tplColors.headerColor;
+    const aCol = tplColors.accentRowColor;
+
+    const splitLeftEnd = Math.min(2, colCount);
+    const colWidths = colCount >= 5 ? [260, 140, 105, 145, 165] : [230, 190, 170, 185];
 
     const requests: any[] = [
-      { mergeCells: { range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 4 }, mergeType: "MERGE_ALL" } },
-      { mergeCells: { range: { sheetId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 0, endColumnIndex: 2 }, mergeType: "MERGE_ALL" } },
-      { mergeCells: { range: { sheetId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 2, endColumnIndex: 4 }, mergeType: "MERGE_ALL" } },
-      // Banner fila 1 (#1a365d)
+      { mergeCells: { range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: colCount }, mergeType: "MERGE_ALL" } },
+      { mergeCells: { range: { sheetId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 0, endColumnIndex: splitLeftEnd }, mergeType: "MERGE_ALL" } },
+      { mergeCells: { range: { sheetId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: splitLeftEnd, endColumnIndex: colCount }, mergeType: "MERGE_ALL" } },
+      // Banner fila 1
       {
         repeatCell: {
-          range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 4 },
+          range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: colCount },
           cell: {
             userEnteredFormat: {
-              backgroundColor: { red: 26 / 255, green: 54 / 255, blue: 93 / 255 },
+              backgroundColor: { red: bCol.r, green: bCol.g, blue: bCol.b },
               horizontalAlignment: "CENTER",
               verticalAlignment: "MIDDLE",
               textFormat: { foregroundColor: { red: 1, green: 1, blue: 1 }, bold: true, fontSize: 14 }
@@ -517,13 +592,13 @@ export async function formatInvoiceSheet(spreadsheetId: string, rowCountOrMatrix
           fields: "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)"
         }
       },
-      // Cabeceras Emisor/Cliente fila 4 y Tabla partidas (#2d3748)
+      // Cabeceras Emisor/Cliente fila 4 y Tabla partidas
       ...[3, itemsHeaderIdx].map((rIdx) => ({
         repeatCell: {
-          range: { sheetId, startRowIndex: rIdx, endRowIndex: rIdx + 1, startColumnIndex: 0, endColumnIndex: 4 },
+          range: { sheetId, startRowIndex: rIdx, endRowIndex: rIdx + 1, startColumnIndex: 0, endColumnIndex: colCount },
           cell: {
             userEnteredFormat: {
-              backgroundColor: { red: 45 / 255, green: 55 / 255, blue: 72 / 255 },
+              backgroundColor: { red: hCol.r, green: hCol.g, blue: hCol.b },
               horizontalAlignment: rIdx === itemsHeaderIdx ? "CENTER" : "LEFT",
               verticalAlignment: "MIDDLE",
               wrapStrategy: "WRAP",
@@ -536,7 +611,7 @@ export async function formatInvoiceSheet(spreadsheetId: string, rowCountOrMatrix
       // Wrap y alineación general filas 2..totalRows
       {
         repeatCell: {
-          range: { sheetId, startRowIndex: 1, endRowIndex: totalRows, startColumnIndex: 0, endColumnIndex: 4 },
+          range: { sheetId, startRowIndex: 1, endRowIndex: totalRows, startColumnIndex: 0, endColumnIndex: colCount },
           cell: { userEnteredFormat: { verticalAlignment: "MIDDLE", wrapStrategy: "WRAP" } },
           fields: "userEnteredFormat(verticalAlignment,wrapStrategy)"
         }
@@ -556,29 +631,37 @@ export async function formatInvoiceSheet(spreadsheetId: string, rowCountOrMatrix
           fields: "userEnteredFormat.textFormat.bold"
         }
       },
+      // Cantidad centrada
+      {
+        repeatCell: {
+          range: { sheetId, startRowIndex: firstItemIdx, endRowIndex: itemsEndIdx, startColumnIndex: qtyColIdx, endColumnIndex: qtyColIdx + 1 },
+          cell: { userEnteredFormat: { horizontalAlignment: "CENTER", numberFormat: { type: "NUMBER", pattern: "0.##" } } },
+          fields: "userEnteredFormat(horizontalAlignment,numberFormat)"
+        }
+      },
       // Formato moneda € en partidas y totales
       {
         repeatCell: {
-          range: { sheetId, startRowIndex: firstItemIdx, endRowIndex: totalRows, startColumnIndex: 2, endColumnIndex: 4 },
+          range: { sheetId, startRowIndex: firstItemIdx, endRowIndex: totalEndRow, startColumnIndex: moneyStartCol, endColumnIndex: colCount },
           cell: { userEnteredFormat: { numberFormat: { type: "CURRENCY", pattern: "#,##0.00\" €\"" }, horizontalAlignment: "RIGHT" } },
           fields: "userEnteredFormat(numberFormat,horizontalAlignment)"
         }
       },
-      // Resaltar Subtotal/IVA y TOTAL
+      // Resaltar Subtotal/Impuestos y TOTAL
       {
         repeatCell: {
-          range: { sheetId, startRowIndex: totalsStart, endRowIndex: Math.max(totalsStart + 1, totalRows - 1), startColumnIndex: 2, endColumnIndex: 4 },
+          range: { sheetId, startRowIndex: totalsStart, endRowIndex: Math.max(totalsStart + 1, totalEndRow - 1), startColumnIndex: moneyStartCol, endColumnIndex: colCount },
           cell: { userEnteredFormat: { backgroundColor: { red: 247 / 255, green: 250 / 255, blue: 252 / 255 }, textFormat: { bold: true } } },
           fields: "userEnteredFormat(backgroundColor,textFormat.bold)"
         }
       },
       {
         repeatCell: {
-          range: { sheetId, startRowIndex: Math.max(totalsStart, totalRows - 1), endRowIndex: totalRows, startColumnIndex: 2, endColumnIndex: 4 },
+          range: { sheetId, startRowIndex: Math.max(totalsStart, totalEndRow - 1), endRowIndex: totalEndRow, startColumnIndex: moneyStartCol, endColumnIndex: colCount },
           cell: {
             userEnteredFormat: {
-              backgroundColor: { red: 219 / 255, green: 234 / 255, blue: 254 / 255 },
-              textFormat: { bold: true, fontSize: 11, foregroundColor: { red: 26 / 255, green: 54 / 255, blue: 93 / 255 } }
+              backgroundColor: { red: aCol.r, green: aCol.g, blue: aCol.b },
+              textFormat: { bold: true, fontSize: 11, foregroundColor: { red: bCol.r, green: bCol.g, blue: bCol.b } }
             }
           },
           fields: "userEnteredFormat(backgroundColor,textFormat)"
@@ -587,57 +670,112 @@ export async function formatInvoiceSheet(spreadsheetId: string, rowCountOrMatrix
       // Bordes limpios en datos emisor/cliente y partidas
       {
         updateBorders: {
-          range: { sheetId, startRowIndex: 3, endRowIndex: issuerEndIdx, startColumnIndex: 0, endColumnIndex: 4 },
+          range: { sheetId, startRowIndex: 3, endRowIndex: issuerEndIdx, startColumnIndex: 0, endColumnIndex: colCount },
           top: SILVANIA_BORDER, bottom: SILVANIA_BORDER, left: SILVANIA_BORDER, right: SILVANIA_BORDER,
           innerHorizontal: SILVANIA_BORDER, innerVertical: SILVANIA_BORDER
         }
       },
       {
         updateBorders: {
-          range: { sheetId, startRowIndex: itemsHeaderIdx, endRowIndex: itemsEndIdx, startColumnIndex: 0, endColumnIndex: 4 },
+          range: { sheetId, startRowIndex: itemsHeaderIdx, endRowIndex: itemsEndIdx, startColumnIndex: 0, endColumnIndex: colCount },
           top: SILVANIA_BORDER, bottom: SILVANIA_BORDER, left: SILVANIA_BORDER, right: SILVANIA_BORDER,
           innerHorizontal: SILVANIA_BORDER, innerVertical: SILVANIA_BORDER
         }
       },
-      // Alturas de fila y anchos generosos (sin recortes)
+      // Alturas de fila y anchos generosos
       { updateDimensionProperties: { range: { sheetId, dimension: "ROWS", startIndex: 0, endIndex: 1 }, properties: { pixelSize: 42 }, fields: "pixelSize" } },
       { updateDimensionProperties: { range: { sheetId, dimension: "ROWS", startIndex: itemsHeaderIdx, endIndex: itemsHeaderIdx + 1 }, properties: { pixelSize: 32 }, fields: "pixelSize" } },
-      { updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: 0, endIndex: 1 }, properties: { pixelSize: 230 }, fields: "pixelSize" } },
-      { updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: 1, endIndex: 2 }, properties: { pixelSize: 190 }, fields: "pixelSize" } },
-      { updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: 2, endIndex: 3 }, properties: { pixelSize: 170 }, fields: "pixelSize" } },
-      { updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: 3, endIndex: 4 }, properties: { pixelSize: 185 }, fields: "pixelSize" } }
+      ...colWidths.map((px, ci) => ({
+        updateDimensionProperties: {
+          range: { sheetId, dimension: "COLUMNS", startIndex: ci, endIndex: ci + 1 },
+          properties: { pixelSize: px },
+          fields: "pixelSize"
+        }
+      }))
     ];
 
+    if (totalEndRow < totalRows) {
+      requests.push({
+        mergeCells: {
+          range: { sheetId, startRowIndex: totalEndRow, endRowIndex: totalRows, startColumnIndex: 0, endColumnIndex: colCount },
+          mergeType: "MERGE_ALL"
+        }
+      });
+    }
+
     await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests } });
-    console.log(`✅ [Sheets] Estilo visual pro aplicado a Factura (${spreadsheetId})`);
+    console.log(`✅ [Sheets] Estilo visual pro aplicado a Factura (${spreadsheetId}, ${colCount} cols)`);
   } catch (err: any) {
     console.warn("⚠️ [Sheets] No se pudo aplicar estilo visual a Factura:", err.message);
   }
 }
 
-export async function formatBudgetSheet(spreadsheetId: string, matrix: (string | number)[][], hasIva: boolean, userId: number): Promise<void> {
+export async function formatBudgetSheet(
+  spreadsheetId: string,
+  matrix: (string | number)[][],
+  hasIva: boolean,
+  userId: number,
+  tplOpt?: BudgetSectorTemplateConfig
+): Promise<void> {
   try {
     const ctx = await getSheetGridAndClient(spreadsheetId, userId);
     if (!ctx) return;
     const { sheets, sheetId } = ctx;
     const totalRows = matrix.length;
-    const detectedHeaderIdx = matrix.findIndex(r => String(r?.[0] || "").trim().toUpperCase() === "UNIDAD");
+    const detectedHeaderIdx = matrix.findIndex((r) => {
+      const c0 = String(r?.[0] || "").trim().toUpperCase();
+      const last = String(r?.[Math.max(0, (r?.length || 1) - 1)] || "").trim().toUpperCase();
+      return c0 === "UNIDAD" || last === "TOTAL (€)" || last === "IMPORTE (€)";
+    });
     const headerRowIdx = detectedHeaderIdx >= 0 ? detectedHeaderIdx : 8;
+    const colCount = Math.max(4, matrix[headerRowIdx]?.length || 4);
     const firstItemIdx = headerRowIdx + 1;
-    const totalsStart = hasIva ? Math.max(firstItemIdx, totalRows - 3) : Math.max(firstItemIdx, totalRows - 1);
-    const itemsEndIdx = hasIva ? Math.max(firstItemIdx, totalRows - 4) : Math.max(firstItemIdx, totalRows - 2);
+
+    const detectedTotalsStart = matrix.findIndex(
+      (r, idx) =>
+        idx > headerRowIdx &&
+        /^(subtotal|iva|retenci[oó]n|total)/i.test(String(r?.[colCount - 2] || "").trim())
+    );
+    const totalsStart =
+      detectedTotalsStart >= 0
+        ? detectedTotalsStart
+        : hasIva
+          ? Math.max(firstItemIdx, totalRows - 3)
+          : Math.max(firstItemIdx, totalRows - 1);
+
+    let itemsEndIdx = Math.max(firstItemIdx, totalsStart);
+    while (itemsEndIdx > firstItemIdx && matrix[itemsEndIdx - 1]?.every((c: any) => String(c ?? "").trim() === "")) {
+      itemsEndIdx--;
+    }
+
+    const totalMainIdx = matrix.findIndex(
+      (r, idx) => idx >= totalsStart && /^total\b/i.test(String(r?.[colCount - 2] || "").trim())
+    );
+    const totalsEndRow = totalMainIdx >= 0 ? totalMainIdx + 1 : totalRows;
+
     const metaEndIdx = Math.max(5, headerRowIdx - 1);
+    const qtyCol = tplOpt ? tplOpt.qtyColIndex : colCount >= 5 ? 2 : 0;
+    const moneyStartCol = colCount - 2;
+    const bCol = tplOpt ? tplOpt.bannerColor : SECTOR_TEMPLATES.taller.bannerColor;
+    const hCol = tplOpt ? tplOpt.headerColor : SECTOR_TEMPLATES.taller.headerColor;
+    const aCol = tplOpt ? tplOpt.accentRowColor : SECTOR_TEMPLATES.taller.accentRowColor;
+    const colWidths =
+      tplOpt && tplOpt.colWidths.length === colCount
+        ? tplOpt.colWidths
+        : colCount >= 5
+          ? [275, 140, 110, 145, 155]
+          : [130, 310, 165, 170];
 
     const requests: any[] = [
-      { mergeCells: { range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 4 }, mergeType: "MERGE_ALL" } },
-      { mergeCells: { range: { sheetId, startRowIndex: 2, endRowIndex: 3, startColumnIndex: 0, endColumnIndex: 4 }, mergeType: "MERGE_ALL" } },
-      // Banner empresa fila 1 (#1a365d)
+      { mergeCells: { range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: colCount }, mergeType: "MERGE_ALL" } },
+      { mergeCells: { range: { sheetId, startRowIndex: 2, endRowIndex: 3, startColumnIndex: 0, endColumnIndex: colCount }, mergeType: "MERGE_ALL" } },
+      // Banner empresa fila 1
       {
         repeatCell: {
-          range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 4 },
+          range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: colCount },
           cell: {
             userEnteredFormat: {
-              backgroundColor: { red: 26 / 255, green: 54 / 255, blue: 93 / 255 },
+              backgroundColor: { red: bCol.r, green: bCol.g, blue: bCol.b },
               horizontalAlignment: "CENTER",
               verticalAlignment: "MIDDLE",
               textFormat: { foregroundColor: { red: 1, green: 1, blue: 1 }, bold: true, fontSize: 14 }
@@ -646,28 +784,28 @@ export async function formatBudgetSheet(spreadsheetId: string, matrix: (string |
           fields: "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)"
         }
       },
-      // Proforma nº fila 3 (#edf2f7)
+      // Título documento fila 3
       {
         repeatCell: {
-          range: { sheetId, startRowIndex: 2, endRowIndex: 3, startColumnIndex: 0, endColumnIndex: 4 },
+          range: { sheetId, startRowIndex: 2, endRowIndex: 3, startColumnIndex: 0, endColumnIndex: colCount },
           cell: {
             userEnteredFormat: {
               backgroundColor: { red: 237 / 255, green: 242 / 255, blue: 247 / 255 },
               horizontalAlignment: "LEFT",
               verticalAlignment: "MIDDLE",
-              textFormat: { foregroundColor: { red: 26 / 255, green: 54 / 255, blue: 93 / 255 }, bold: true, fontSize: 11 }
+              textFormat: { foregroundColor: { red: bCol.r, green: bCol.g, blue: bCol.b }, bold: true, fontSize: 11 }
             }
           },
           fields: "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)"
         }
       },
-      // Cabecera partidas (#2d3748)
+      // Cabecera partidas
       {
         repeatCell: {
-          range: { sheetId, startRowIndex: headerRowIdx, endRowIndex: headerRowIdx + 1, startColumnIndex: 0, endColumnIndex: 4 },
+          range: { sheetId, startRowIndex: headerRowIdx, endRowIndex: headerRowIdx + 1, startColumnIndex: 0, endColumnIndex: colCount },
           cell: {
             userEnteredFormat: {
-              backgroundColor: { red: 45 / 255, green: 55 / 255, blue: 72 / 255 },
+              backgroundColor: { red: hCol.r, green: hCol.g, blue: hCol.b },
               horizontalAlignment: "CENTER",
               verticalAlignment: "MIDDLE",
               wrapStrategy: "WRAP",
@@ -677,17 +815,17 @@ export async function formatBudgetSheet(spreadsheetId: string, matrix: (string |
           fields: "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment,wrapStrategy)"
         }
       },
-      // Wrap general y etiquetas cliente/vehículo/extra en negrita
+      // Wrap general y etiquetas en negrita
       {
         repeatCell: {
-          range: { sheetId, startRowIndex: 1, endRowIndex: totalRows, startColumnIndex: 0, endColumnIndex: 4 },
+          range: { sheetId, startRowIndex: 1, endRowIndex: totalRows, startColumnIndex: 0, endColumnIndex: colCount },
           cell: { userEnteredFormat: { verticalAlignment: "MIDDLE", wrapStrategy: "WRAP" } },
           fields: "userEnteredFormat(verticalAlignment,wrapStrategy)"
         }
       },
       {
         repeatCell: {
-          range: { sheetId, startRowIndex: 1, endRowIndex: metaEndIdx, startColumnIndex: 0, endColumnIndex: 4 },
+          range: { sheetId, startRowIndex: 1, endRowIndex: metaEndIdx, startColumnIndex: 0, endColumnIndex: colCount },
           cell: { userEnteredFormat: { horizontalAlignment: "LEFT", numberFormat: { type: "TEXT" } } },
           fields: "userEnteredFormat(horizontalAlignment,numberFormat)"
         }
@@ -720,26 +858,25 @@ export async function formatBudgetSheet(spreadsheetId: string, matrix: (string |
           fields: "userEnteredFormat.textFormat.bold"
         }
       },
-      // Cantidad centrada en columna A
+      // Cantidad centrada
       {
         repeatCell: {
-          range: { sheetId, startRowIndex: firstItemIdx, endRowIndex: itemsEndIdx, startColumnIndex: 0, endColumnIndex: 1 },
+          range: { sheetId, startRowIndex: firstItemIdx, endRowIndex: itemsEndIdx, startColumnIndex: qtyCol, endColumnIndex: qtyCol + 1 },
           cell: { userEnteredFormat: { horizontalAlignment: "CENTER", numberFormat: { type: "NUMBER", pattern: "0.##" } } },
           fields: "userEnteredFormat(horizontalAlignment,numberFormat)"
         }
       },
-      // Formato moneda € columnas C y D en partidas y totales
+      // Formato moneda € en precio unitario y total
       {
         repeatCell: {
-          range: { sheetId, startRowIndex: firstItemIdx, endRowIndex: totalRows, startColumnIndex: 2, endColumnIndex: 4 },
+          range: { sheetId, startRowIndex: firstItemIdx, endRowIndex: totalsEndRow, startColumnIndex: moneyStartCol, endColumnIndex: colCount },
           cell: { userEnteredFormat: { numberFormat: { type: "CURRENCY", pattern: "#,##0.00\" €\"" }, horizontalAlignment: "RIGHT" } },
           fields: "userEnteredFormat(numberFormat,horizontalAlignment)"
         }
       },
-      // Etiquetas de totales en negrita (col C)
       {
         repeatCell: {
-          range: { sheetId, startRowIndex: totalsStart, endRowIndex: totalRows, startColumnIndex: 2, endColumnIndex: 3 },
+          range: { sheetId, startRowIndex: totalsStart, endRowIndex: totalsEndRow, startColumnIndex: moneyStartCol, endColumnIndex: moneyStartCol + 1 },
           cell: { userEnteredFormat: { horizontalAlignment: "RIGHT" } },
           fields: "userEnteredFormat.horizontalAlignment"
         }
@@ -747,35 +884,56 @@ export async function formatBudgetSheet(spreadsheetId: string, matrix: (string |
       // Bloque de totales resaltado
       {
         repeatCell: {
-          range: { sheetId, startRowIndex: totalsStart, endRowIndex: totalRows, startColumnIndex: 0, endColumnIndex: 4 },
+          range: { sheetId, startRowIndex: totalsStart, endRowIndex: totalsEndRow, startColumnIndex: 0, endColumnIndex: colCount },
           cell: {
             userEnteredFormat: {
-              backgroundColor: { red: 219 / 255, green: 234 / 255, blue: 254 / 255 },
-              textFormat: { bold: true, foregroundColor: { red: 26 / 255, green: 54 / 255, blue: 93 / 255 } }
+              backgroundColor: { red: aCol.r, green: aCol.g, blue: aCol.b },
+              textFormat: { bold: true, foregroundColor: { red: bCol.r, green: bCol.g, blue: bCol.b } }
             }
           },
           fields: "userEnteredFormat(backgroundColor,textFormat)"
         }
       },
-      // Bordes tabla partidas + ficha
+      // Bordes tabla partidas
       {
         updateBorders: {
-          range: { sheetId, startRowIndex: headerRowIdx, endRowIndex: totalRows, startColumnIndex: 0, endColumnIndex: 4 },
+          range: { sheetId, startRowIndex: headerRowIdx, endRowIndex: itemsEndIdx, startColumnIndex: 0, endColumnIndex: colCount },
           top: SILVANIA_BORDER, bottom: SILVANIA_BORDER, left: SILVANIA_BORDER, right: SILVANIA_BORDER,
           innerHorizontal: SILVANIA_BORDER, innerVertical: SILVANIA_BORDER
         }
       },
-      // Alturas y anchos holgados (sin recortes en A, B, C ni D)
       { updateDimensionProperties: { range: { sheetId, dimension: "ROWS", startIndex: 0, endIndex: 1 }, properties: { pixelSize: 42 }, fields: "pixelSize" } },
       { updateDimensionProperties: { range: { sheetId, dimension: "ROWS", startIndex: headerRowIdx, endIndex: headerRowIdx + 1 }, properties: { pixelSize: 32 }, fields: "pixelSize" } },
-      { updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: 0, endIndex: 1 }, properties: { pixelSize: 130 }, fields: "pixelSize" } },
-      { updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: 1, endIndex: 2 }, properties: { pixelSize: 310 }, fields: "pixelSize" } },
-      { updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: 2, endIndex: 3 }, properties: { pixelSize: 165 }, fields: "pixelSize" } },
-      { updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: 3, endIndex: 4 }, properties: { pixelSize: 170 }, fields: "pixelSize" } }
+      ...colWidths.map((px, ci) => ({
+        updateDimensionProperties: {
+          range: { sheetId, dimension: "COLUMNS", startIndex: ci, endIndex: ci + 1 },
+          properties: { pixelSize: px },
+          fields: "pixelSize"
+        }
+      }))
     ];
 
+    // Si hay filas de notas al pie por debajo de TOTAL, unirlas en horizontal limpio
+    if (totalsEndRow < totalRows) {
+      for (let nr = totalsEndRow; nr < totalRows; nr++) {
+        requests.push({
+          mergeCells: {
+            range: { sheetId, startRowIndex: nr, endRowIndex: nr + 1, startColumnIndex: 0, endColumnIndex: colCount },
+            mergeType: "MERGE_ALL"
+          }
+        });
+      }
+      requests.push({
+        repeatCell: {
+          range: { sheetId, startRowIndex: totalsEndRow, endRowIndex: totalRows, startColumnIndex: 0, endColumnIndex: colCount },
+          cell: { userEnteredFormat: { textFormat: { italic: true, fontSize: 9, foregroundColor: { red: 0.35, green: 0.4, blue: 0.48 } } } },
+          fields: "userEnteredFormat.textFormat"
+        }
+      });
+    }
+
     await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests } });
-    console.log(`✅ [Sheets] Estilo visual pro aplicado a Presupuesto (${spreadsheetId})`);
+    console.log(`✅ [Sheets] Estilo visual pro aplicado a Presupuesto (${spreadsheetId}, ${colCount} cols, plantilla=${tplOpt?.sector || "taller"})`);
   } catch (err: any) {
     console.warn("⚠️ [Sheets] No se pudo aplicar estilo visual a Presupuesto:", err.message);
   }
@@ -1362,15 +1520,28 @@ export interface InvoiceOptions {
   title?: string;
   number?: string;
   date?: string;
+  invoiceType?: string;
+  templateType?: string;
+  taxRate?: number;
+  irpfRate?: number;
+  billingPeriod?: string;
+  paymentTerms?: string;
+  rectifiedNumber?: string;
+  rectificationReason?: string;
+  note?: string;
   issuer?: InvoiceParty;
   client?: InvoiceParty;
-  items?: Array<{ unit?: number | string; description: string; unitPrice?: number | string }>;
+  items?: Array<{ unit?: number | string; description: string; unitPrice?: number | string; category?: string }>;
   extraFields?: SheetExtraField[];
   locale?: "es" | "en";
   userId?: number;
 }
 
-function appendExtraFieldRows(matrix: (string | number)[][], extraFields?: SheetExtraField[]): void {
+function appendExtraFieldRows(
+  matrix: (string | number)[][],
+  extraFields?: SheetExtraField[],
+  colCount: number = 4
+): void {
   if (!Array.isArray(extraFields) || extraFields.length === 0) return;
   const normalized = extraFields
     .map(f => ({
@@ -1383,8 +1554,16 @@ function appendExtraFieldRows(matrix: (string | number)[][], extraFields?: Sheet
     const f2 = normalized[i + 1];
     const l1 = f1.label.endsWith(":") ? f1.label : `${f1.label}:`;
     const l2 = f2 ? (f2.label.endsWith(":") ? f2.label : `${f2.label}:`) : "";
-    matrix.push([l1, f1.value, l2, f2 ? f2.value : ""]);
+    const row: (string | number)[] = [l1, f1.value, l2, f2 ? f2.value : ""];
+    while (row.length < colCount) row.push("");
+    matrix.push(row);
   }
+}
+
+function padRow(cells: (string | number)[], colCount: number): (string | number)[] {
+  const row = [...cells];
+  while (row.length < colCount) row.push("");
+  return row;
 }
 
 async function readExistingSheetValues(spreadsheetId: string, uId: number): Promise<{ title: string | null; rows: any[][] }> {
@@ -1483,54 +1662,183 @@ async function writeStructuredMatrixWithLocaleRetry(
   return { matrix };
 }
 
+export function resolveInvoiceOptionsContext(opts?: InvoiceOptions): {
+  sector: DocumentTemplateSector;
+  invoiceType: InvoiceDocumentType;
+  taxRate: number;
+  irpfRate: number;
+  colCount: 4 | 5;
+  issuerNameDefault: string;
+} {
+  const ctxUser = getSafeUserBrandContext(opts?.userId);
+  const itemHint = Array.isArray(opts?.items)
+    ? opts!.items.map((i) => `${i.description || ""} ${i.category || ""}`).join(" ")
+    : "";
+  const hint = `${opts?.title || ""} ${opts?.issuer?.name || ""} ${opts?.note || ""} ${opts?.billingPeriod || ""} ${itemHint}`;
+  const sector = resolveDocumentSector({
+    explicitSector: opts?.templateType,
+    requestHint: hint,
+    profileSector: ctxUser.sector,
+  });
+  const invoiceType = resolveInvoiceType({
+    explicitType: opts?.invoiceType,
+    requestHint: `${opts?.title || ""} ${opts?.note || ""} ${opts?.rectifiedNumber || ""}`,
+    sector,
+  });
+  const invMeta = INVOICE_TYPES[invoiceType];
+  const tpl = SECTOR_TEMPLATES[sector];
+
+  let taxRate = 21;
+  if (typeof opts?.taxRate === "number" && !isNaN(opts.taxRate)) {
+    taxRate = Math.max(0, opts.taxRate);
+  } else if (invMeta.defaultTaxRate !== undefined) {
+    taxRate = invMeta.defaultTaxRate;
+  } else if (sector === "clinica_dental") {
+    taxRate = 0;
+  } else if (sector === "reformas") {
+    taxRate = 10;
+  }
+
+  const irpfRate = typeof opts?.irpfRate === "number" && opts.irpfRate > 0 ? opts.irpfRate : 0;
+  const hasCategoryCol =
+    sector !== "servicios" &&
+    sector !== "taller" &&
+    (tpl.columnCount === 5 || Boolean(opts?.templateType));
+  const colCount: 4 | 5 = hasCategoryCol ? 5 : 4;
+  const issuerNameDefault =
+    opts?.issuer?.name ||
+    ctxUser.brand ||
+    (sector !== "servicios" ? tpl.defaultCompany : "[Tu Empresa / Autónomo]");
+
+  return { sector, invoiceType, taxRate, irpfRate, colCount, issuerNameDefault };
+}
+
 export function buildInvoiceMatrix(opts?: InvoiceOptions): (string | number)[][] {
   const isEn = opts?.locale === "en";
+  const resolved = resolveInvoiceOptionsContext(opts);
+  const invMeta = INVOICE_TYPES[resolved.invoiceType];
+  const tpl = SECTOR_TEMPLATES[resolved.sector];
+  const colCount = resolved.colCount;
+  const qtyCol = colCount === 5 ? 2 : 1;
+  const priceCol = colCount - 2;
+  const totalCol = colCount - 1;
+  const qtyL = colIdxToLetter(qtyCol);
+  const priceL = colIdxToLetter(priceCol);
+  const totalL = colIdxToLetter(totalCol);
+
   const invoiceNum = opts?.number || "001";
   const invoiceDate = opts?.date || (isEn ? "=TODAY()" : "=HOY()");
   const issuer = opts?.issuer || {};
   const client = opts?.client || {};
   const itemsToUse = (opts?.items && opts.items.length > 0)
     ? opts.items
-    : [
-        { description: "Producto / Servicio 1", unit: 1, unitPrice: 100 },
-        { description: "Producto / Servicio 2", unit: 1, unitPrice: 50 },
-        { description: "Producto / Servicio 3", unit: 1, unitPrice: 30 }
-      ];
+    : resolved.sector !== "servicios"
+      ? tpl.sampleItems.map((s) => ({
+          description: s.description,
+          unit: s.unit,
+          unitPrice: s.unitPrice,
+          category: s.extraCol,
+        }))
+      : [
+          { description: "Producto / Servicio 1", unit: 1, unitPrice: 100 },
+          { description: "Producto / Servicio 2", unit: 1, unitPrice: 50 },
+          { description: "Producto / Servicio 3", unit: 1, unitPrice: 30 }
+        ];
 
   const matrix: (string | number)[][] = [
-    ["FACTURA", "", "", ""],
-    ["Número de Factura:", invoiceNum, "Fecha:", invoiceDate],
-    ["", "", "", ""],
-    ["DATOS DEL EMISOR", "", "DATOS DEL CLIENTE", ""],
-    ["Nombre:", issuer.name || "[Tu Empresa / Autónomo]", "Nombre:", client.name || "[Nombre del Cliente]"],
-    ["NIF/CIF:", issuer.nif || "[B00000000]", "NIF/CIF:", client.nif || "[00000000A]"],
-    ["Dirección:", issuer.address || "[Dirección Emisor]", "Dirección:", client.address || "[Dirección Cliente]"],
-    ["Teléfono:", issuer.phone || "[+34 600 000 000]", "Teléfono:", client.phone || "[+34 600 000 000]"],
-    ["Email:", issuer.email || "[emisor@empresa.com]", "Email:", client.email || "[cliente@empresa.com]"]
+    padRow([invMeta.bannerTitle], colCount),
+    padRow(["Número de Factura:", invoiceNum, "Fecha:", invoiceDate], colCount),
+    padRow([], colCount),
+    padRow(["DATOS DEL EMISOR", "", "DATOS DEL CLIENTE"], colCount),
+    padRow(["Nombre:", issuer.name || resolved.issuerNameDefault, "Nombre:", client.name || (invMeta.requireClientTaxDetails ? "[Nombre del Cliente]" : "Cliente / Público general")], colCount),
+    padRow(["NIF/CIF:", issuer.nif || "[B00000000]", "NIF/CIF:", client.nif || (invMeta.requireClientTaxDetails ? "[00000000A]" : "[Opcional simplificada]")], colCount),
+    padRow(["Dirección:", issuer.address || "[Dirección Emisor]", "Dirección:", client.address || (invMeta.requireClientTaxDetails ? "[Dirección Cliente]" : "[N/A]")], colCount),
+    padRow(["Teléfono:", issuer.phone || "[+34 600 000 000]", "Teléfono:", client.phone || "[+34 600 000 000]"], colCount),
+    padRow(["Email:", issuer.email || "[emisor@empresa.com]", "Email:", client.email || "[cliente@empresa.com]"], colCount)
   ];
 
-  appendExtraFieldRows(matrix, opts?.extraFields);
+  const dynamicExtras: SheetExtraField[] = [...(opts?.extraFields || [])];
+  if (opts?.billingPeriod) dynamicExtras.push({ label: "Periodo facturado", value: opts.billingPeriod });
+  if (opts?.paymentTerms) dynamicExtras.push({ label: "Forma de pago", value: opts.paymentTerms });
+  if (opts?.rectifiedNumber) dynamicExtras.push({ label: "Factura rectificada", value: opts.rectifiedNumber });
+  if (opts?.rectificationReason) dynamicExtras.push({ label: "Motivo rectificación", value: opts.rectificationReason });
 
-  matrix.push(["", "", "", ""]);
-  matrix.push(["Concepto", "Cantidad", "Precio unitario", "Importe"]);
+  appendExtraFieldRows(matrix, dynamicExtras, colCount);
+
+  matrix.push(padRow([], colCount));
+  if (colCount === 5) {
+    matrix.push([
+      tpl.tableHeaders[0] || "Concepto",
+      tpl.tableHeaders[1] || "Detalle / Modalidad",
+      "Cantidad",
+      "Precio unitario",
+      "Importe"
+    ]);
+  } else {
+    matrix.push(["Concepto", "Cantidad", "Precio unitario", "Importe"]);
+  }
 
   const firstItemRow = matrix.length + 1;
   for (const item of itemsToUse) {
     const rowNum = matrix.length + 1;
     const qty = parseNumericAmount(item.unit) || 1;
     const price = parseNumericAmount(item.unitPrice);
-    matrix.push([item.description || "Servicio", qty, price, `=B${rowNum}*C${rowNum}`]);
+    if (colCount === 5) {
+      const cat = item.category || "Estándar";
+      if (resolved.sector === "reformas") {
+        matrix.push([cat, item.description || "Partida", qty, price, `=${qtyL}${rowNum}*${priceL}${rowNum}`]);
+      } else {
+        matrix.push([item.description || "Servicio", cat, qty, price, `=${qtyL}${rowNum}*${priceL}${rowNum}`]);
+      }
+    } else {
+      matrix.push([item.description || "Servicio", qty, price, `=${qtyL}${rowNum}*${priceL}${rowNum}`]);
+    }
   }
   const lastItemRow = matrix.length;
-  matrix.push(["", "", "", ""]);
-  const subtotalRow = matrix.length + 1;
-  const ivaRow = matrix.length + 2;
+  matrix.push(padRow([], colCount));
 
-  const sumFormula = isEn ? `=SUM(D${firstItemRow}:D${lastItemRow})` : `=SUMA(D${firstItemRow}:D${lastItemRow})`;
-  const ivaFormula = isEn ? `=D${subtotalRow}*0.21` : `=D${subtotalRow}*0,21`;
-  matrix.push(["", "", "Subtotal", sumFormula]);
-  matrix.push(["", "", "IVA 21%", ivaFormula]);
-  matrix.push(["", "", "TOTAL", `=D${subtotalRow}+D${ivaRow}`]);
+  const subtotalRow = matrix.length + 1;
+  const sumFormula = isEn
+    ? `=SUM(${totalL}${firstItemRow}:${totalL}${lastItemRow})`
+    : `=SUMA(${totalL}${firstItemRow}:${totalL}${lastItemRow})`;
+
+  const subRowArr = new Array(colCount).fill("");
+  subRowArr[priceCol] = "Subtotal";
+  subRowArr[totalCol] = sumFormula;
+  matrix.push(subRowArr);
+
+  const taxPctStr = String(resolved.taxRate).replace(".", isEn ? "." : ",");
+  const ivaFactor = resolved.taxRate / 100;
+  const ivaFactorStr = String(ivaFactor).replace(".", isEn ? "." : ",");
+  const ivaRow = matrix.length + 1;
+  const ivaRowArr = new Array(colCount).fill("");
+  ivaRowArr[priceCol] = resolved.taxRate === 0 ? "IVA 0% (Exento)" : `IVA ${taxPctStr}%`;
+  ivaRowArr[totalCol] = resolved.taxRate === 0 ? 0 : `=${totalL}${subtotalRow}*${ivaFactorStr}`;
+  matrix.push(ivaRowArr);
+
+  let irpfRow = -1;
+  if (resolved.irpfRate > 0) {
+    irpfRow = matrix.length + 1;
+    const irpfFactorStr = String(resolved.irpfRate / 100).replace(".", isEn ? "." : ",");
+    const irpfRowArr = new Array(colCount).fill("");
+    irpfRowArr[priceCol] = `Retención IRPF (-${resolved.irpfRate}%)`;
+    irpfRowArr[totalCol] = `=-${totalL}${subtotalRow}*${irpfFactorStr}`;
+    matrix.push(irpfRowArr);
+  }
+
+  const totalRowArr = new Array(colCount).fill("");
+  totalRowArr[priceCol] = "TOTAL";
+  totalRowArr[totalCol] =
+    irpfRow > 0
+      ? `=${totalL}${subtotalRow}+${totalL}${ivaRow}+${totalL}${irpfRow}`
+      : `=${totalL}${subtotalRow}+${totalL}${ivaRow}`;
+  matrix.push(totalRowArr);
+
+  const fiscalNote = opts?.note || invMeta.fiscalNote || (resolved.taxRate === 0 ? INVOICE_TYPES.exenta.fiscalNote : "");
+  if (fiscalNote) {
+    matrix.push(padRow([fiscalNote], colCount));
+  }
+
   return matrix;
 }
 
@@ -1541,9 +1849,40 @@ function mergeInvoiceStateFromRows(rows: any[][], opts: InvoiceOptions): Invoice
     issuer: { ...(opts.issuer || {}) },
     client: { ...(opts.client || {}) }
   };
+  const banner = String(rows[0]?.[0] || "").trim().toUpperCase();
+  if (!merged.invoiceType && banner) {
+    if (banner.includes("PROFORMA")) merged.invoiceType = "proforma";
+    else if (banner.includes("RECTIFICATIVA")) merged.invoiceType = "rectificativa";
+    else if (banner.includes("SIMPLIFICADA")) merged.invoiceType = "simplificada";
+    else if (banner.includes("SUSCRIPCI")) merged.invoiceType = "recurrente";
+    else if (banner.includes("EXENTA")) merged.invoiceType = "exenta";
+  }
   if (!merged.number && rows[1]?.[1] !== undefined) merged.number = String(rows[1][1]);
   if (!merged.date && rows[1]?.[3] !== undefined && !String(rows[1][3]).startsWith("=")) merged.date = String(rows[1][3]);
-  const headerIdx = rows.findIndex(r => String(r?.[0] || "").trim().toLowerCase() === "concepto");
+
+  const headerIdx = rows.findIndex((r) => {
+    const c0 = String(r?.[0] || "").trim().toLowerCase();
+    return (
+      c0 === "concepto" ||
+      c0 === "servicio / entregable" ||
+      c0 === "tratamiento / acto" ||
+      c0 === "capítulo / gremio" ||
+      c0 === "servicio / gestión" ||
+      c0 === "servicio / actuación"
+    );
+  });
+  const colCount = headerIdx >= 0 && rows[headerIdx]?.length ? Math.max(4, rows[headerIdx].length) : 4;
+  const isReformasInv =
+    headerIdx >= 0 && String(rows[headerIdx]?.[0] || "").trim().toUpperCase().includes("CAPÍTULO");
+  if (!merged.templateType && headerIdx >= 0) {
+    const hLine = rows[headerIdx].map((x: any) => String(x || "")).join(" ");
+    if (/MODALIDAD/i.test(hLine)) merged.templateType = "agencia_ia";
+    else if (/PIEZA|TRATAMIENTO/i.test(hLine)) merged.templateType = "clinica_dental";
+    else if (/CAP[IÍ]TULO/i.test(hLine)) merged.templateType = "reformas";
+    else if (/INMUEBLE/i.test(hLine)) merged.templateType = "inmobiliaria";
+    else if (/ÁREA|HONORARIOS/i.test(hLine)) merged.templateType = "asesoria";
+  }
+
   if (headerIdx > 4) {
     const existingExtra: SheetExtraField[] = [];
     for (let r = 4; r < headerIdx; r++) {
@@ -1556,6 +1895,10 @@ function mergeInvoiceStateFromRows(rows: any[][], opts: InvoiceOptions): Invoice
       else if (l1.startsWith("direc")) merged.issuer!.address ||= v1;
       else if (l1.startsWith("tel")) merged.issuer!.phone ||= v1;
       else if (l1.startsWith("email")) merged.issuer!.email ||= v1;
+      else if (l1.startsWith("periodo")) merged.billingPeriod ||= v1;
+      else if (l1.startsWith("forma de pago")) merged.paymentTerms ||= v1;
+      else if (l1.startsWith("factura rectificada")) merged.rectifiedNumber ||= v1;
+      else if (l1.startsWith("motivo")) merged.rectificationReason ||= v1;
       else if (l1) existingExtra.push({ label: String(rows[r]?.[0] || "").trim(), value: v1 });
 
       if (l2.startsWith("nombre")) merged.client!.name ||= v2;
@@ -1563,22 +1906,62 @@ function mergeInvoiceStateFromRows(rows: any[][], opts: InvoiceOptions): Invoice
       else if (l2.startsWith("direc")) merged.client!.address ||= v2;
       else if (l2.startsWith("tel")) merged.client!.phone ||= v2;
       else if (l2.startsWith("email")) merged.client!.email ||= v2;
+      else if (l2.startsWith("periodo")) merged.billingPeriod ||= v2;
+      else if (l2.startsWith("forma de pago")) merged.paymentTerms ||= v2;
+      else if (l2.startsWith("factura rectificada")) merged.rectifiedNumber ||= v2;
+      else if (l2.startsWith("motivo")) merged.rectificationReason ||= v2;
       else if (l2) existingExtra.push({ label: String(rows[r]?.[2] || "").trim(), value: v2 });
     }
     if (!opts.extraFields && existingExtra.length > 0) merged.extraFields = existingExtra;
   }
   if (!opts.items && headerIdx >= 0) {
-    const parsedItems: Array<{ unit?: number | string; description: string; unitPrice?: number | string }> = [];
+    const parsedItems: Array<{ unit?: number | string; description: string; unitPrice?: number | string; category?: string }> = [];
     for (let r = headerIdx + 1; r < rows.length; r++) {
       const desc = String(rows[r]?.[0] || "").trim();
       if (!desc) break;
-      parsedItems.push({
-        description: desc,
-        unit: rows[r]?.[1],
-        unitPrice: rows[r]?.[2]
-      });
+      if (/^(subtotal|iva|retenci|irpf|total)/i.test(String(rows[r]?.[colCount - 2] || ""))) break;
+      if (colCount >= 5) {
+        const c0 = String(rows[r]?.[0] || "").trim();
+        const c1 = String(rows[r]?.[1] || "").trim();
+        parsedItems.push({
+          description: isReformasInv ? c1 : c0,
+          category: (isReformasInv ? c0 : c1) || undefined,
+          unit: rows[r]?.[2],
+          unitPrice: rows[r]?.[3],
+        });
+      } else {
+        parsedItems.push({
+          description: desc,
+          unit: rows[r]?.[1],
+          unitPrice: rows[r]?.[2]
+        });
+      }
     }
     if (parsedItems.length > 0) merged.items = parsedItems;
+  }
+  if (opts.taxRate === undefined) {
+    for (const r of rows) {
+      const lbl = String(r?.[colCount - 2] || "");
+      const mTax = lbl.match(/iva\s*(\d+(?:[.,]\d+)?)\s*%/i);
+      if (mTax?.[1]) {
+        merged.taxRate = parseFloat(mTax[1].replace(",", "."));
+        break;
+      }
+    }
+  }
+  if (opts.irpfRate === undefined) {
+    for (const r of rows) {
+      const lbl = String(r?.[colCount - 2] || "");
+      const mIrpf = lbl.match(/irpf.*?(\d+(?:[.,]\d+)?)\s*%/i);
+      if (mIrpf?.[1]) {
+        merged.irpfRate = parseFloat(mIrpf[1].replace(",", "."));
+        break;
+      }
+    }
+  }
+  if (!opts.note) {
+    const noteRow = rows.find((r, idx) => idx > Math.max(headerIdx, 0) && /^nota/i.test(String(r?.[0] || "").trim()));
+    if (noteRow?.[0]) merged.note = String(noteRow[0]).trim();
   }
   return merged;
 }
@@ -1595,14 +1978,15 @@ export const sheetsCreateInvoice = async (opts: InvoiceOptions) => {
     const spreadsheetId = target.spreadsheetId;
     const title = opts.title || target.existingTitle || fallbackTitle;
 
-    let effectiveOpts: InvoiceOptions = opts;
+    let effectiveOpts: InvoiceOptions = { ...opts, userId: uId };
     if (target.isInPlaceUpdate) {
       const prev = await readExistingSheetValues(spreadsheetId, uId);
-      effectiveOpts = mergeInvoiceStateFromRows(prev.rows, opts);
+      effectiveOpts = mergeInvoiceStateFromRows(prev.rows, effectiveOpts);
       await clearSheetValuesAndFormatting(spreadsheetId, uId, Math.max(40, prev.rows.length + 10), 8);
       await renameSpreadsheetIfNeeded(spreadsheetId, opts.title, target.existingTitle, uId);
     }
 
+    const resolvedCtx = resolveInvoiceOptionsContext(effectiveOpts);
     const baseLocale = effectiveOpts.locale || "es";
     const writeOut = await writeStructuredMatrixWithLocaleRetry(
       spreadsheetId,
@@ -1615,7 +1999,7 @@ export const sheetsCreateInvoice = async (opts: InvoiceOptions) => {
       return writeOut.error || "❌ Error al escribir factura.";
     }
 
-    await formatInvoiceSheet(spreadsheetId, writeOut.matrix, uId);
+    await formatInvoiceSheet(spreadsheetId, writeOut.matrix, uId, resolvedCtx.sector);
 
     await dbService.saveDriveFolder(uId, "sheet:LAST_ACTIVE", `${spreadsheetId}|${title}`);
     await dbService.saveDriveFolder(uId, "sheet:LAST_INVOICE", `${spreadsheetId}|${title}`);
@@ -1627,7 +2011,7 @@ export const sheetsCreateInvoice = async (opts: InvoiceOptions) => {
       `LINK=${editLink}\n` +
       `MARKDOWN=[${title}](${editLink})\n` +
       (target.isInPlaceUpdate ? `UPDATED_IN_PLACE=true\n` : `RESPUESTA_OBLIGATORIA=[${title}](${editLink})\n`) +
-      `STATUS=OK (${actionLabel} en silvania/ con fórmulas vivas en A1)`
+      `STATUS=OK (${actionLabel} en silvania/ | Tipo: ${INVOICE_TYPES[resolvedCtx.invoiceType].bannerTitle} | Vertical: ${SECTOR_TEMPLATES[resolvedCtx.sector].label})`
     );
   } catch (error: any) {
     return `❌ Error al crear o actualizar la factura estructurada: ${error.message}`;
@@ -1639,6 +2023,8 @@ export interface BudgetItem {
   description: string;
   unitPrice?: number | string;
   total: number | string;
+  category?: string;
+  periodicity?: string;
 }
 
 export interface BudgetOptions {
@@ -1647,7 +2033,13 @@ export interface BudgetOptions {
   company?: string;
   number?: string;
   date?: string;
+  templateType?: string;
   client?: string;
+  project?: string;
+  reference?: string;
+  validity?: string;
+  paymentTerms?: string;
+  email?: string;
   vehicle?: string;
   plate?: string;
   phone?: string;
@@ -1656,6 +2048,8 @@ export interface BudgetOptions {
   extraFields?: SheetExtraField[];
   note?: string;
   includeIva?: boolean;
+  taxRate?: number;
+  irpfRate?: number;
   locale?: "es" | "en";
   userId?: number;
 }
@@ -1685,87 +2079,173 @@ function normalizeBudgetQuantity(rawUnit: number | string | undefined, descripti
   return { qty: 1, desc: `${description}${suffix}`.trim() };
 }
 
+export function resolveBudgetTemplateConfig(opts?: BudgetOptions): BudgetSectorTemplateConfig {
+  const ctxUser = getSafeUserBrandContext(opts?.userId);
+  const itemsText = Array.isArray(opts?.items)
+    ? opts!.items.map((i) => `${i.description || ""} ${i.category || ""} ${i.periodicity || ""}`).join(" ")
+    : "";
+  const hint = `${opts?.title || ""} ${opts?.company || ""} ${opts?.project || ""} ${opts?.reference || ""} ${opts?.note || ""} ${itemsText}`;
+  const hasVehicleSignals = Boolean(opts?.vehicle || opts?.plate || opts?.km !== undefined);
+  const sector = resolveDocumentSector({
+    explicitSector: opts?.templateType,
+    requestHint: hint,
+    profileSector: ctxUser.sector,
+    hasVehicleSignals,
+  });
+  return SECTOR_TEMPLATES[sector];
+}
+
 export function buildBudgetMatrix(opts?: BudgetOptions): (string | number)[][] {
   const isEn = opts?.locale === "en";
-  const company = opts?.company || "TALLER HNOS LEONCIO";
-  const budgetNum = opts?.number || "0142";
+  const tpl = resolveBudgetTemplateConfig(opts);
+  const ctxUser = getSafeUserBrandContext(opts?.userId);
+  const colCount = tpl.columnCount;
+
+  const company = opts?.company || ctxUser.brand || tpl.defaultCompany;
+  const budgetNum = opts?.number || (tpl.sector === "taller" ? "0142" : "P-001");
   const budgetDate = opts?.date || (isEn ? "=TODAY()" : "=HOY()");
-  const client = opts?.client || "JESUS EDUARDO MARTINEZ";
-  const vehicle = opts?.vehicle || "PEUGEOT SCOOTER";
-  const plate = opts?.plate || "8189 NRD";
-  const phone = opts?.phone || "602166780";
-  const km = opts?.km !== undefined ? String(opts.km) : "4.705";
+  const client = opts?.client || tpl.defaultClient;
+  const phone = opts?.phone || (tpl.sector === "taller" ? "602166780" : "[Teléfono]");
+  const contactRight = opts?.email ? `${phone} · ${opts.email}` : phone;
 
-  const defaultItems: BudgetItem[] = [
-    { unit: 1, description: "JUEGO FAROS DELANTERO", total: 280 },
-    { unit: 1, description: "JUEGO INTERMITENTE DELANTERO", total: 86 },
-    { unit: 1, description: "HORQUILLA DELANTERA", total: 250 },
-    { unit: 1, description: "ENCARENADO PEUGEOT SCOOTER 125", total: 280 },
-    { unit: 1, description: "GUARDABARRO DELANTERO", total: 80 },
-    { unit: 1, description: "CUADRO DE LUCES", total: 120 },
-    { unit: 1, description: "MANILLA DELANTERO 40X2", total: 80 },
-    { unit: 1, description: "PROTECTOR PANTALLA DELANTERA", total: 60 },
-    { unit: 1, description: "RETROVISOR DERECHO", total: 52 },
-    { unit: 1, description: "RETROVISOR IZQUIERDO", total: 52 },
-    { unit: 1, description: "NEUMATICO DELANTERO", total: 72 },
-    { unit: 1, description: "LLANTA DE ALUMINIO DELANTERA", total: 138 },
-    { unit: 1, description: "MANO DE OBRA", total: 350 }
-  ];
+  const itemsToUse: BudgetItem[] =
+    opts?.items && opts.items.length > 0
+      ? opts.items
+      : tpl.sampleItems.map((s) => ({
+          unit: s.unit,
+          description: s.description,
+          unitPrice: s.unitPrice,
+          total: s.unit * s.unitPrice,
+          category: s.extraCol,
+        }));
 
-  const itemsToUse = (opts?.items && opts.items.length > 0) ? opts.items : defaultItems;
+  const matrix: (string | number)[][] = [];
+  if (tpl.sector === "taller") {
+    const vehicle = opts?.vehicle || tpl.metadataLabels.defaultProject;
+    const plate = opts?.plate || tpl.metadataLabels.defaultReference;
+    const km = opts?.km !== undefined ? String(opts.km) : tpl.metadataLabels.defaultPaymentTerms;
+    matrix.push(
+      padRow([company], colCount),
+      padRow(["FECHA:", budgetDate], colCount),
+      padRow([`${tpl.documentTitlePrefix} ${budgetNum}`], colCount),
+      padRow([], colCount),
+      padRow(["CLIENTE:", client], colCount),
+      padRow([tpl.metadataLabels.projectLabel, vehicle, tpl.metadataLabels.referenceLabel, plate], colCount),
+      padRow([tpl.metadataLabels.extraRowLeftLabel, phone, tpl.metadataLabels.extraRowRightLabel, km], colCount)
+    );
+  } else {
+    const projectVal = opts?.project || tpl.metadataLabels.defaultProject;
+    const refVal = opts?.reference || tpl.metadataLabels.defaultReference;
+    const validityVal = opts?.validity || tpl.metadataLabels.defaultValidity;
+    const payVal = opts?.paymentTerms || tpl.metadataLabels.defaultPaymentTerms;
+    matrix.push(
+      padRow([company], colCount),
+      padRow(["FECHA:", budgetDate, "REF. / Nº:", budgetNum], colCount),
+      padRow([`${tpl.documentTitlePrefix} · ${budgetNum}`], colCount),
+      padRow([], colCount),
+      padRow(["CLIENTE:", client, "CONTACTO:", contactRight], colCount),
+      padRow([tpl.metadataLabels.projectLabel, projectVal, tpl.metadataLabels.referenceLabel, refVal], colCount),
+      padRow([tpl.metadataLabels.extraRowLeftLabel, validityVal, tpl.metadataLabels.extraRowRightLabel, payVal], colCount)
+    );
+  }
 
-  const matrix: (string | number)[][] = [
-    [company, "", "", ""],
-    ["FECHA:", budgetDate, "", ""],
-    [`PROFORMA ${budgetNum}`, "", "", ""],
-    ["", "", "", ""],
-    ["CLIENTE:", client, "", ""],
-    ["VEHICULO:", vehicle, "MATRICULA:", plate],
-    ["TELEFONO:", phone, "KM:", km]
-  ];
+  appendExtraFieldRows(matrix, opts?.extraFields, colCount);
 
-  appendExtraFieldRows(matrix, opts?.extraFields);
-
-  matrix.push(["", "", "", ""]);
-  matrix.push(["UNIDAD", "DESCRIPCION", "PRECIO UNIT. (€)", "TOTAL (€)"]);
+  matrix.push(padRow([], colCount));
+  matrix.push([...tpl.tableHeaders]);
 
   const firstItemRow = matrix.length + 1;
+  const qtyCol = tpl.qtyColIndex;
+  const priceCol = tpl.priceColIndex;
+  const totalCol = tpl.totalColIndex;
+  const qtyL = colIdxToLetter(qtyCol);
+  const priceL = colIdxToLetter(priceCol);
+  const totalL = colIdxToLetter(totalCol);
 
   for (const item of itemsToUse) {
     const rowNum = matrix.length + 1;
     const { qty, desc } = normalizeBudgetQuantity(item.unit, item.description || "");
     const rawUnitPrice = item.unitPrice !== undefined ? parseNumericAmount(item.unitPrice) : NaN;
     const rawTotal = parseNumericAmount(item.total);
-    const unitPrice = !isNaN(rawUnitPrice) && rawUnitPrice > 0
-      ? rawUnitPrice
-      : (qty > 0 ? Math.round((rawTotal / qty) * 100) / 100 : rawTotal);
+    const unitPrice =
+      !isNaN(rawUnitPrice) && rawUnitPrice > 0
+        ? rawUnitPrice
+        : qty > 0
+          ? Math.round((rawTotal / qty) * 100) / 100
+          : rawTotal;
 
-    matrix.push([
-      qty,
-      desc,
-      unitPrice,
-      `=A${rowNum}*C${rowNum}`
-    ]);
+    if (colCount === 5) {
+      const catOrMode = item.periodicity || item.category || "Incluido";
+      if (tpl.sector === "reformas") {
+        // Col 0: Capítulo/Gremio | Col 1: Descripción | Col 2: Medición | Col 3: Precio | Col 4: Total
+        matrix.push([catOrMode, desc, qty, unitPrice, `=${qtyL}${rowNum}*${priceL}${rowNum}`]);
+      } else {
+        // Col 0: Servicio/Tratamiento | Col 1: Modalidad/Pieza/Zona | Col 2: Cant/Sesiones | Col 3: Tarifa | Col 4: Total
+        matrix.push([desc, catOrMode, qty, unitPrice, `=${qtyL}${rowNum}*${priceL}${rowNum}`]);
+      }
+    } else {
+      matrix.push([qty, desc, unitPrice, `=${qtyL}${rowNum}*${priceL}${rowNum}`]);
+    }
   }
 
   const lastItemRow = matrix.length;
+  matrix.push(padRow([], colCount));
 
-  matrix.push(["", "", "", ""]); // fila en blanco
+  const effectiveIncludeIva =
+    opts?.includeIva !== undefined ? Boolean(opts.includeIva) : tpl.defaultIncludeIva;
+  const taxRate =
+    typeof opts?.taxRate === "number" && !isNaN(opts.taxRate)
+      ? Math.max(0, opts.taxRate)
+      : tpl.defaultTaxRate;
+  const irpfRate = typeof opts?.irpfRate === "number" && opts.irpfRate > 0 ? opts.irpfRate : 0;
 
-  if (opts?.includeIva) {
+  if (effectiveIncludeIva && taxRate > 0) {
     const subtotalRow = matrix.length + 1;
     const ivaRow = matrix.length + 2;
-    matrix.push(["", "", "Subtotal", isEn ? `=SUM(D${firstItemRow}:D${lastItemRow})` : `=SUMA(D${firstItemRow}:D${lastItemRow})`]);
-    matrix.push(["", "", "IVA 21%", isEn ? `=D${subtotalRow}*0.21` : `=D${subtotalRow}*0,21`]);
-    matrix.push(["", "", "TOTAL CON IVA", `=D${subtotalRow}+D${ivaRow}`]);
+    const taxStr = String(taxRate).replace(".", isEn ? "." : ",");
+    const factorStr = String(taxRate / 100).replace(".", isEn ? "." : ",");
+
+    const subRowArr = new Array(colCount).fill("");
+    subRowArr[priceCol] = "Subtotal";
+    subRowArr[totalCol] = isEn
+      ? `=SUM(${totalL}${firstItemRow}:${totalL}${lastItemRow})`
+      : `=SUMA(${totalL}${firstItemRow}:${totalL}${lastItemRow})`;
+    matrix.push(subRowArr);
+
+    const ivaRowArr = new Array(colCount).fill("");
+    ivaRowArr[priceCol] = `IVA ${taxStr}%`;
+    ivaRowArr[totalCol] = `=${totalL}${subtotalRow}*${factorStr}`;
+    matrix.push(ivaRowArr);
+
+    let irpfRow = -1;
+    if (irpfRate > 0) {
+      irpfRow = matrix.length + 1;
+      const irpfFactor = String(irpfRate / 100).replace(".", isEn ? "." : ",");
+      const irpfArr = new Array(colCount).fill("");
+      irpfArr[priceCol] = `IRPF (-${irpfRate}%)`;
+      irpfArr[totalCol] = `=-${totalL}${subtotalRow}*${irpfFactor}`;
+      matrix.push(irpfArr);
+    }
+
+    const totalRowArr = new Array(colCount).fill("");
+    totalRowArr[priceCol] = "TOTAL CON IVA";
+    totalRowArr[totalCol] =
+      irpfRow > 0
+        ? `=${totalL}${subtotalRow}+${totalL}${ivaRow}+${totalL}${irpfRow}`
+        : `=${totalL}${subtotalRow}+${totalL}${ivaRow}`;
+    matrix.push(totalRowArr);
+
+    const footNote = opts?.note || tpl.defaultNote;
+    if (footNote) matrix.push(padRow([footNote], colCount));
   } else {
-    const note = opts?.note || "Nota: Esta proforma no incluye IVA";
-    matrix.push([
-      note,
-      "",
-      "TOTAL",
-      isEn ? `=SUM(D${firstItemRow}:D${lastItemRow})` : `=SUMA(D${firstItemRow}:D${lastItemRow})`
-    ]);
+    const note = opts?.note || tpl.defaultNote;
+    const totalRowArr = new Array(colCount).fill("");
+    totalRowArr[0] = note;
+    totalRowArr[priceCol] = "TOTAL";
+    totalRowArr[totalCol] = isEn
+      ? `=SUM(${totalL}${firstItemRow}:${totalL}${lastItemRow})`
+      : `=SUMA(${totalL}${firstItemRow}:${totalL}${lastItemRow})`;
+    matrix.push(totalRowArr);
   }
 
   return matrix;
@@ -1777,12 +2257,39 @@ function mergeBudgetStateFromRows(rows: any[][], opts: BudgetOptions): BudgetOpt
   if (!merged.company && rows[0]?.[0]) merged.company = String(rows[0][0]).trim();
   if (!merged.date && rows[1]?.[1] && !String(rows[1][1]).startsWith("=")) merged.date = String(rows[1][1]).trim();
   if (!merged.number && rows[2]?.[0]) {
-    const m = String(rows[2][0]).match(/PROFORMA\s+(.+)/i);
+    const m = String(rows[2][0]).match(/(?:PROFORMA|PRESUPUESTO(?:\s+DE\s+\S+)?|HONORARIOS)\s*[·]?\s*(.+)/i);
     if (m?.[1]) merged.number = m[1].trim();
   }
 
-  const headerIdx = rows.findIndex(r => String(r?.[0] || "").trim().toUpperCase() === "UNIDAD");
-  const metaStop = headerIdx > 4 ? headerIdx : Math.min(rows.length, 9);
+  const headerIdx = rows.findIndex((r) => {
+    const c0 = String(r?.[0] || "").trim().toUpperCase();
+    const last = String(r?.[Math.max(0, (r?.length || 1) - 1)] || "").trim().toUpperCase();
+    return c0 === "UNIDAD" || last === "TOTAL (€)" || last === "IMPORTE (€)";
+  });
+  const colCount = headerIdx >= 0 && rows[headerIdx]?.length ? Math.max(4, rows[headerIdx].length) : 4;
+  const isReformasInv =
+    headerIdx >= 0 && String(rows[headerIdx]?.[0] || "").trim().toUpperCase().includes("CAPÍTULO");
+  if (!merged.templateType && headerIdx >= 0) {
+    const hLine = rows[headerIdx].map((x: any) => String(x || "")).join(" ");
+    if (/MODALIDAD/i.test(hLine)) merged.templateType = "agencia_ia";
+    else if (/PIEZA|TRATAMIENTO/i.test(hLine)) merged.templateType = "clinica_dental";
+    else if (/CAP[IÍ]TULO/i.test(hLine)) merged.templateType = "reformas";
+    else if (/INMUEBLE/i.test(hLine)) merged.templateType = "inmobiliaria";
+    else if (/ÁREA|HONORARIOS/i.test(hLine)) merged.templateType = "asesoria";
+  }
+  const isReformasHeader =
+    headerIdx >= 0 && String(rows[headerIdx]?.[0] || "").trim().toUpperCase().includes("CAPÍTULO");
+  if (!merged.templateType && headerIdx >= 0) {
+    const hLine = rows[headerIdx].map((x: any) => String(x || "")).join(" ");
+    if (/UNIDAD/i.test(String(rows[headerIdx]?.[0] || ""))) merged.templateType = "taller";
+    else if (/MODALIDAD/i.test(hLine)) merged.templateType = "agencia_ia";
+    else if (/PIEZA|TRATAMIENTO/i.test(hLine)) merged.templateType = "clinica_dental";
+    else if (/CAP[IÍ]TULO/i.test(hLine)) merged.templateType = "reformas";
+    else if (/INMUEBLE/i.test(hLine)) merged.templateType = "inmobiliaria";
+    else if (/ÁREA|HONORARIOS/i.test(hLine)) merged.templateType = "asesoria";
+  }
+
+  const metaStop = headerIdx > 4 ? headerIdx : Math.min(rows.length, 10);
   const existingExtra: SheetExtraField[] = [];
   for (let r = 4; r < metaStop; r++) {
     const l1 = String(rows[r]?.[0] || "").trim();
@@ -1791,11 +2298,16 @@ function mergeBudgetStateFromRows(rows: any[][], opts: BudgetOptions): BudgetOpt
     const v2 = String(rows[r]?.[3] || "").trim();
     if (/^cliente/i.test(l1)) merged.client ||= v1;
     else if (/^veh[ií]culo/i.test(l1)) merged.vehicle ||= v1;
+    else if (/^(proyecto|especialista|direcci[oó]n|inmueble|asunto)/i.test(l1)) merged.project ||= v1;
     else if (/^tel[eé]fono/i.test(l1)) merged.phone ||= v1;
+    else if (/^validez/i.test(l1)) merged.validity ||= v1;
     else if (l1) existingExtra.push({ label: l1, value: v1 });
 
     if (/^matr[ií]cula/i.test(l2)) merged.plate ||= v2;
     else if (/^km/i.test(l2)) merged.km = merged.km ?? v2;
+    else if (/^contacto/i.test(l2)) merged.phone ||= v2;
+    else if (/^(alcance|n[ºo]\s*historia|plazo|operaci[oó]n|nif|referencia)/i.test(l2)) merged.reference ||= v2;
+    else if (/^(forma de pago|financiaci[oó]n|hitos|condiciones)/i.test(l2)) merged.paymentTerms ||= v2;
     else if (l2) existingExtra.push({ label: l2, value: v2 });
   }
   if (opts.extraFields && opts.extraFields.length > 0) {
@@ -1812,28 +2324,62 @@ function mergeBudgetStateFromRows(rows: any[][], opts: BudgetOptions): BudgetOpt
     if (!opts.items) {
       const parsedItems: BudgetItem[] = [];
       for (let r = headerIdx + 1; r < rows.length; r++) {
-        const u = rows[r]?.[0];
-        const desc = String(rows[r]?.[1] || "").trim();
-        const col2 = rows[r]?.[2];
-        const col3 = rows[r]?.[3];
-        if (!desc && !u) break;
-        if (/^(subtotal|iva|total)/i.test(String(col2 || ""))) break;
-        const unitPrice = parseNumericAmount(col2);
-        const total = parseNumericAmount(col3);
-        parsedItems.push({
-          unit: u ?? 1,
-          description: desc,
-          unitPrice: unitPrice > 0 ? unitPrice : undefined,
-          total: unitPrice > 0 ? unitPrice * (parseNumericAmount(u) || 1) : total
-        });
+        if (rows[r]?.every((c: any) => String(c ?? "").trim() === "")) break;
+        const priceColVal = rows[r]?.[colCount - 2];
+        if (/^(subtotal|iva|retenci|irpf|total)/i.test(String(priceColVal || ""))) break;
+
+        if (colCount >= 5) {
+          const c0 = String(rows[r]?.[0] || "").trim();
+          const c1 = String(rows[r]?.[1] || "").trim();
+          const u = rows[r]?.[2];
+          const unitPrice = parseNumericAmount(rows[r]?.[3]);
+          const total = parseNumericAmount(rows[r]?.[4]);
+          parsedItems.push({
+            unit: u ?? 1,
+            description: isReformasHeader ? c1 : c0,
+            category: isReformasHeader ? c0 : c1,
+            unitPrice: unitPrice > 0 ? unitPrice : undefined,
+            total: unitPrice > 0 ? unitPrice * (parseNumericAmount(u) || 1) : total,
+          });
+        } else {
+          const u = rows[r]?.[0];
+          const desc = String(rows[r]?.[1] || "").trim();
+          const unitPrice = parseNumericAmount(rows[r]?.[2]);
+          const total = parseNumericAmount(rows[r]?.[3]);
+          if (!desc && !u) break;
+          parsedItems.push({
+            unit: u ?? 1,
+            description: desc,
+            unitPrice: unitPrice > 0 ? unitPrice : undefined,
+            total: unitPrice > 0 ? unitPrice * (parseNumericAmount(u) || 1) : total
+          });
+        }
       }
       if (parsedItems.length > 0) merged.items = parsedItems;
     }
     if (opts.includeIva === undefined) {
-      merged.includeIva = rows.some(r => /iva\s*\d*%?/i.test(String(r?.[2] || "")));
+      merged.includeIva = rows.some(r => /iva\s*\d*%?/i.test(String(r?.[colCount - 2] || "")));
+    }
+    if (opts.taxRate === undefined) {
+      for (const r of rows) {
+        const mTax = String(r?.[colCount - 2] || "").match(/iva\s*(\d+(?:[.,]\d+)?)\s*%/i);
+        if (mTax?.[1]) {
+          merged.taxRate = parseFloat(mTax[1].replace(",", "."));
+          break;
+        }
+      }
+    }
+    if (opts.irpfRate === undefined) {
+      for (const r of rows) {
+        const mIrpf = String(r?.[colCount - 2] || "").match(/irpf.*?(\d+(?:[.,]\d+)?)\s*%/i);
+        if (mIrpf?.[1]) {
+          merged.irpfRate = parseFloat(mIrpf[1].replace(",", "."));
+          break;
+        }
+      }
     }
     if (!opts.note) {
-      const noteRow = rows.find(r => /^nota:/i.test(String(r?.[0] || "").trim()));
+      const noteRow = rows.find(r => /^(nota|condiciones|honorarios):/i.test(String(r?.[0] || "").trim()));
       if (noteRow?.[0]) merged.note = String(noteRow[0]).trim();
     }
   }
@@ -1852,14 +2398,15 @@ export const sheetsCreateBudget = async (opts: BudgetOptions) => {
     const spreadsheetId = target.spreadsheetId;
     const title = opts.title || target.existingTitle || fallbackTitle;
 
-    let effectiveOpts: BudgetOptions = opts;
+    let effectiveOpts: BudgetOptions = { ...opts, userId: uId };
     if (target.isInPlaceUpdate) {
       const prev = await readExistingSheetValues(spreadsheetId, uId);
-      effectiveOpts = mergeBudgetStateFromRows(prev.rows, opts);
+      effectiveOpts = mergeBudgetStateFromRows(prev.rows, effectiveOpts);
       await clearSheetValuesAndFormatting(spreadsheetId, uId, Math.max(50, prev.rows.length + 12), 8);
       await renameSpreadsheetIfNeeded(spreadsheetId, opts.title, target.existingTitle, uId);
     }
 
+    const tpl = resolveBudgetTemplateConfig(effectiveOpts);
     const baseLocale = effectiveOpts.locale || "es";
     const writeOut = await writeStructuredMatrixWithLocaleRetry(
       spreadsheetId,
@@ -1872,7 +2419,9 @@ export const sheetsCreateBudget = async (opts: BudgetOptions) => {
       return writeOut.error || "❌ Error al escribir presupuesto.";
     }
 
-    await formatBudgetSheet(spreadsheetId, writeOut.matrix, Boolean(effectiveOpts?.includeIva), uId);
+    const effectiveHasIva =
+      effectiveOpts?.includeIva !== undefined ? Boolean(effectiveOpts.includeIva) : tpl.defaultIncludeIva;
+    await formatBudgetSheet(spreadsheetId, writeOut.matrix, effectiveHasIva, uId, tpl);
 
     await dbService.saveDriveFolder(uId, "sheet:LAST_ACTIVE", `${spreadsheetId}|${title}`);
     await dbService.saveDriveFolder(uId, "sheet:LAST_BUDGET", `${spreadsheetId}|${title}`);
@@ -1884,7 +2433,7 @@ export const sheetsCreateBudget = async (opts: BudgetOptions) => {
       `LINK=${editLink}\n` +
       `MARKDOWN=[${title}](${editLink})\n` +
       (target.isInPlaceUpdate ? `UPDATED_IN_PLACE=true\n` : `RESPUESTA_OBLIGATORIA=[${title}](${editLink})\n`) +
-      `STATUS=OK (${actionLabel} en silvania/ con cálculo automático de totales en A1)`
+      `STATUS=OK (${actionLabel} en silvania/ | Plantilla: ${tpl.label} | Cálculo automático)`
     );
   } catch (error: any) {
     return `❌ Error al crear o actualizar el presupuesto estructurado: ${error.message}`;
