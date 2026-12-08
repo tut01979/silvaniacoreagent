@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Silvania Motor · Taller Mecánico Demo | Asistente IA</title>
+  <link rel="stylesheet" href="/demo/demo-shared.css" />
+</head>
+<body>
+  <header class="demo-topbar">
+    <div class="container demo-topbar-inner">
+      <a href="#inicio" class="demo-brand">
+        <div class="demo-logo">SM</div>
+        <div>
+          <span class="demo-brand-title">Silvania Motor</span>
+          <span class="demo-brand-sub">Demo Oficial · Taller Multimarca</span>
+        </div>
+      </a>
+      <nav class="demo-nav">
+        <a href="#servicios">Servicios</a>
+        <a href="#reservar">Pedir cita</a>
+        <a href="/demos">← Otras demos</a>
+        <button type="button" class="btn btn-primary btn-sm" data-open-silvania-widget>🎙️ Asistente IA</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="inicio" class="container">
+    <section class="hero">
+      <span class="hero-badge">🔧 Demo Silvania · Talleres Mecánicos</span>
+      <h1>Tu taller responde consultas y agenda citas 24/7 sin interrumpir el elevador</h1>
+      <p class="lead">Recepción automática de vehículos por web o WhatsApp, reserva directa en Google Calendar y generación de partes de entrada y proformas en Google Sheets.</p>
+      <div class="hero-actions">
+        <a href="#reservar" class="btn btn-primary">📅 Reservar Cita en Taller</a>
+        <button type="button" class="btn btn-outline" data-open-silvania-widget>🎙️ Hablar con Recepción IA</button>
+      </div>
+    </section>
+
+    <section id="servicios" class="section">
+      <h2>Servicios destacados en taller</h2>
+      <p class="sec-sub">Flujo diseñado para talleres de coche, moto o multimarca sin saturar el teléfono.</p>
+      <div class="cards-grid">
+        <div class="card"><div class="card-icon">🛠️</div><h3>Mantenimiento y Pre-ITV</h3><p>Cambio de aceite y filtros, revisión de puntos de seguridad y puesta a punto rápida.</p></div>
+        <div class="card"><div class="card-icon">💻</div><h3>Diagnosis Electrónica</h3><p>Lectura de fallos, batería, sistema eléctrico y detección temprana de averías.</p></div>
+        <div class="card"><div class="card-icon">📋</div><h3>Partes y Proformas</h3><p>Registro automático en `Taller_Partes` y proformas con piezas, mano de obra y matrícula.</p></div>
+      </div>
+    </section>
+
+    <section id="reservar" class="section">
+      <div class="booking-panel">
+        <h2>Reserva online sin llamadas perdidas</h2>
+        <p class="sec-sub" style="margin-bottom:0.6rem;">Elige uno de los huecos libres reales del calendario demo:</p>
+        <div id="demo-slots-grid" class="slots-grid"></div>
+        <form id="demo-booking-form">
+          <input type="hidden" id="demo-slot-start" />
+          <input type="hidden" id="demo-slot-label" />
+          <div class="form-row">
+            <input id="demo-name" class="demo-input" type="text" placeholder="Nombre del cliente" required />
+            <input id="demo-email" class="demo-input" type="email" placeholder="Email para confirmación" required />
+            <input id="demo-notes" class="demo-input" type="text" placeholder="Ej. Revisión frenos / Pre-ITV" />
+          </div>
+          <button id="demo-submit-btn" type="submit" class="btn btn-primary">Confirmar Cita Demo</button>
+        </form>
+        <div id="demo-booking-status" class="demo-status"></div>
+      </div>
+
+      <div class="silvania-banner">
+        <div>
+          <strong>¿Quieres este sistema en tu taller?</strong>
+          <p style="font-size:0.86rem;color:#94a3b8;">Web, citas en Calendar, WhatsApp conectado y tu libro de partes en Google Drive.</p>
+        </div>
+        <a href="https://t.me/Silvania_Core_Agent_Bot" target="_blank" rel="noopener" class="btn btn-outline btn-sm">Probar en Telegram</a>
+      </div>
+    </section>
+
+    <footer class="demo-footer">
+      <span><strong>Silvania Motor Demo</strong> · Potenciado por Silvania AI</span>
+      <span><a href="/demos">Ver todas las demos</a> · <a href="/privacy">Privacidad</a></span>
+    </footer>
+  </main>
+
+  <script>window.SILVANIA_DEMO_CONFIG = { agentId: "demo-taller" };</script>
+  <script src="/demo/demo-shared.js"></script>
+  <script
+    src="/widget.js"
+    data-agent-id="demo-taller"
+    data-voice="Lucia"
+    data-title="Recepción Taller IA"
+    data-brand="Silvania Motor"
+    data-subtitle="🔧 Citas y consultas · Demo"
+    data-avatar="🔧"
+    data-welcome="¡Hola! Soy la asistente de Silvania Motor. ¿Qué vehículo tienes y qué revisión necesitas?"
+    data-placeholder="Cuéntanos qué necesita tu vehículo..."
+    data-notes-placeholder="Modelo de coche/moto y motivo"
+  ></script>
+</body>
+</html>

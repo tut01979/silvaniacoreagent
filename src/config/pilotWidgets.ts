@@ -1,3 +1,7 @@
+import fs from "fs";
+import path from "path";
+import { userWorkspaceProfile } from "../services/userWorkspaceProfile.js";
+
 export interface WidgetSlotPair {
   primaryStart: string;
   primaryLabel: string;
@@ -10,9 +14,8 @@ export interface PilotWidgetConfig {
   isPilotClient: boolean;
   displayName: string;
   /**
-   * Cuenta Google / Telegram userId propietario del calendario del piloto.
-   * Si el taller vincula su propio Google (/auth), definir TALLER_LEONCIO_USER_ID en variables de entorno.
-   * Mientras tanto, reutiliza el calendario del admin demo etiquetando evento y fila de Sheets.
+   * Cuenta Google / Telegram userId propietario del calendario del piloto o cliente.
+   * Para clientes `cli_<userId>`, apunta directo al Calendar, Drive y Sheets del cliente.
    */
   calendarOwnerUserId: number;
   /** Etiqueta guardada en la columna "Canal de Origen" de la Sheet canónica para no mezclar con Silvania. */
@@ -32,6 +35,216 @@ export interface PilotWidgetConfig {
   extraNotesPrefix?: string;
 }
 
+interface SectorDemoPreset {
+  agentId: string;
+  displayName: string;
+  leadChannelLabel: string;
+  roleTitle: string;
+  locationLabel: string;
+  servicesList: string;
+  initialGreeting: string;
+  bookingNoun: string;
+  directKeywords: RegExp;
+  extraNotesPrefix: string;
+  telegramTitle: string;
+}
+
+const SILVANIA_DEMO_PRESETS: Record<string, SectorDemoPreset> = {
+  "demo-reformas": {
+    agentId: "demo-reformas",
+    displayName: "Silvania Reformas & Interiorismo (Demo)",
+    leadChannelLabel: "Demo Silvania – Reformas",
+    roleTitle: "asesora de atención y visitas técnicas de Silvania Reformas & Interiorismo",
+    locationLabel: "servicio integral de reformas en vivienda y locales comerciales",
+    servicesList:
+      "reforma integral de viviendas, renovación de cocinas y baños, albañilería, fontanería, electricidad certificada, pladur, pintura y diseño 3D con presupuesto cerrado por partidas",
+    initialGreeting:
+      "¡Hola! Soy la asistente de Silvania Reformas (demo interactiva). ¿Qué estancia o proyecto te gustaría reformar?",
+    bookingNoun: "visita técnica y valoración de obra",
+    directKeywords: /\b(cita|visita|presupuesto|reforma|ba[ñn]o|cocina|obra|metros|alba[ñn]il|pintura|hueco)\b/i,
+    extraNotesPrefix: "🏗️ **Tipo de reforma / zona:**",
+    telegramTitle: "🏗️ **NUEVA CITA DEMO SILVANIA ('Reformas e Interiorismo')**",
+  },
+  "demo-taller": {
+    agentId: "demo-taller",
+    displayName: "Silvania Motor · Taller Demo",
+    leadChannelLabel: "Demo Silvania – Taller",
+    roleTitle: "recepcionista digital de Silvania Motor (demo interactiva para talleres mecánicos)",
+    locationLabel: "taller multimarca de mantenimiento, diagnosis y mecánica rápida",
+    servicesList:
+      "mantenimiento periódico oficial, diagnosis electrónica, frenos y neumáticos, embrague y distribución, aire acondicionado, pre-ITV completa y electricidad del automóvil",
+    initialGreeting:
+      "¡Hola! Soy la asistente virtual de Silvania Motor (demo para talleres). ¿Qué vehículo tienes y qué revisión necesita?",
+    bookingNoun: "cita de revisión o diagnosis en taller",
+    directKeywords: /\b(cita|hora|reservar|revisi[oó]n|itv|frenos|aceite|embrague|diagnosis|coche|moto|taller)\b/i,
+    extraNotesPrefix: "🚗 **Vehículo / Motivo:**",
+    telegramTitle: "🔧 **NUEVA CITA DEMO SILVANIA ('Taller Mecánico')**",
+  },
+  "demo-clinica-dental": {
+    agentId: "demo-clinica-dental",
+    displayName: "Silvania Dental Studio (Demo)",
+    leadChannelLabel: "Demo Silvania – Clínica Dental",
+    roleTitle: "coordinadora de pacientes de Silvania Dental Studio (demo interactiva para clínicas dentales)",
+    locationLabel: "clínica odontológica multidisciplinar",
+    servicesList:
+      "primera revisión diagnóstica, implantología guiada, ortodoncia invisible, estética dental y blanqueamiento, endodoncia, higiene dental e odontopediatría",
+    initialGreeting:
+      "¡Hola! Soy la asistente de Silvania Dental Studio (demo para clínicas dentales). ¿Cómo te llamas y en qué tratamiento estás interesado?",
+    bookingNoun: "primera valoración dental",
+    directKeywords: /\b(cita|hora|valoraci[oó]n|revisi[oó]n|implante|ortodoncia|limpieza|higiene|dolor|muela|blanqueamiento|dental)\b/i,
+    extraNotesPrefix: "🦷 **Tratamiento / Consulta:**",
+    telegramTitle: "🦷 **NUEVA CITA DEMO SILVANIA ('Clínica Dental')**",
+  },
+  "demo-estetica": {
+    agentId: "demo-estetica",
+    displayName: "Silvania Estética & Bienestar (Demo)",
+    leadChannelLabel: "Demo Silvania – Medicina Estética",
+    roleTitle: "asesora de bienestar de Silvania Estética & Bienestar (demo interactiva para centros estéticos)",
+    locationLabel: "centro de medicina estética avanzada y cuidado facial/corporal",
+    servicesList:
+      "diagnóstico facial personalizado, hidratación y rejuvenecimiento sin cirugía, depilación láser médica, tratamientos corporales reafirmantes y asesoramiento dermoestético",
+    initialGreeting:
+      "¡Hola! Soy la asesora virtual de Silvania Estética (demo para clínicas de belleza). ¿Qué tratamiento facial o corporal te gustaría consultar?",
+    bookingNoun: "sesión de diagnóstico estético personalizado",
+    directKeywords: /\b(cita|valoraci[oó]n|l[aá]ser|facial|tratamiento|botox|hialur[oó]nico|limpieza|corporal|est[eé]tica|belleza)\b/i,
+    extraNotesPrefix: "✨ **Tratamiento de interés:**",
+    telegramTitle: "✨ **NUEVA CITA DEMO SILVANIA ('Clínica Estética')**",
+  },
+};
+
+function buildSectorDemoWidgetProfile(preset: SectorDemoPreset, ownerAdminId: number): PilotWidgetConfig {
+  return {
+    agentId: preset.agentId,
+    isPilotClient: true,
+    displayName: preset.displayName,
+    calendarOwnerUserId: ownerAdminId,
+    leadChannelLabel: preset.leadChannelLabel,
+    initialGreeting: preset.initialGreeting,
+    extraNotesPrefix: preset.extraNotesPrefix,
+    buildSystemPrompt: (slots, channelMode = "web") =>
+      `Eres la ${preset.roleTitle}, representando una web demostración real construida con Silvania.ai.\n` +
+      `Hablas en primera persona femenina, con trato cercano, elegante, claro y directo en español.\n\n` +
+      `DATOS DE ESTA DEMO (${preset.displayName}):\n` +
+      `- Ámbito: ${preset.locationLabel}\n` +
+      `- Servicios demostrativos: ${preset.servicesList}\n` +
+      `- Regla de precios: NUNCA inventes tarifas cerradas ni promesas médicas/técnicas irrevocables; orienta que los presupuestos finales se personalizan tras la valoración y pueden generarse en minutos desde Silvania.\n\n` +
+      `FLUJO DE ATENCIÓN Y CITA:\n` +
+      `1. Si saluda o consulta un servicio: resuelve su duda brevemente con naturalidad (1 frase) y ofrece los DOS HUECOS LIBRES REALES verificados en agenda para su ${preset.bookingNoun}: "${slots.primaryLabel}" o "${slots.secondaryLabel}". Termina preguntando: "¿Cuál de los dos te viene mejor?"\n` +
+      (channelMode === "whatsapp"
+        ? `2. Si elige un hueco por WhatsApp: pide su nombre y que escriba su email por texto para enviar la confirmación sin errores.\n`
+        : `2. Si elige día u hora sin pulsar botón: invítale a completar su nombre, email y detalle breve en el formulario de reserva de esta página para recibir su confirmación real.\n`) +
+      `3. Respuesta breve y natural pensada para lectura rápida y voz con Lucía (máximo 450 caracteres, sin asteriscos ni Markdown).`,
+    buildFallbackReply: (userTurnsBefore, userMessage, slots, channelMode = "web") => {
+      if (preset.directKeywords.test(userMessage) || userTurnsBefore >= 1) {
+        const tail =
+          channelMode === "whatsapp"
+            ? "Dime cuál prefieres junto con tu nombre y correo para confirmarlo."
+            : "¿Cuál de los dos huecos prefieres para tu valoración?";
+        return `En ${preset.displayName} estaremos encantados de atenderte. Tengo disponibles ${slots.primaryLabel} o ${slots.secondaryLabel}. ${tail}`;
+      }
+      return preset.initialGreeting;
+    },
+    buildCalendarTitle: (leadName) => `${preset.displayName} — ${leadName}`,
+    buildCalendarDescription: ({ leadName, leadEmail, notes }) =>
+      `Cita demostrativa solicitada en ${preset.displayName} (Silvania Demo Web).\n` +
+      `Cliente: ${leadName}\n` +
+      `Email: ${leadEmail}\n` +
+      (notes ? `Detalle: ${notes}\n` : "") +
+      `Etiqueta origen: ${preset.leadChannelLabel}`,
+    buildBookingConfirmation: (leadName, leadEmail, slotDisplay) =>
+      `¡Perfecto, ${leadName}! Tu ${preset.bookingNoun} en ${preset.displayName} ha quedado registrada para el ${slotDisplay}. Hemos enviado la invitación a ${leadEmail}.`,
+    buildAdminTelegramTitle: () => preset.telegramTitle,
+  };
+}
+
+function readLocalSetterOfferSnippet(userId: number): string {
+  try {
+    const ofertaPath = path.join(process.cwd(), "data", `user_${userId}`, "agents", "setter", "empresa_y_oferta.md");
+    if (!fs.existsSync(ofertaPath)) return "";
+    return fs.readFileSync(ofertaPath, "utf8").slice(0, 900).trim();
+  } catch {
+    return "";
+  }
+}
+
+function buildDynamicClientWidgetProfile(
+  rawAgentId: string,
+  clientUserId: number
+): PilotWidgetConfig {
+  const prof = userWorkspaceProfile.getLocalProfile(clientUserId, false);
+  const brand = prof?.nombreMarca || "Nuestro Equipo";
+  const sector = prof?.sectorActividad || "servicios profesionales";
+  const offer = prof?.queOfrece || "atención personalizada, consultas y citas";
+  const tone = prof?.tonoPreferido || "cercano, profesional y claro";
+  const rules = prof?.reglasOperativas || "";
+  const setterOffer = readLocalSetterOfferSnippet(clientUserId);
+
+  return {
+    agentId: rawAgentId,
+    isPilotClient: true,
+    displayName: brand,
+    calendarOwnerUserId: clientUserId,
+    leadChannelLabel: `${brand} – Web`,
+    initialGreeting: `¡Hola! Soy el asistente de ${brand}. ¿Cómo te llamas y en qué podemos ayudarte hoy?`,
+    extraNotesPrefix: "📝 **Motivo / Consulta:**",
+    buildSystemPrompt: (slots, channelMode = "web") =>
+      `Eres el asistente comercial y de citas oficial de ${brand} (${sector}).\n` +
+      `Tono configurado en el Drive del cliente: ${tone}.\n\n` +
+      `FICHA REAL DEL NEGOCIO (GOOGLE DRIVE / PERFIL):\n` +
+      `- Marca: ${brand}\n` +
+      `- Sector: ${sector}\n` +
+      `- Oferta y servicios: ${offer}\n` +
+      (rules ? `- Reglas operativas: ${rules}\n` : "") +
+      (setterOffer ? `- Detalle comercial (Setter Drive):\n${setterOffer}\n` : "") +
+      `\nFLUJO DE ATENCIÓN Y AGENDA:\n` +
+      `1. Atiende la consulta con amabilidad sin inventar precios ni datos ajenos a la ficha anterior.\n` +
+      `2. Cuando el visitante muestre interés en cita, llamada o presupuesto, propón los DOS HUECOS LIBRES REALES de Google Calendar: "${slots.primaryLabel}" o "${slots.secondaryLabel}" y pregunta cuál le viene mejor.\n` +
+      (channelMode === "whatsapp"
+        ? `3. Si elige un hueco por WhatsApp, pide su nombre y que escriba su correo electrónico en texto para enviar la confirmación.\n`
+        : `3. Si elige horario, invítale a completar su nombre, correo y breve motivo en el formulario que aparece en el chat.\n`) +
+      `4. Respuesta concisa y natural optimizada para voz (máximo 450 caracteres, sin asteriscos ni Markdown).`,
+    buildFallbackReply: (userTurnsBefore, userMessage, slots) => {
+      const wantsSlot = /\b(cita|hora|reservar|agendar|presupuesto|consulta|precio|llamar|hueco)\b/i.test(userMessage);
+      if (wantsSlot || userTurnsBefore >= 1) {
+        return `En ${brand} estaremos encantados de atenderte. Tengo disponibilidad el ${slots.primaryLabel} o el ${slots.secondaryLabel}. ¿Cuál de los dos te viene mejor?`;
+      }
+      return `¡Hola! Gracias por contactar con ${brand}. ¿Cómo te llamas y qué servicio necesitas?`;
+    },
+    buildCalendarTitle: (leadName) => `Cita Web ${brand} — ${leadName}`,
+    buildCalendarDescription: ({ leadName, leadEmail, notes }) =>
+      `Cita agendada desde el Widget Web de ${brand} (Silvania CoreAgent).\n` +
+      `Cliente: ${leadName}\n` +
+      `Email: ${leadEmail}\n` +
+      (notes ? `Motivo: ${notes}\n` : ""),
+    buildBookingConfirmation: (leadName, leadEmail, slotDisplay) =>
+      `¡Listo, ${leadName}! Tu cita con ${brand} queda reservada para el ${slotDisplay}. Hemos enviado la invitación a ${leadEmail}.`,
+    buildAdminTelegramTitle: () => `📅 **NUEVA CITA EN TU WEB ("${brand}")**`,
+  };
+}
+
+export function buildClientWidgetEmbedSnippet(params: {
+  baseUrl: string;
+  userId: number;
+  brandName?: string;
+  voiceName?: string;
+}): string {
+  const brand = (params.brandName || "Mi Negocio").replace(/"/g, "'");
+  const voice = params.voiceName && params.voiceName.toLowerCase().includes("alvaro") ? "Alvaro" : "Lucia";
+  const agentId = `cli_${params.userId}`;
+  const cleanBase = params.baseUrl.replace(/\/$/, "");
+  return (
+    `<script\n` +
+    `  src="${cleanBase}/widget.js"\n` +
+    `  data-agent-id="${agentId}"\n` +
+    `  data-voice="${voice}"\n` +
+    `  data-title="Habla con ${brand}"\n` +
+    `  data-brand="${brand}"\n` +
+    `  data-subtitle="🎙️ Asistente IA · Citas y consultas"\n` +
+    `  data-welcome="¡Hola! Soy el asistente de ${brand}. ¿En qué te ayudamos hoy?"\n` +
+    `></script>`
+  );
+}
+
 function resolveTallerLeoncioOwnerId(defaultAdminId: number): number {
   const fromEnv = Number.parseInt(String(process.env.TALLER_LEONCIO_USER_ID || "").trim(), 10);
   if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv;
@@ -42,8 +255,24 @@ export function resolvePilotWidgetProfile(
   rawAgentId: string | undefined,
   defaultAdminId: number
 ): PilotWidgetConfig {
-  const normalized = String(rawAgentId || "silvania").trim().toLowerCase();
+  const rawTrimmed = String(rawAgentId || "silvania").trim();
+  const normalized = rawTrimmed.toLowerCase();
 
+  // 1. Cliente dinámico vinculado en Telegram + Google Drive (ej. cli_1572946817 / u_1572946817)
+  const clientMatch = normalized.match(/^(?:cli|u)_(\d{4,20})$/);
+  if (clientMatch?.[1]) {
+    const clientUserId = parseInt(clientMatch[1], 10);
+    if (Number.isFinite(clientUserId) && clientUserId > 0) {
+      return buildDynamicClientWidgetProfile(`cli_${clientUserId}`, clientUserId);
+    }
+  }
+
+  // 2. Demos genéricas oficiales por vertical de Silvania
+  if (normalized in SILVANIA_DEMO_PRESETS) {
+    return buildSectorDemoWidgetProfile(SILVANIA_DEMO_PRESETS[normalized], defaultAdminId);
+  }
+
+  // 3. Piloto existente Taller Hermanos Leoncio (retrocompatible 100%)
   if (normalized === "taller-leoncio" || normalized === "hnos-leoncio" || normalized === "leoncio") {
     return {
       agentId: "taller-leoncio",
@@ -101,9 +330,9 @@ export function resolvePilotWidgetProfile(
     };
   }
 
-  // Perfil oficial por defecto: Silvania AI ("Habla con Silvania")
+  // 4. Perfil oficial por defecto: Silvania AI ("Habla con Silvania")
   return {
-    agentId: String(rawAgentId || "silvania").slice(0, 40) || "silvania",
+    agentId: rawTrimmed.slice(0, 40) || "silvania",
     isPilotClient: false,
     displayName: "Silvania AI",
     calendarOwnerUserId: defaultAdminId,
@@ -126,7 +355,7 @@ export function resolvePilotWidgetProfile(
           `EMAIL PARA INVITACIONES (OBLIGATORIO):\n` +
           `- Para enviar una invitación de reunión/cita o añadir un invitado en Calendar, el correo DEBE haberlo escrito el usuario en un mensaje de texto en este chat.\n` +
           `- Si el usuario solo lo dijo por nota de voz/audio, pídele amablemente que lo escriba en texto: "Para no equivocarme al enviar la invitación, ¿me escribes el correo en un mensaje de texto?"\n` +
-          `- Cuando lo escriba por texto, REPITE ese correo exactamente y pide confirmación breve ("¿Envío la invitación a nombre@dominio.com?") antes de dar la cita por confirmada. No inventes ni corrijas dominios dudosos sin confirmar.\n\n` +
+          `- Cuando lo escriba por texto, REPITE ese correo exactamente y pide confirmación breve ("¿Envío la invitación a nombre@dominio.com?") antes de darla por confirmada. No inventes ni corrijas dominios dudosos sin confirmar.\n\n` +
           `PROHIBICIONES:\n` +
           `- No inventes precios fijos si no están configurados. No inventes enlaces ni digas que la reunión ya está agendada sin confirmación del sistema.\n` +
           `- Nunca des el número del taller piloto (631...) para temas de Silvania.\n` +
@@ -162,7 +391,7 @@ export function resolvePilotWidgetProfile(
     },
     buildCalendarTitle: (leadName) => `Acceso Anticipado Silvania AI - ${leadName}`,
     buildCalendarDescription: ({ leadName, leadEmail }) =>
-      `Sesión de validación y acceso gratuito (condicionado a feedback y testimonio) agendada desde el Widget Web ("Habla con Silvania" · ${String(rawAgentId || "silvania")}).\nParticipante: ${leadName}\nEmail: ${leadEmail}`,
+      `Sesión de validación y acceso gratuito (condicionado a feedback y testimonio) agendada desde el Widget Web ("Habla con Silvania" · ${rawTrimmed || "silvania"}).\nParticipante: ${leadName}\nEmail: ${leadEmail}`,
     buildBookingConfirmation: (leadName, leadEmail, slotDisplay) =>
       `¡Perfecto ${leadName}! Ya he reservado tu cita de acceso anticipado con nuestro fundador para el ${slotDisplay}. Te acabo de enviar la invitación con el enlace de Google Meet a ${leadEmail}. ¡Nos vemos pronto!`,
     buildAdminTelegramTitle: () => `🎉 **NUEVA CITA AGENDADA DESDE WIDGET WEB ("Habla con Silvania")**`,

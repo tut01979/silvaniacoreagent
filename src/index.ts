@@ -64,6 +64,7 @@ import {
 } from "./services/analytics.js";
 import {
   resolveUserCapabilities,
+  hasExternalChannelsAccess,
   buildAuthOnboardingGuide,
   buildTelegramCommandsForCapabilities,
   type UserPlanCapabilities,
@@ -71,13 +72,71 @@ import {
 
 async function syncTelegramCommandMenuForUser(
   userId: number,
-  caps?: Pick<UserPlanCapabilities, "isAdmin" | "modules"> | null
+  caps?: Parameters<typeof buildTelegramCommandsForCapabilities>[0]
 ): Promise<void> {
   try {
     await bot.api.setMyCommands(buildTelegramCommandsForCapabilities(caps), {
       scope: { type: "chat", chat_id: userId },
     });
   } catch {}
+}
+
+async function replyChannelPaywall(
+  ctx: any,
+  userId: number,
+  featureLabel: string,
+  extraHint?: string
+): Promise<void> {
+  const baseUrl = (PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
+  const checkoutUrl = `${baseUrl}/checkout?userId=${userId}`;
+  const msgLines = [
+    `🔒 **Función incluida en Suscripción Premium**`,
+    ``,
+    `El acceso a **${featureLabel}** está reservado para cuentas con suscripción **Premium / Pro** activa (no disponible en la prueba gratuita).`,
+    ...(extraHint ? [extraHint] : []),
+    `👉 Activa tu plan aquí: ${checkoutUrl}`,
+  ];
+  if (/^https:\/\//i.test(checkoutUrl)) {
+    const kb = new InlineKeyboard().url("⭐ Activar Plan Premium", checkoutUrl);
+    await ctx.reply(msgLines.join("\n").replace(/\*\*/g, ""), {
+      reply_markup: kb,
+      link_preview_options: { is_disabled: true },
+    });
+    return;
+  }
+  await safeReply(ctx, msgLines.join("\n"));
+}
+
+async function sendPostAuthQuickActions(
+  userId: number,
+  caps: UserPlanCapabilities,
+  checkoutUrl: string
+): Promise<void> {
+  if (hasExternalChannelsAccess(caps)) {
+    const kb = new InlineKeyboard()
+      .text("📱 Conectar WhatsApp (QR)", "quick_connect_whatsapp")
+      .row()
+      .text("🌐 Obtener Script Web (/widget)", "quick_get_widget");
+    await bot.api.sendMessage(
+      userId,
+      "⚡ Siguientes pasos en 1 clic — o escríbeme/mándame un audio contándome sobre tu negocio para rellenar tus carpetas de Drive:",
+      { reply_markup: kb, link_preview_options: { is_disabled: true } }
+    );
+    return;
+  }
+
+  const trialMsg =
+    "💬 Ya puedes empezar ahora mismo: cuéntame por texto o nota de voz sobre tu negocio para configurar tu Google Drive y Calendar.\n\n" +
+    "🔒 WhatsApp QR (/whatsapp) y el Script Web (/widget) se desbloquean al activar tu suscripción Premium.";
+  if (/^https:\/\//i.test(checkoutUrl)) {
+    const kb = new InlineKeyboard().url("⭐ Activar Plan Premium", checkoutUrl);
+    await bot.api.sendMessage(userId, trialMsg, {
+      reply_markup: kb,
+      link_preview_options: { is_disabled: true },
+    });
+    return;
+  }
+  await safeSendMessage(bot, userId, `${trialMsg}\n👉 Activa tu plan aquí: ${checkoutUrl}`);
 }
 
 if (process.env.GOOGLE_CREDS_JSON) {
@@ -1312,18 +1371,21 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
       `${sheetLine}\n` +
       `🆔 **ID Evento:** \`${calRes.eventId}\``;
 
-    try {
-      await safeSendMessage(bot, defaultAdminId, notifyMessage);
-    } catch (tgErr: any) {
-      console.warn("⚠️ Reintento en texto plano para notificación Telegram de cita web:", tgErr.message);
+    const tgRecipients = Array.from(new Set([ownerUserId, defaultAdminId].filter((id) => Number.isFinite(id) && id > 0)));
+    for (const recipientId of tgRecipients) {
       try {
-        await bot.api.sendMessage(
-          defaultAdminId,
-          notifyMessage.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1 ($2)").replace(/[*_`]/g, ""),
-          { link_preview_options: { is_disabled: true } }
-        );
-      } catch (plainErr: any) {
-        console.warn("⚠️ No se pudo enviar notificación Telegram de cita web:", plainErr.message);
+        await safeSendMessage(bot, recipientId, notifyMessage);
+      } catch (tgErr: any) {
+        console.warn(`⚠️ Reintento en texto plano para notificación Telegram de cita web (${recipientId}):`, tgErr.message);
+        try {
+          await bot.api.sendMessage(
+            recipientId,
+            notifyMessage.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1 ($2)").replace(/[*_`]/g, ""),
+            { link_preview_options: { is_disabled: true } }
+          );
+        } catch (plainErr: any) {
+          console.warn(`⚠️ No se pudo enviar notificación Telegram de cita web (${recipientId}):`, plainErr.message);
+        }
       }
     }
 
@@ -1913,6 +1975,20 @@ const serveTallerLeoncioLanding = (req: any, res: any) => {
 app.get("/taller-leoncio", rateLimiter(60, 60000), serveTallerLeoncioLanding);
 app.get("/clientes/hnos-leoncio", rateLimiter(60, 60000), serveTallerLeoncioLanding);
 app.get("/taller-hnos-leoncio", rateLimiter(60, 60000), serveTallerLeoncioLanding);
+
+const serveSilvaniaDemo = (pageSlug: string, fileName: string) => (req: any, res: any) => {
+  trackWebPageView(req, pageSlug);
+  const htmlPath = path.join(process.cwd(), "public", "demo", fileName);
+  if (fs.existsSync(htmlPath)) {
+    return res.sendFile(htmlPath);
+  }
+  return res.status(404).send("Demo Silvania no encontrada.");
+};
+app.get(["/demos", "/demo"], rateLimiter(60, 60000), serveSilvaniaDemo("demos-hub", "index.html"));
+app.get("/demo/reformas", rateLimiter(60, 60000), serveSilvaniaDemo("demo-reformas", "reformas.html"));
+app.get("/demo/taller", rateLimiter(60, 60000), serveSilvaniaDemo("demo-taller", "taller.html"));
+app.get("/demo/clinica-dental", rateLimiter(60, 60000), serveSilvaniaDemo("demo-clinica-dental", "clinica-dental.html"));
+app.get("/demo/estetica", rateLimiter(60, 60000), serveSilvaniaDemo("demo-estetica", "estetica.html"));
 app.use(express.static("public"));
 
 // Endpoint para la interacción conversacional en tiempo real con Eva (Infantil + Rehabilitación · 0 Scopes)
@@ -2563,6 +2639,7 @@ app.get("/auth/google/callback", rateLimiter(10, 60000), async (req: any, res: a
       try {
         await safeSendMessage(bot, userId, onboardingGuide);
         await dbService.addMessage(userId, "assistant", onboardingGuide).catch(() => {});
+        await sendPostAuthQuickActions(userId, caps, checkoutUrl).catch(() => {});
       } catch (tErr: any) {
         console.error("Error enviando guía post-/auth a Telegram:", tErr.message);
       }
@@ -2602,6 +2679,7 @@ app.get("/auth/google/callback", rateLimiter(10, 60000), async (req: any, res: a
       try {
         await safeSendMessage(bot, userId, onboardingGuide);
         await dbService.addMessage(userId, "assistant", onboardingGuide).catch(() => {});
+        await sendPostAuthQuickActions(userId, caps, checkoutUrl).catch(() => {});
       } catch {}
 
       res.send(`
@@ -2974,7 +3052,14 @@ async function handleHelpCommand(ctx: any) {
     `🚀 **Inicio y Cuenta**`,
     `• \`/start\` — Presentación o recargar configuración y prompts de Drive`,
     `• \`/auth\` — Vincular Google y crear carpetas según tu plan`,
-    `• \`/whatsapp\` — Conectar o revisar tu WhatsApp mediante código QR`,
+    ...(!caps || hasExternalChannelsAccess(caps)
+      ? [
+          `• \`/whatsapp\` — Conectar o revisar tu WhatsApp mediante código QR`,
+          `• \`/widget\` — Tu script web con IA, citas en Calendar y alertas Telegram`,
+        ]
+      : [
+          `• 🔒 _Canales Premium (\`/whatsapp\` y \`/widget\`): incluidos al activar tu suscripción Premium_`,
+        ]),
     ``,
     `🧩 **Configuración, Negocio y Prompts**`,
     `• \`/perfil\` — Perfil personal, firma para correos y objetivos`,
@@ -3058,15 +3143,21 @@ async function handleMetricasCommand(ctx: any, rawArgInput: string = "") {
   return await safeReply(ctx, report);
 }
 
-// Comando /start - Presentación breve/cercana (pre-auth) y recarga de configuración/prompts (post-auth)
+// Comando /start - Presentación completa con capacidades Workspace (pre-auth) y recarga/descubrimiento natural (post-auth)
 bot.command("start", async (ctx) => {
   try {
     const startUserId = ctx.from?.id;
     let welcomeText =
-      `👋 ¡Hola! Soy **Silvania CoreAgent**, tu asistente ejecutivo en Telegram.\n\n` +
-      `Para poder prestarte un mejor servicio, te haré unas breves preguntas para conocerte mejor y entender tus necesidades:\n` +
-      `¿**Con quién tengo el gusto**, **a qué te dedicas** y **cuál es tu trabajo en sí**?\n\n` +
-      `🔗 Cuando quieras vincular Google Workspace para guardar tus fichas, agenda y prompts en Drive (\`silvania/\`), usa \`/auth\`. _(Pulsa \`/\` o \`/help\` para ver el menú por categorías.)_`;
+      `👋 ¡Hola! Soy **Silvania CoreAgent**, tu asistente ejecutivo inteligente con **Google Workspace**, **voz**, **web** y **automatización** en Telegram.\n\n` +
+      `🧠 **¿Qué puedo hacer por ti cuando conectas tu cuenta?**\n` +
+      `• 📁 **Google Drive**: creo y sincronizo tu espacio en \`silvania/\` con las fichas de tu negocio, prompts y plantillas editables.\n` +
+      `• 📅 **Google Calendar**: consulto disponibilidad, agendo citas y coordino tu agenda automáticamente.\n` +
+      `• 📊 **Google Sheets & Docs**: genero presupuestos, facturas, seguimiento CRM de leads e informes profesionales.\n` +
+      `• ✉️ **Gmail (con tu confirmación)**: redacto y preparo correos antes de enviarlos.\n` +
+      `• 🌐 **Web & WhatsApp (\`/whatsapp\` · \`/widget\`)**: atiendo clientes 24/7 por chat y voz en tu web o WhatsApp y te aviso al instante aquí.\n\n` +
+      `🔗 **Primer paso recomendado:** escribe \`/auth\` para vincular tu Google Workspace y crear tus carpetas de configuración inicial en Drive.\n` +
+      `💬 _Después de conectar (o ya mismo si prefieres ir adelantando), hablaremos de forma natural y con unas breves preguntas rellenaré automáticamente tus carpetas de configuración inicial._\n\n` +
+      `_(Pulsa \`/\` o \`/help\` para ver el menú completo, o \`/voz\` para elegir entre Lucía y Álvaro.)_`;
 
     if (startUserId) {
       const isNewUser = !dbService.hasLocalHistory(startUserId);
@@ -3115,8 +3206,9 @@ bot.command("start", async (ctx) => {
         } else {
           welcomeText =
             `👋 ¡Hola! Soy **Silvania CoreAgent**, tu asistente ejecutivo en Telegram (tus carpetas y prompts en Drive están sincronizados).\n\n` +
-            `Para poder prestarte un mejor servicio y configurar tus fichas a medida, te voy a hacer un par de preguntas breves para conocerte mejor y entender tus necesidades:\n` +
-            `¿**Con quién tengo el gusto**, **a qué te dedicas** y **cuál es tu trabajo en sí**?`;
+            `Para poder prestarte un mejor servicio y llenar tus carpetas de configuración inicial en \`silvania/\`, cuéntame de forma natural (por texto o nota de voz):\n` +
+            `¿**Con quién tengo el gusto**, **cómo se llama tu negocio**, **a qué se dedica exactamente** y **qué horario o servicios principales manejas**?\n\n` +
+            `📲 _También puedes usar \`/whatsapp\` para vincular tu WhatsApp por QR o \`/widget\` para obtener el script IA para tu web._`;
         }
       }
 
@@ -3582,6 +3674,19 @@ bot.on("callback_query:data", async (ctx, next) => {
     }
     return;
   }
+
+  if (data === "quick_connect_whatsapp") {
+    await ctx.answerCallbackQuery({ text: "Abriendo enlace QR de WhatsApp..." }).catch(() => {});
+    await handleWhatsAppCommand(ctx, "");
+    return;
+  }
+
+  if (data === "quick_get_widget") {
+    await ctx.answerCallbackQuery({ text: "Generando tu script web..." }).catch(() => {});
+    await handleWidgetCommand(ctx);
+    return;
+  }
+
   await next();
 });
 
@@ -3735,10 +3840,9 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
   // 5. Enlace QR / Hosted Auth para conectar WhatsApp (o LinkedIn para admin)
   const provider = (sub === "linkedin" && isAdmin) ? "LINKEDIN" : "WHATSAPP";
   if (!isAdmin) {
-    const billing = await dbService.checkUserBillingStatus(userId);
-    if (billing.isBlocked) {
-      const checkoutUrl = `${PUBLIC_URL || `http://localhost:${PORT}`}/checkout?userId=${userId}`;
-      return await safeReply(ctx, `⚠️ Necesitas un plan o piloto activo para conectar tu WhatsApp.\n👉 [Activar Plan](${checkoutUrl})`);
+    const caps = await resolveUserCapabilities(userId);
+    if (!hasExternalChannelsAccess(caps)) {
+      return await replyChannelPaywall(ctx, userId, "la conexión de WhatsApp por código QR");
     }
   }
 
@@ -3810,6 +3914,86 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
 bot.command(["whatsapp", "whatsap", "conectar_whatsapp"], async (ctx) => {
   const rawArgs = ctx.match ? ctx.match.toString().trim() : "";
   await handleWhatsAppCommand(ctx, rawArgs);
+});
+
+function escapeTgHtml(raw: string): string {
+  return String(raw || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+async function handleWidgetCommand(ctx: any) {
+  const userId = ctx.from?.id || 0;
+  if (!userId) return;
+
+  const baseUrl = (PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
+  const caps = await resolveUserCapabilities(userId);
+  if (!hasExternalChannelsAccess(caps)) {
+    return await replyChannelPaywall(
+      ctx,
+      userId,
+      "tu Script Web personalizado (/widget)",
+      `🔎 Mientras tanto, puedes probar nuestras demos por sector en: ${baseUrl}/demos`
+    );
+  }
+
+  const token = await dbService.getUserToken(userId).catch(() => null);
+  const isLinked = Boolean(token && token.refresh_token);
+
+  if (!isLinked) {
+    await safeReply(
+      ctx,
+      `🌐 **Script Web de Silvania CoreAgent**\n\n` +
+        `Primero vincula tu cuenta con \`/auth\` para conectar tu widget web a **tu propio Google Drive** (\`silvania/\`), **tu Google Calendar**, **tu Sheets CRM** y **avisos directos a tu Telegram**.\n\n` +
+        `🔎 Mientras tanto, puedes probar nuestras demos por sector en: ${baseUrl}/demos`
+    );
+    return;
+  }
+
+  const [{ agentProfilesService }, { userWorkspaceProfile }, { buildClientWidgetEmbedSnippet }] = await Promise.all([
+    import("./services/agentProfiles.js"),
+    import("./services/userWorkspaceProfile.js"),
+    import("./config/pilotWidgets.js"),
+  ]);
+
+  const coreProf = await agentProfilesService.ensureCoreAgentStructure(userId, false).catch(() => null);
+  const negProf = userWorkspaceProfile.getLocalProfile(userId, false);
+  const voiceName = await dbService.getUserVoice(userId).catch(() => "Lucia");
+  const brandName = (negProf?.nombreMarca || coreProf?.empresa || "Mi Negocio").trim();
+
+  const snippet = buildClientWidgetEmbedSnippet({
+    baseUrl,
+    userId,
+    brandName,
+    voiceName,
+  });
+
+  const htmlMsg =
+    `🌐 <b>Tu Script Web de Silvania CoreAgent está listo</b>\n\n` +
+    `• <b>ID Agente:</b> <code>cli_${userId}</code>\n` +
+    `• <b>Negocio (desde tu Drive):</b> ${escapeTgHtml(brandName)}\n` +
+    `• <b>Conexiones activas:</b> Perfil <code>silvania/</code> + tu Google Calendar + tu Sheets (<code>Leads</code>) + alertas aquí en Telegram\n\n` +
+    `📋 <b>Copia y pega este script antes de</b> <code>&lt;/body&gt;</code> <b>en tu web:</b>\n` +
+    `<pre>${escapeTgHtml(snippet)}</pre>\n\n` +
+    `💡 <i>Si actualizas tu oferta, servicios o reglas en Drive (<code>silvania/</code> o <code>/setter config</code>), ejecuta <code>/start</code> y el asistente de tu web se actualizará automáticamente sin cambiar el código.</i>\n` +
+    `🎯 Demos por sector: ${escapeTgHtml(baseUrl)}/demos`;
+
+  try {
+    await ctx.reply(htmlMsg, {
+      parse_mode: "HTML",
+      link_preview_options: { is_disabled: true },
+    });
+  } catch {
+    await ctx.reply(
+      `🌐 Tu Script Web Silvania (cli_${userId})\n\nPega esto antes de </body> en tu web:\n\n${snippet}\n\nDemos: ${baseUrl}/demos`,
+      { link_preview_options: { is_disabled: true } }
+    );
+  }
+}
+
+bot.command(["widget", "script", "embed"], async (ctx) => {
+  await handleWidgetCommand(ctx);
 });
 
 bot.command(["setter", "prospecting", "leads"], async (ctx) => {
@@ -4543,6 +4727,10 @@ bot.on("message:text", async (ctx) => {
   const whatsappFallback = trimmedCmd.match(/^\/(?:whatsap{1,2}|conectar_whatsapp)(?:@[a-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
   if (whatsappFallback) {
     await handleWhatsAppCommand(ctx, whatsappFallback[1] || "");
+    return;
+  }
+  if (/^\/(?:widget|script|embed)(?:@[a-z0-9_]+)?$/i.test(trimmedCmd)) {
+    await handleWidgetCommand(ctx);
     return;
   }
 

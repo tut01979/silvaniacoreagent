@@ -198,6 +198,20 @@ export async function resolveUserCapabilities(
 }
 
 /**
+ * Determina si el usuario tiene acceso habilitado a canales externos productivos
+ * (WhatsApp QR vía Unipile y Script Web `/widget`), restringiéndolo a suscriptores
+ * activos/Premium, pilotos habilitados o admins para proteger los slots de Unipile.
+ */
+export function hasExternalChannelsAccess(
+  caps?: Pick<UserPlanCapabilities, "isAdmin" | "isBlocked" | "billingStatus" | "planKey" | "modules"> | null
+): boolean {
+  if (!caps || caps.isBlocked) return false;
+  if (caps.isAdmin) return true;
+  if (caps.billingStatus === "active") return true;
+  return Boolean(caps.modules?.setter && caps.planKey !== "trial" && caps.planKey !== "expired");
+}
+
+/**
  * Construye la guía personalizada tras completar `/auth`, explicando qué carpetas se han
  * preparado en Drive y todas las opciones de personalización disponibles según su plan real.
  */
@@ -240,11 +254,21 @@ export function buildAuthOnboardingGuide(params: {
       `• **Relleno orgánico sin formularios:** para poder prestarte un mejor servicio, te iré haciendo unas breves preguntas para conocerte mejor y entender tus necesidades según hablemos (\`/perfil\` si prefieres pasos).`,
   ];
 
-  if (caps.modules.setter) {
+  const channelsUnlocked = hasExternalChannelsAccess(caps);
+
+  if (caps.modules.setter && channelsUnlocked) {
     sections.push(
-      `🎯 **2. Setter IA (\`silvania/setter/\`)**\n` +
-        `• Configura remitente, oferta/precios, CTA, ICP/exclusiones, nota de invitación (<190 car.), respuestas a objeciones y modo \`HITL\`/\`Autónomo\` (\`/setter\`, \`/whatsapp\`).\n` +
+      `🎯 **2. Setter IA y Canales (\`silvania/setter/\`)**\n` +
+        `• Configura remitente, oferta/precios, CTA, ICP/exclusiones, nota de invitación (<190 car.), respuestas a objeciones y modo \`HITL\`/\`Autónomo\` (\`/setter\`).\n` +
+        `• **WhatsApp directo en Telegram:** usa \`/whatsapp\` para generar aquí mismo tu enlace QR y conectar tu WhatsApp en 30 segundos.\n` +
+        `• **Agente en tu Web (\`/widget\`):** genera el código \`<script>\` listo para pegar en tu web conectado a tu perfil de Drive, tu Calendar y tus Leads.\n` +
         `• Cuéntame con tus palabras o por nota de voz qué vendes y a quién buscas y lo iré guardando en tus fichas (\`/setter config\` para 3 pasos).`
+    );
+  } else if (channelsUnlocked) {
+    sections.push(
+      `🌐 **Canales Web y WhatsApp (\`/whatsapp\` · \`/widget\`):**\n` +
+        `• Conecta tu WhatsApp por código QR con \`/whatsapp\` directamente desde aquí.\n` +
+        `• Genera tu script web \`<script>\` con \`/widget\` conectado a tu perfil de Drive y tu Google Calendar.`
     );
   }
 
@@ -262,6 +286,9 @@ export function buildAuthOnboardingGuide(params: {
   );
 
   const lockedNotes: string[] = [];
+  if (!channelsUnlocked) {
+    lockedNotes.push("WhatsApp QR (`/whatsapp`) y Script Web (`/widget`) (disponibles al activar tu Plan Premium)");
+  }
   if (!caps.modules.setter) {
     lockedNotes.push("Setter IA (disponible en plan Pro + Setter)");
   }
@@ -269,7 +296,8 @@ export function buildAuthOnboardingGuide(params: {
     lockedNotes.push("Marketing Studio (acceso anticipado bajo habilitación)");
   }
   if (lockedNotes.length > 0) {
-    sections.push(`🔒 **Módulos no incluidos en tu plan actual:** ${lockedNotes.join(" · ")}.`);
+    const ctaSuffix = !channelsUnlocked && checkoutUrl ? ` — 👉 Activa tu plan: ${checkoutUrl}` : "";
+    sections.push(`🔒 **Funciones Premium no activas en prueba gratuita:** ${lockedNotes.join(" · ")}.${ctaSuffix}`);
   }
 
   return sections.join("\n\n");
@@ -284,7 +312,7 @@ export interface TelegramMenuCommandItem {
  * Menú de comandos `/` categorizado para Telegram (`setMyCommands`) filtrado según el plan del usuario.
  */
 export function buildTelegramCommandsForCapabilities(
-  caps?: Pick<UserPlanCapabilities, "isAdmin" | "modules"> | null
+  caps?: Pick<UserPlanCapabilities, "isAdmin" | "isBlocked" | "billingStatus" | "planKey" | "modules"> | null
 ): TelegramMenuCommandItem[] {
   const cmds: TelegramMenuCommandItem[] = [
     { command: "start", description: "[Inicio] Presentación y recargar config/prompts de Drive" },
@@ -292,8 +320,14 @@ export function buildTelegramCommandsForCapabilities(
     { command: "perfil", description: "[Config] Perfil personal, firma y objetivos" },
     { command: "negocio", description: "[Config] Ficha de empresa, objetivos y rol activo" },
     { command: "voz", description: "[Voz] Cambiar voz Álvaro/Lucía (y lectura 'lee')" },
-    { command: "whatsapp", description: "[Canales] Conectar o revisar tu WhatsApp (QR)" },
   ];
+
+  if (!caps || hasExternalChannelsAccess(caps)) {
+    cmds.push(
+      { command: "whatsapp", description: "[Canales] Conectar o revisar tu WhatsApp (QR)" },
+      { command: "widget", description: "[Canales] Script del asistente web conectado a tu Drive" }
+    );
+  }
 
   if (!caps || caps.modules.setter) {
     cmds.push({ command: "setter", description: "[Setter IA] Oferta, ICP, objeciones y leads" });

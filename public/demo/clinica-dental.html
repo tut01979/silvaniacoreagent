@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Silvania Dental Studio | Demo Clínica Dental con Asistente IA</title>
+  <link rel="stylesheet" href="/demo/demo-shared.css" />
+</head>
+<body>
+  <header class="demo-topbar">
+    <div class="container demo-topbar-inner">
+      <a href="#inicio" class="demo-brand">
+        <div class="demo-logo">SD</div>
+        <div>
+          <span class="demo-brand-title">Silvania Dental Studio</span>
+          <span class="demo-brand-sub">Demo Oficial · Odontología y Estética Dental</span>
+        </div>
+      </a>
+      <nav class="demo-nav">
+        <a href="#servicios">Tratamientos</a>
+        <a href="#reservar">Pedir cita</a>
+        <a href="/demos">← Otras demos</a>
+        <button type="button" class="btn btn-primary btn-sm" data-open-silvania-widget>🎙️ Asistente IA</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="inicio" class="container">
+    <section class="hero">
+      <span class="hero-badge">🦷 Demo Silvania · Clínicas Dentales</span>
+      <h1>No pierdas ningún paciente por no atender el WhatsApp en consulta</h1>
+      <p class="lead">Atención inmediata con voz natural para primeras visitas, control de agenda sin huecos pisados en Google Calendar y presupuestos odontológicos por pieza exentos de IVA (Art. 20 LIVA).</p>
+      <div class="hero-actions">
+        <a href="#reservar" class="btn btn-primary">📅 Pedir Primera Valoración</a>
+        <button type="button" class="btn btn-outline" data-open-silvania-widget>🎙️ Hablar con Coordinación IA</button>
+      </div>
+    </section>
+
+    <section id="servicios" class="section">
+      <h2>Áreas de atención odontológica</h2>
+      <p class="sec-sub">El asistente orienta al paciente sin dar diagnósticos médicos y agenda su valoración presencial.</p>
+      <div class="cards-grid">
+        <div class="card"><div class="card-icon">🦷</div><h3>Implantología y Prótesis</h3><p>Primera valoración personalizada, estudio radiográfico y planificación por fases.</p></div>
+        <div class="card"><div class="card-icon">😁</div><h3>Ortodoncia Invisible y Estética</h3><p>Alineadores transparentes, blanqueamiento clínico e higiene dental ultrasónica.</p></div>
+        <div class="card"><div class="card-icon">🧾</div><h3>Presupuesto por Pieza Dental</h3><p>Generación en segundos desde el móvil con tratamientos, arcada/pieza y exención sanitaria de IVA.</p></div>
+      </div>
+    </section>
+
+    <section id="reservar" class="section">
+      <div class="booking-panel">
+        <h2>Reserva tu valoración dental online</h2>
+        <p class="sec-sub" style="margin-bottom:0.6rem;">Disponibilidad consultada en tiempo real desde Google Calendar:</p>
+        <div id="demo-slots-grid" class="slots-grid"></div>
+        <form id="demo-booking-form">
+          <input type="hidden" id="demo-slot-start" />
+          <input type="hidden" id="demo-slot-label" />
+          <div class="form-row">
+            <input id="demo-name" class="demo-input" type="text" placeholder="Nombre del paciente" required />
+            <input id="demo-email" class="demo-input" type="email" placeholder="Email para confirmación" required />
+            <input id="demo-notes" class="demo-input" type="text" placeholder="Ej. Primera revisión / Ortodoncia" />
+          </div>
+          <button id="demo-submit-btn" type="submit" class="btn btn-primary">Confirmar Cita Demo</button>
+        </form>
+        <div id="demo-booking-status" class="demo-status"></div>
+      </div>
+
+      <div class="silvania-banner">
+        <div>
+          <strong>¿Gestionas una clínica dental?</strong>
+          <p style="font-size:0.86rem;color:#94a3b8;">Activa tu asistente web, WhatsApp de pacientes y presupuestos odontológicos con tu propia marca.</p>
+        </div>
+        <a href="https://t.me/Silvania_Core_Agent_Bot" target="_blank" rel="noopener" class="btn btn-outline btn-sm">Probar en Telegram</a>
+      </div>
+    </section>
+
+    <footer class="demo-footer">
+      <span><strong>Silvania Dental Studio Demo</strong> · Potenciado por Silvania AI</span>
+      <span><a href="/demos">Ver todas las demos</a> · <a href="/privacy">Privacidad</a></span>
+    </footer>
+  </main>
+
+  <script>window.SILVANIA_DEMO_CONFIG = { agentId: "demo-clinica-dental" };</script>
+  <script src="/demo/demo-shared.js"></script>
+  <script
+    src="/widget.js"
+    data-agent-id="demo-clinica-dental"
+    data-voice="Lucia"
+    data-title="Asistente Clínica Dental"
+    data-brand="Silvania Dental Studio"
+    data-subtitle="🦷 Citas y consultas · Demo"
+    data-avatar="🦷"
+    data-welcome="¡Hola! Soy la coordinadora de pacientes de Silvania Dental Studio. ¿En qué tratamiento estás interesado?"
+    data-placeholder="Consulta sobre citas o tratamientos..."
+    data-notes-placeholder="Tratamiento o consulta dental"
+  ></script>
+</body>
+</html>
