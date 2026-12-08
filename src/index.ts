@@ -1009,13 +1009,17 @@ app.get("/unipile/error", (_req: any, res: any) => {
 });
 
 // Webhook Unipile (LinkedIn / Instagram / WhatsApp / Email):
-// 1) Callback de vinculación Hosted Auth (`notify_url`) -> registra accountId -> userId en SQLite
+// 1) Callback de vinculación / desconexión (`notify_url` / `account_status`) -> actualiza unipile_accounts y alerta por Telegram
 // 2) Mensajes entrantes -> enrutado multi-cliente por `account_id` -> HITL/Auto en Telegram -> Envío + Google Calendar
 app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
   try {
     const { unipileService } = await import("./services/unipileService.js");
+    const rawEv = String(req.body?.event || req.body?.type || (req.body?.AccountStatus ? "account_status" : "") || "unknown");
+    const rawAcc = String(req.body?.account_id || req.body?.accountId || req.body?.AccountStatus?.account_id || "");
+    const rawStatus = String(req.body?.status || req.body?.AccountStatus?.message || "");
+    console.log(`📩 [Unipile Webhook] event=${rawEv} account=${rawAcc || "-"} status=${rawStatus || "-"}`);
 
-    // 1. Callback de alta / reconexión Hosted Auth (QR WhatsApp o LinkedIn)
+    // 1A. Callback de alta / reconexión Hosted Auth (QR WhatsApp o LinkedIn)
     const hostedEv = unipileService.parseHostedAuthCallback(req.body);
     if (hostedEv) {
       dbService.upsertUnipileAccount(
@@ -1066,12 +1070,52 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
       });
     }
 
+    // 1B. Callback de desconexión / QR caducado (CREDENTIALS, STOPPED, ERROR, DELETED)
+    const disconnectEv = unipileService.parseAccountStatusDisconnect(req.body);
+    if (disconnectEv) {
+      const primaryAdmin = config.marketing?.adminIds?.[0] || 1572946817;
+      const mappedOwner = dbService.getUserIdByUnipileAccount(disconnectEv.accountId);
+      const ownerId = disconnectEv.userId || mappedOwner || primaryAdmin;
+      dbService.upsertUnipileAccount(
+        disconnectEv.accountId,
+        ownerId,
+        disconnectEv.provider,
+        null,
+        "disconnected"
+      );
+      console.warn(`⚠️ [Unipile Webhook] Cuenta desconectada: ${disconnectEv.accountId} (${disconnectEv.provider}) status=${disconnectEv.status}`);
+
+      const reconnectKb = new InlineKeyboard().text("🔄 Reconectar WhatsApp (QR)", "quick_connect_whatsapp");
+      const alertText =
+        `⚠️ Tu sesión de ${disconnectEv.provider} (${disconnectEv.accountId}) se ha desconectado [${disconnectEv.status}].\n\n` +
+        `Es necesario volver a escanear el QR para seguir recibiendo y enviando mensajes.\n` +
+        `Pulsa el botón de abajo o escribe /whatsapp.`;
+
+      await bot.api.sendMessage(ownerId, alertText, { reply_markup: reconnectKb }).catch(() => {});
+      if (ownerId !== primaryAdmin) {
+        await safeSendMessage(
+          bot,
+          primaryAdmin,
+          `⚠️ **Sesión Unipile desconectada**\n• Usuario: \`${ownerId}\`\n• Cuenta: \`${disconnectEv.accountId}\` (${disconnectEv.provider})\n• Estado: \`${disconnectEv.status}\``
+        ).catch(() => {});
+      }
+
+      return res.json({
+        success: true,
+        event: "account_disconnected",
+        accountId: disconnectEv.accountId,
+        status: disconnectEv.status,
+      });
+    }
+
     // 2. Webhook de mensaje entrante (WhatsApp, LinkedIn, Instagram, Email — texto o nota de voz)
     const parsed = unipileService.parseWebhookPayload(req.body);
     if (!parsed) {
+      console.log(`ℹ️ [Unipile Webhook] Evento ignorado (${rawEv})`);
       return res.json({ ignored: true, reason: "non_message_or_empty" });
     }
     if (parsed.isSelf) {
+      console.log(`ℹ️ [Unipile Webhook] Auto-eco saliente ignorado (account=${parsed.accountId || "-"} chat=${parsed.chatId})`);
       return res.json({ ignored: true, reason: "self_echo" });
     }
 
@@ -3947,7 +3991,9 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
     }
     if (isAdmin) {
       msg += `\n🛠️ **Comandos Admin:**\n` +
-        `• \`/whatsapp sync\` — Ver cuentas activas reales en tu panel de Unipile\n` +
+        `• \`/whatsapp nuevo\` — Forzar QR nuevo (sin reconectar ID antiguo)\n` +
+        `• \`/whatsapp sync\` — Sincronizar cuentas reales y limpiar fantasma locales\n` +
+        `• \`/whatsapp webhook\` / \`/whatsapp webhook registrar\` — Ver o activar webhooks en Unipile\n` +
         `• \`/whatsapp vincular [accountId] [userId] [WHATSAPP|LINKEDIN]\` — Asignar manualmente\n` +
         `• \`/whatsapp desvincular [accountId]\` — Liberar plaza en Unipile y BD\n` +
         `• \`/whatsapp linkedin\` — Generar enlace Hosted Auth para tu LinkedIn`;
@@ -3955,24 +4001,78 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
     return await safeReply(ctx, msg);
   }
 
-  // 2. Sincronizar / inspeccionar cuentas reales en Unipile (/api/v1/accounts) [solo admin]
-  if (sub === "sync" || sub === "remoto") {
+  // 1B. Comprobar / registrar webhooks de mensajería y estado en Unipile [solo admin]
+  if (sub === "webhook" || sub === "webhooks") {
+    if (!isAdmin) return await ctx.reply("Comando solo para administradores.");
+    const baseUrl = (PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
+    const targetUrl = `${baseUrl}/api/unipile/webhook`;
+    const action = (parts[1] || "").toLowerCase();
+
+    if (["registrar", "activar", "fix", "crear", "sync"].includes(action)) {
+      const reg = await unipileService.ensureWebhookRegistered(targetUrl);
+      if (!reg.ok) {
+        const { formatUnipileLinkErrorForUser } = await import("./services/unipileService.js");
+        return await safeReply(ctx, formatUnipileLinkErrorForUser(reg, "WEBHOOKS", unipileService.getDsnUrl()));
+      }
+      return await safeReply(
+        ctx,
+        `🔔 **Webhooks Unipile configurados**\n` +
+          `• URL destino: \`${targetUrl}\`\n` +
+          `• Creados ahora: ${reg.created.length > 0 ? reg.created.join(", ") : "ninguno"}\n` +
+          `• Ya existentes: ${reg.alreadyPresent.length > 0 ? reg.alreadyPresent.join(", ") : "ninguno"}`
+      );
+    }
+
+    const whRes = await unipileService.listWebhooks();
+    if (!whRes.ok) {
+      const { formatUnipileLinkErrorForUser } = await import("./services/unipileService.js");
+      return await safeReply(ctx, formatUnipileLinkErrorForUser(whRes, "WEBHOOKS", unipileService.getDsnUrl()));
+    }
+    const listLines = whRes.webhooks.length > 0
+      ? whRes.webhooks.map((w) => `• \`${w.source}\` → ${w.request_url}`).join("\n")
+      : "_No hay webhooks registrados aún en este DSN de Unipile._";
+    return await safeReply(
+      ctx,
+      `🔔 **Webhooks activos en Unipile (${whRes.webhooks.length})**\n\n${listLines}\n\n` +
+        `🎯 URL esperada por Silvania: \`${targetUrl}\`\n` +
+        `👉 Si falta alguno o cambió tu URL, ejecuta \`/whatsapp webhook registrar\`.`
+    );
+  }
+
+  // 2. Sincronizar / inspeccionar cuentas reales en Unipile y depurar cuentas locales inexistentes [solo admin]
+  if (sub === "sync" || sub === "remoto" || sub === "limpiar") {
     if (!isAdmin) return await ctx.reply("Comando solo para administradores.");
     const remote = await unipileService.listRemoteAccounts();
     if (!remote.ok) {
-      return await ctx.reply(`❌ No pude consultar Unipile: ${remote.error || "Error"}`);
+      const { formatUnipileLinkErrorForUser } = await import("./services/unipileService.js");
+      return await safeReply(ctx, formatUnipileLinkErrorForUser(remote, "WHATSAPP", unipileService.getDsnUrl()));
+    }
+    const remoteIds = new Set(remote.accounts.map((r) => r.id));
+    let prunedCount = 0;
+    for (const localAcc of dbService.getAllUnipileAccounts()) {
+      if (!remoteIds.has(localAcc.accountId)) {
+        if (dbService.unlinkUnipileAccount(localAcc.accountId)) {
+          prunedCount++;
+        }
+      }
     }
     if (remote.accounts.length === 0) {
-      return await ctx.reply("📭 No hay ninguna cuenta conectada todavía en tu panel de Unipile.");
+      return await safeReply(
+        ctx,
+        `📭 No hay cuentas conectadas en tu panel de Unipile.${prunedCount > 0 ? `\n🧹 Registros fantasma/test eliminados de BD local: **${prunedCount}**.` : ""}\n👉 Ejecuta \`/whatsapp\` para generar tu QR.`
+      );
     }
-    let out = `🌐 **Cuentas reales detectadas en Unipile (${remote.accounts.length}/${maxSlots}):**\n\n`;
+    const envAccId = (process.env.UNIPILE_ACCOUNT_ID || "").trim();
+    let out = `🌐 **Cuentas reales detectadas en Unipile (${remote.accounts.length}/${maxSlots}):**\n` +
+      (prunedCount > 0 ? `🧹 _Registros locales obsoletos/test limpiados: ${prunedCount}_\n\n` : `\n`);
     for (const r of remote.accounts) {
       const owner = dbService.getUserIdByUnipileAccount(r.id);
-      if (!owner && sub === "sync") {
-        // Si estaba conectada en Unipile sin dueño en BD y el nombre coincide o se quiere listar:
+      if (!owner) {
         const verified = unipileService.parseHostedAuthCallback({ account_id: r.id, name: r.name, status: "CREATION_SUCCESS", type: r.type });
         if (verified) {
-          dbService.upsertUnipileAccount(r.id, verified.userId, r.type, r.name || null, "active");
+          dbService.upsertUnipileAccount(r.id, verified.userId, r.type, r.name || null, r.status === "CREDENTIALS" ? "disconnected" : "active");
+        } else if (envAccId && r.id === envAccId) {
+          dbService.upsertUnipileAccount(r.id, userId, r.type, r.name || `${r.type} Fundador`, r.status === "CREDENTIALS" ? "disconnected" : "active");
         }
       }
       const mappedNow = dbService.getUserIdByUnipileAccount(r.id);
@@ -4017,21 +4117,12 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
 
   // 5. Enlace QR / Hosted Auth para conectar WhatsApp (o LinkedIn para admin)
   const provider = (sub === "linkedin" && isAdmin) ? "LINKEDIN" : "WHATSAPP";
+  const forceNewSession = ["nuevo", "nueva", "new", "fresh", "reset"].includes(sub);
   if (!isAdmin) {
     const caps = await resolveUserCapabilities(userId);
     if (!hasExternalChannelsAccess(caps)) {
       return await replyChannelPaywall(ctx, userId, "la conexión de WhatsApp por código QR");
     }
-  }
-
-  const userAccounts = dbService.getUserUnipileAccounts(userId);
-  const existingProviderAcc = userAccounts.find(a => a.status === "active" && a.provider.toUpperCase() === provider);
-  const activeCount = dbService.countActiveUnipileAccounts();
-
-  if (!existingProviderAcc && activeCount >= maxSlots && !isAdmin) {
-    return await ctx.reply(
-      `⚠️ Todas las plazas piloto disponibles (${activeCount}/${maxSlots}) están ocupadas ahora mismo. Escribe a soporte para habilitar tu plaza.`
-    );
   }
 
   if (!unipileService.isConfigured()) {
@@ -4042,6 +4133,38 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
     );
   }
 
+  const remoteCheck = await unipileService.listRemoteAccounts();
+  if (!remoteCheck.ok) {
+    const { formatUnipileLinkErrorForUser } = await import("./services/unipileService.js");
+    return await safeReply(ctx, formatUnipileLinkErrorForUser(remoteCheck, provider, unipileService.getDsnUrl()));
+  }
+
+  const remoteIds = new Set(remoteCheck.accounts.map((r) => r.id));
+  for (const localAcc of dbService.getUserUnipileAccounts(userId)) {
+    if (!remoteIds.has(localAcc.accountId)) {
+      dbService.unlinkUnipileAccount(localAcc.accountId, userId);
+    }
+  }
+
+  const userAccounts = dbService.getUserUnipileAccounts(userId);
+  let reconnectTargetAcc = userAccounts.find((a) => a.provider.toUpperCase() === provider && remoteIds.has(a.accountId));
+  if (!reconnectTargetAcc && isAdmin && process.env.UNIPILE_ACCOUNT_ID) {
+    const envId = process.env.UNIPILE_ACCOUNT_ID.trim();
+    const envRemote = remoteCheck.accounts.find((r) => r.id === envId && r.type === provider);
+    if (envRemote) {
+      dbService.upsertUnipileAccount(envRemote.id, userId, provider, envRemote.name || `${provider} Fundador`, envRemote.status === "CREDENTIALS" ? "disconnected" : "active");
+      reconnectTargetAcc = dbService.getUserUnipileAccounts(userId).find((a) => a.accountId === envRemote.id);
+    }
+  }
+
+  const realRemoteCount = remoteCheck.accounts.length;
+  if (!reconnectTargetAcc && realRemoteCount >= maxSlots && !isAdmin) {
+    return await ctx.reply(
+      `⚠️ Todas las plazas piloto disponibles (${realRemoteCount}/${maxSlots}) están ocupadas ahora mismo en Unipile. Escribe a soporte para habilitar tu plaza.`
+    );
+  }
+
+  const useReconnect = Boolean(!forceNewSession && reconnectTargetAcc);
   const baseUrl = PUBLIC_URL || `http://localhost:${PORT}`;
   const linkRes = await unipileService.createHostedAuthLink({
     userId,
@@ -4050,8 +4173,8 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
     successRedirectUrl: `${baseUrl}/unipile/connected`,
     failureRedirectUrl: `${baseUrl}/unipile/error`,
     expiresMinutes: 120,
-    type: existingProviderAcc ? "reconnect" : "create",
-    reconnectAccountId: existingProviderAcc?.accountId,
+    type: useReconnect ? "reconnect" : "create",
+    reconnectAccountId: useReconnect ? reconnectTargetAcc?.accountId : undefined,
   });
 
   if (!linkRes.ok) {

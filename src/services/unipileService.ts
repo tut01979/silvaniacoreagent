@@ -131,6 +131,22 @@ export function formatUnipileLinkErrorForUser(
   dsnUrl: string = ""
 ): string {
   const host = (dsnUrl || process.env.UNIPILE_DSN || "").replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  if (
+    res.httpStatus === 401 ||
+    res.errorType === "errors/missing_credentials" ||
+    res.errorType === "errors/invalid_credentials"
+  ) {
+    return (
+      `❌ **Credenciales de Unipile rechazadas (${provider})**\n` +
+      `• Error de Unipile: \`${res.error || "HTTP 401 — Missing/Invalid credentials"}\`\n` +
+      (host ? `• DSN configurado: \`${host}\`\n\n` : "\n") +
+      `🔎 **Causa probable:** El **Access Token (\`UNIPILE_API_KEY\`)** fue revocado, caducó al cambiar de trial al plan de 49 €/mes, o no coincide con ese **DSN**.\n\n` +
+      `👉 **Cómo resolverlo (30 segundos):**\n` +
+      `1. Entra en [Dashboard de Unipile](https://dashboard.unipile.com) → **Access Tokens**.\n` +
+      `2. Copia el **DSN** actual y genera o copia un **Access Token** activo.\n` +
+      `3. Actualiza \`UNIPILE_DSN\` y \`UNIPILE_API_KEY\` en Railway, redespliega y vuelve a pulsar \`/whatsapp\`.`
+    );
+  }
   if (res.errorType === "errors/no_client_session" || res.httpStatus === 503) {
     return (
       `❌ **No se pudo generar el enlace/QR de ${provider}**\n` +
@@ -163,16 +179,25 @@ export const unipileService = {
   parseWebhookPayload(body: any): UnipileIncomingMessage | null {
     if (!body || typeof body !== "object") return null;
 
-    // Formato estándar Unipile message_received
+    // Formato estándar Unipile message_received (ignorar acks de lectura, reacciones y account_status)
     const eventType = String(body.event || body.type || "message_received").toLowerCase();
-    if (eventType && !eventType.includes("message") && !body.message && !body.messageText) {
+    if (
+      eventType &&
+      (eventType.includes("read") ||
+        eventType.includes("reaction") ||
+        eventType.includes("account_status") ||
+        (!eventType.includes("message") && !body.message && !body.messageText))
+    ) {
       return null;
     }
 
     const sender = body.sender || body.attendee || {};
     const isSelf = Boolean(
       body.is_sender === true ||
+      body.is_sender === 1 ||
+      String(body.is_sender || "").toLowerCase() === "true" ||
       body.from_me === true ||
+      body.from_me === 1 ||
       sender.is_self === true
     );
 
@@ -180,8 +205,10 @@ export const unipileService = {
     const messageId = String(body.message_id || body.message?.id || body.id || "").trim() || undefined;
     const messageText = String(
       body.message?.text ||
+      body.message?.body ||
       (typeof body.message === "string" ? body.message : "") ||
       body.text ||
+      body.body ||
       body.messageText ||
       ""
     ).trim();
@@ -517,7 +544,7 @@ export const unipileService = {
     const verified = verifyUnipileBindName(rawName);
     if (!verified) return null;
 
-    const okStatuses = new Set(["CREATION_SUCCESS", "RECONNECTED", "OK", "SYNC_SUCCESS", "CREDENTIALS", "CONNECTED"]);
+    const okStatuses = new Set(["CREATION_SUCCESS", "RECONNECTED", "OK", "SYNC_SUCCESS", "CONNECTED"]);
     if (status && !okStatuses.has(status) && !status.includes("SUCCESS")) {
       return null;
     }
@@ -537,6 +564,46 @@ export const unipileService = {
       provider,
       status: status || "CREATION_SUCCESS",
       label: typeof body.account_name === "string" ? body.account_name : undefined,
+    };
+  },
+
+  /**
+   * Detecta webhooks de desconexión o expiración de QR en Unipile (CREDENTIALS, STOPPED, ERROR, DELETED).
+   */
+  parseAccountStatusDisconnect(body: any): {
+    accountId: string;
+    userId: number | null;
+    provider: string;
+    status: string;
+  } | null {
+    if (!body || typeof body !== "object") return null;
+    if (body.message || body.messageText || body.chat_id || body.chatId) return null;
+
+    const status = String(body.status || body.AccountStatus?.message || "").trim().toUpperCase();
+    const accountId = String(body.account_id || body.accountId || body.AccountStatus?.account_id || "").trim();
+    if (!accountId || !status) return null;
+
+    const badStatuses = new Set(["CREDENTIALS", "STOPPED", "ERROR", "DELETED", "DISCONNECTED", "CREATION_FAIL"]);
+    if (!badStatuses.has(status) && !status.includes("FAIL")) {
+      return null;
+    }
+
+    const rawName = body.name ?? body.account_name ?? body.AccountStatus?.name;
+    const verified = rawName ? verifyUnipileBindName(rawName) : null;
+    const provider = String(
+      body.provider ||
+      body.type ||
+      body.account_type ||
+      body.AccountStatus?.account_type ||
+      verified?.provider ||
+      "WHATSAPP"
+    ).toUpperCase();
+
+    return {
+      accountId,
+      userId: verified?.userId || null,
+      provider,
+      status,
     };
   },
 
@@ -660,20 +727,26 @@ export const unipileService = {
   /**
    * Lista las cuentas actualmente conectadas en Unipile (/api/v1/accounts).
    */
-  async listRemoteAccounts(): Promise<{ ok: boolean; accounts: UnipileRemoteAccount[]; error?: string }> {
+  async listRemoteAccounts(): Promise<{
+    ok: boolean;
+    accounts: UnipileRemoteAccount[];
+    error?: string;
+    errorType?: string;
+    httpStatus?: number;
+  }> {
     if (!this.isConfigured()) {
       return { ok: false, accounts: [], error: "Unipile no configurado." };
     }
     const dsn = this.getDsnUrl();
-    const apiKey = process.env.UNIPILE_API_KEY!;
+    const apiKey = process.env.UNIPILE_API_KEY!.trim();
     try {
       const res = await fetch(`${dsn}/api/v1/accounts`, {
         headers: { "X-API-KEY": apiKey, Accept: "application/json" },
       });
       const data: any = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const { errMsg } = parseUnipileError(res.status, data);
-        return { ok: false, accounts: [], error: errMsg };
+        const { errMsg, errorType } = parseUnipileError(res.status, data);
+        return { ok: false, accounts: [], error: errMsg, errorType, httpStatus: res.status };
       }
       const items = Array.isArray(data?.items) ? data.items : [];
       const accounts: UnipileRemoteAccount[] = items
@@ -688,6 +761,118 @@ export const unipileService = {
     } catch (err: any) {
       return { ok: false, accounts: [], error: err.message };
     }
+  },
+
+  /**
+   * Lista los webhooks configurados actualmente en Unipile (/api/v1/webhooks).
+   */
+  async listWebhooks(): Promise<{
+    ok: boolean;
+    webhooks: Array<{ id: string; request_url: string; source: string; events?: string[] }>;
+    error?: string;
+    errorType?: string;
+    httpStatus?: number;
+  }> {
+    if (!this.isConfigured()) {
+      return { ok: false, webhooks: [], error: "Unipile no configurado." };
+    }
+    const dsn = this.getDsnUrl();
+    const apiKey = process.env.UNIPILE_API_KEY!.trim();
+    try {
+      const res = await fetch(`${dsn}/api/v1/webhooks`, {
+        headers: { "X-API-KEY": apiKey, Accept: "application/json" },
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const { errMsg, errorType } = parseUnipileError(res.status, data);
+        return { ok: false, webhooks: [], error: errMsg, errorType, httpStatus: res.status };
+      }
+      const items = Array.isArray(data?.items) ? data.items : Array.isArray(data) ? data : [];
+      const webhooks = items
+        .filter((w: any) => w && (w.id || w.request_url))
+        .map((w: any) => ({
+          id: String(w.id || ""),
+          request_url: String(w.request_url || w.url || ""),
+          source: String(w.source || "unknown"),
+          events: Array.isArray(w.events) ? w.events.map(String) : undefined,
+        }));
+      return { ok: true, webhooks };
+    } catch (err: any) {
+      return { ok: false, webhooks: [], error: err.message };
+    }
+  },
+
+  /**
+   * Garantiza que Unipile tenga registrados los webhooks de mensajería y estado de cuenta.
+   */
+  async ensureWebhookRegistered(webhookUrl: string): Promise<{
+    ok: boolean;
+    created: string[];
+    alreadyPresent: string[];
+    error?: string;
+    errorType?: string;
+    httpStatus?: number;
+  }> {
+    const existing = await this.listWebhooks();
+    if (!existing.ok) {
+      return {
+        ok: false,
+        created: [],
+        alreadyPresent: [],
+        error: existing.error,
+        errorType: existing.errorType,
+        httpStatus: existing.httpStatus,
+      };
+    }
+
+    const dsn = this.getDsnUrl();
+    const apiKey = process.env.UNIPILE_API_KEY!.trim();
+    const normalizedTarget = webhookUrl.trim().replace(/\/+$/, "");
+    const requiredSpecs: Array<{ source: string; payload: Record<string, any> }> = [
+      {
+        source: "messaging",
+        payload: { request_url: normalizedTarget, source: "messaging", events: ["message_received"] },
+      },
+      {
+        source: "account_status",
+        payload: { request_url: normalizedTarget, source: "account_status" },
+      },
+    ];
+
+    const created: string[] = [];
+    const alreadyPresent: string[] = [];
+
+    for (const spec of requiredSpecs) {
+      const hasIt = existing.webhooks.some(
+        (w) => w.source === spec.source && w.request_url.replace(/\/+$/, "") === normalizedTarget
+      );
+      if (hasIt) {
+        alreadyPresent.push(spec.source);
+        continue;
+      }
+      try {
+        const res = await fetch(`${dsn}/api/v1/webhooks`, {
+          method: "POST",
+          headers: {
+            "X-API-KEY": apiKey,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify(spec.payload),
+        });
+        if (res.ok) {
+          created.push(spec.source);
+        } else {
+          const d: any = await res.json().catch(() => ({}));
+          const { errMsg, errorType } = parseUnipileError(res.status, d);
+          return { ok: false, created, alreadyPresent, error: errMsg, errorType, httpStatus: res.status };
+        }
+      } catch (err: any) {
+        return { ok: false, created, alreadyPresent, error: err.message };
+      }
+    }
+
+    return { ok: true, created, alreadyPresent };
   },
 
   /**
