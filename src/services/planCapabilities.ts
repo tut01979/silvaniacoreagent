@@ -13,6 +13,77 @@ export type NormalizedPlanKey =
   | "suite"
   | "expired";
 
+export type PaidPlanKey = "coreagent" | "pro_setter" | "suite";
+
+export interface PlanTierDefinition {
+  key: PaidPlanKey;
+  title: string;
+  priceEur: number;
+  unitAmountCents: number;
+  shortLabel: string;
+  stripeDescription: string;
+  featuresSummary: string;
+}
+
+export const SILVANIA_PLAN_TIERS: Record<PaidPlanKey, PlanTierDefinition> = {
+  coreagent: {
+    key: "coreagent",
+    title: "Silvania CoreAgent",
+    priceEur: 19,
+    unitAmountCents: 1900,
+    shortLabel: "CoreAgent (19 €/mes)",
+    stripeDescription: "Asistente ejecutivo en Telegram + Workspace, YouTube, OCR, Web Research y Voz",
+    featuresSummary:
+      "Asistente ejecutivo en Telegram + Google Workspace (Drive silvania/, Calendar, Sheets presupuestos/facturas/CRM, Docs, Gmail bajo confirmación), análisis YouTube, OCR/documentos, Web Research, Voz Álvaro/Lucía y personalización en Drive.",
+  },
+  pro_setter: {
+    key: "pro_setter",
+    title: "Silvania Pro Negocio",
+    priceEur: 49,
+    unitAmountCents: 4900,
+    shortLabel: "Pro Negocio (49 €/mes)",
+    stripeDescription: "Todo CoreAgent + WhatsApp IA QR + Widget Web 24/7 + Setter IA",
+    featuresSummary:
+      "Todo lo de CoreAgent (19 €) + WhatsApp IA conectado por QR desde Telegram (/whatsapp) + Script Web IA 24/7 con voz y citas en Calendar (/widget) + Setter IA cualificador de leads (/setter).",
+  },
+  suite: {
+    key: "suite",
+    title: "Silvania Suite Agencia",
+    priceEur: 79,
+    unitAmountCents: 7900,
+    shortLabel: "Suite Agencia (79 €/mes)",
+    stripeDescription: "Todo Pro Negocio + Silvania Marketing Studio (vídeos y campañas HITL)",
+    featuresSummary:
+      "Todo lo de Pro Negocio (49 €) + Silvania Marketing Studio HITL (/marketing: creación de vídeos cortos, banco visual en Drive, posts y publicación programada).",
+  },
+};
+
+export function parseRequestedPaidPlanKey(raw?: string | null): PaidPlanKey {
+  const norm = String(raw || "")
+    .toLowerCase()
+    .trim();
+  if (["suite", "agencia", "agency", "suite_79", "79", "marketing", "full", "all"].includes(norm)) {
+    return "suite";
+  }
+  if (["pro_setter", "pro_setter_49", "pro", "pro_negocio", "pro_49", "49", "setter", "setter_ia", "whatsapp", "widget"].includes(norm)) {
+    return "pro_setter";
+  }
+  return "coreagent";
+}
+
+export function isLiveCheckoutEnabled(): boolean {
+  return (
+    String(process.env.ENABLE_LIVE_CHECKOUT || "")
+      .trim()
+      .toLowerCase() === "true" && Boolean(process.env.STRIPE_SECRET_KEY)
+  );
+}
+
+export function buildPlanCheckoutUrl(baseUrl: string, userId: number, planKey: PaidPlanKey): string {
+  const cleanBase = String(baseUrl || "").replace(/\/$/, "");
+  return `${cleanBase}/checkout?userId=${userId}&plan=${planKey}`;
+}
+
 export interface UserPlanCapabilities {
   userId: number;
   isAdmin: boolean;
@@ -73,9 +144,9 @@ export function normalizePlanKey(rawPlan?: string | null, status?: string): Norm
     .trim();
 
   if (norm === "admin") return "admin";
-  if (["suite", "enterprise", "all", "pro_suite", "full"].includes(norm)) return "suite";
+  if (["suite", "enterprise", "all", "pro_suite", "full", "agencia", "agency", "suite_79"].includes(norm)) return "suite";
   if (["marketing", "pro_marketing", "marketing_studio", "growth"].includes(norm)) return "marketing";
-  if (["pro_setter", "pro_setter_49", "setter", "setter_ia"].includes(norm)) return "pro_setter";
+  if (["pro_setter", "pro_setter_49", "pro", "pro_negocio", "pro_49", "setter", "setter_ia"].includes(norm)) return "pro_setter";
   if (["coreagent", "coreagent_19", "premium"].includes(norm)) return "coreagent";
   if (["trial", "coreagent_trial"].includes(norm)) {
     return status === "active" ? "coreagent" : "trial";
@@ -88,13 +159,13 @@ function formatPlanLabel(planKey: NormalizedPlanKey): string {
     case "admin":
       return "Suite Completa (Administrador)";
     case "suite":
-      return "Suite Silvania Completa (CoreAgent + Setter IA + Marketing Studio)";
+      return "Silvania Suite Agencia (€79/mes)";
     case "marketing":
       return "CoreAgent + Marketing Studio";
     case "pro_setter":
-      return "CoreAgent Pro + Setter IA (€49/mes)";
+      return "Silvania Pro Negocio (€49/mes)";
     case "coreagent":
-      return "Silvania CoreAgent Premium (€19/mes)";
+      return "Silvania CoreAgent (€19/mes)";
     case "expired":
       return "Cuenta pendiente de activación";
     case "trial":
@@ -164,7 +235,7 @@ export async function resolveUserCapabilities(
     basePlanKey === "suite" ||
     setterAllowlist.has(userId) ||
     hasOwnLinkedIn ||
-    hasConfiguredSetter;
+    (basePlanKey !== "trial" && basePlanKey !== "coreagent" && hasConfiguredSetter);
 
   const marketingEnabled =
     basePlanKey === "marketing" ||
@@ -207,8 +278,49 @@ export function hasExternalChannelsAccess(
 ): boolean {
   if (!caps || caps.isBlocked) return false;
   if (caps.isAdmin) return true;
-  if (caps.billingStatus === "active") return true;
-  return Boolean(caps.modules?.setter && caps.planKey !== "trial" && caps.planKey !== "expired");
+  // WhatsApp QR y Script Web (/widget) están reservados para planes Pro Negocio (49€), Suite (79€),
+  // Marketing o pilotos habilitados; CoreAgent básico (19€) y Trial (7 días) operan en Telegram + Workspace.
+  return ["pro_setter", "marketing", "suite"].includes(caps.planKey);
+}
+
+/**
+ * Bloque de contexto inyectado al prompt del agente para que conozca exactamente
+ * el plan actual del usuario, qué capacidades alcanza en planes superiores y los enlaces reales a pasarela.
+ */
+export function buildAgentSubscriptionContextBlock(params: {
+  userId: number;
+  caps: UserPlanCapabilities;
+  baseUrl: string;
+}): string {
+  const { userId, caps, baseUrl } = params;
+  const cleanBase = String(baseUrl || "http://localhost:3000").replace(/\/$/, "");
+  const coreUrl = buildPlanCheckoutUrl(cleanBase, userId, "coreagent");
+  const proUrl = buildPlanCheckoutUrl(cleanBase, userId, "pro_setter");
+  const suiteUrl = buildPlanCheckoutUrl(cleanBase, userId, "suite");
+  const live = isLiveCheckoutEnabled();
+
+  return [
+    ``,
+    `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+    `## 💳 PLAN ACTUAL Y ESCALADO DE SUSCRIPCIONES SILVANIA`,
+    `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
+    `- **Plan actual del usuario:** ${caps.planLabel} (estado: ${caps.billingStatus}${caps.isBlocked ? ", bloqueado" : ""})`,
+    `- **Canales externos (/whatsapp y /widget):** ${hasExternalChannelsAccess(caps) ? "ACTIVOS" : "NO INCLUIDOS EN SU PLAN ACTUAL (disponibles desde Pro Negocio 49 €/mes)"}`,
+    `- **Modo de pasarela actual:** ${live ? "COBRO AUTOMÁTICO STRIPE EN VIVO" : "ACTIVACIÓN MANUAL ASISTIDA (sin cobro automático en tarjeta por ahora; el enlace envía la solicitud al equipo para activar manualmente)"}`,
+    ``,
+    `📚 **CATÁLOGO OFICIAL SILVANIA (úsalos solo cuando el usuario pregunte qué puede hacer, precios, WhatsApp, Widget web, Marketing o cómo subir de plan):**`,
+    `1. **${SILVANIA_PLAN_TIERS.coreagent.shortLabel}:** ${SILVANIA_PLAN_TIERS.coreagent.featuresSummary}`,
+    `   • Enlace pasarela/activación CoreAgent: ${coreUrl}`,
+    `2. **${SILVANIA_PLAN_TIERS.pro_setter.shortLabel}:** ${SILVANIA_PLAN_TIERS.pro_setter.featuresSummary}`,
+    `   • Enlace pasarela/activación Pro Negocio: ${proUrl}`,
+    `3. **${SILVANIA_PLAN_TIERS.suite.shortLabel}:** ${SILVANIA_PLAN_TIERS.suite.featuresSummary}`,
+    `   • Enlace pasarela/activación Suite Agencia: ${suiteUrl}`,
+    ``,
+    `📌 **REGLAS AL HABLAR DE PLANES:**`,
+    `- Si el usuario pide WhatsApp (/whatsapp), Widget web (/widget) o funciones de un plan superior que NO tiene activas: explícale con claridad qué incluye su plan actual, qué capacidades gana exactamente al pasar a Pro Negocio (49 €/mes) o Suite Agencia (79 €/mes), y dale **solo el enlace exacto del plan correspondiente** de la lista anterior (o indícale el comando /plan).`,
+    `- ${live ? "El enlace le llevará a la pasarela Stripe del plan elegido." : "Aclárale con total naturalidad que de momento no se le cobrará automáticamente en pasarela: al abrir el enlace queda registrada su solicitud de ese plan para activárselo manualmente."}`,
+    `- Nunca inventes precios, planes o URLs fuera de estos 3.`,
+  ].join("\n");
 }
 
 /**
@@ -287,17 +399,23 @@ export function buildAuthOnboardingGuide(params: {
 
   const lockedNotes: string[] = [];
   if (!channelsUnlocked) {
-    lockedNotes.push("WhatsApp QR (`/whatsapp`) y Script Web (`/widget`) (disponibles al activar tu Plan Premium)");
-  }
-  if (!caps.modules.setter) {
-    lockedNotes.push("Setter IA (disponible en plan Pro + Setter)");
+    lockedNotes.push("WhatsApp QR (`/whatsapp`), Script Web (`/widget`) y Setter IA (disponibles en **Pro Negocio 49 €/mes**)");
+  } else if (!caps.modules.setter) {
+    lockedNotes.push("Setter IA (disponible en **Pro Negocio 49 €/mes**)");
   }
   if (!caps.modules.marketing) {
-    lockedNotes.push("Marketing Studio (acceso anticipado bajo habilitación)");
+    lockedNotes.push("Marketing Studio (disponible en **Suite Agencia 79 €/mes**)");
   }
   if (lockedNotes.length > 0) {
-    const ctaSuffix = !channelsUnlocked && checkoutUrl ? ` — 👉 Activa tu plan: ${checkoutUrl}` : "";
-    sections.push(`🔒 **Funciones Premium no activas en prueba gratuita:** ${lockedNotes.join(" · ")}.${ctaSuffix}`);
+    const cleanCheckoutBase = checkoutUrl ? checkoutUrl.split("?")[0] : "";
+    const upgradeUrl =
+      cleanCheckoutBase && !channelsUnlocked
+        ? `${cleanCheckoutBase}?userId=${caps.userId}&plan=pro_setter`
+        : cleanCheckoutBase && !caps.modules.marketing
+        ? `${cleanCheckoutBase}?userId=${caps.userId}&plan=suite`
+        : checkoutUrl;
+    const ctaSuffix = upgradeUrl ? ` — 👉 Ver/solicitar mejora (\`/plan\`): ${upgradeUrl}` : " — Usa `/plan` para ver planes.";
+    sections.push(`🔒 **Escala tus capacidades en siguientes suscripciones:** ${lockedNotes.join(" · ")}.${ctaSuffix}`);
   }
 
   return sections.join("\n\n");
@@ -320,6 +438,7 @@ export function buildTelegramCommandsForCapabilities(
     { command: "perfil", description: "[Config] Perfil personal, firma y objetivos" },
     { command: "negocio", description: "[Config] Ficha de empresa, objetivos y rol activo" },
     { command: "voz", description: "[Voz] Cambiar voz Álvaro/Lucía (y lectura 'lee')" },
+    { command: "plan", description: "[Cuenta] Tu suscripción actual y mejoras de plan" },
   ];
 
   if (!caps || hasExternalChannelsAccess(caps)) {

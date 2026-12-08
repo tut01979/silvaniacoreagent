@@ -10,7 +10,10 @@ import { isBetaUser, getGoogleCredentials } from "../services/authHelper.js";
 import { config } from "../config/config.js";
 import { agentProfilesService } from "../services/agentProfiles.js";
 import { userWorkspaceProfile } from "../services/userWorkspaceProfile.js";
-import { resolveUserCapabilities } from "../services/planCapabilities.js";
+import {
+  resolveUserCapabilities,
+  buildAgentSubscriptionContextBlock,
+} from "../services/planCapabilities.js";
 
 const MAX_ITERATIONS = 12;
 const typedUserEmailsByUser = new Map<number, Set<string>>();
@@ -749,6 +752,7 @@ ${userTier === "prod" ? `
    - Calendar: https://calendar.google.com/calendar/u/0/
    - Sheets: https://docs.google.com/spreadsheets/
    - Web oficial: https://silvania.ai
+   - Enlaces oficiales de suscripción / pasarela de este usuario: solo las URLs exactas de \`/checkout?userId=...&plan=...\` que aparecen en \`PLAN ACTUAL Y ESCALADO DE SUSCRIPCIONES SILVANIA\`.
 3. Si una herramienta no devolvió un enlace directo o ID para un elemento, o la búsqueda no arrojó resultados, indícalo con honestidad ("Enlace directo no disponible" o "No encontrado"). NUNCA fabriques URLs simuladas.
 4. ESTRICTAMENTE PROHIBIDO inventar URLs de Google Maps (\`google.com/maps/place/...\`), Páginas Amarillas (\`paginasamarillas.es/...\`), e-Informa o directorios empresariales. Solo se permiten enlaces web que provengan textualmente de los resultados de \`web_search\` o \`read_url\`.
 5. ESTRICTAMENTE PROHIBIDO emitir fragmentos de código o pseudo-llamadas a herramientas como \`print(gmail_list(...))\`, \`print(web_search(...))\`, o \`tools.drive_list\`. Ejecuta las herramientas exclusivamente mediante function calling; NUNCA imprimas pseudo-llamadas en el texto de cara al usuario.
@@ -1093,6 +1097,15 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
       userCaps.modules,
       userCaps.planLabel
     );
+    const publicBaseRaw =
+      process.env.PUBLIC_URL ||
+      (process.env.RAILWAY_STATIC_URL ? `https://${process.env.RAILWAY_STATIC_URL}` : "") ||
+      `http://localhost:${process.env.PORT || 3000}`;
+    const subscriptionContextStr = buildAgentSubscriptionContextBlock({
+      userId,
+      caps: userCaps,
+      baseUrl: publicBaseRaw,
+    });
 
     // Ruteo de modelos: modelo activo por defecto (normalizado desde config), gpt-4o-mini en cortesías ultra-simples.
     const isCourtesy = isUltraSimpleCourtesy(userMessage);
@@ -1100,7 +1113,7 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
     console.log(`🤖 [Agent] Ruteo de modelo para "${userMessage}": ${targetModel}`);
 
     let history: any[] = [
-      { role: "system", content: systemPrompt + unifiedProfileStr + coreProfileStr + planCustomStr + customPromptStr + drivePromptsStr },
+      { role: "system", content: systemPrompt + unifiedProfileStr + coreProfileStr + planCustomStr + subscriptionContextStr + customPromptStr + drivePromptsStr },
       ...(await dbService.getHistory(userId))
     ];
     const turnStartIdx = history.length; // Inicio del turno actual (para guards acotados al turno)

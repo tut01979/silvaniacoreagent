@@ -67,6 +67,11 @@ import {
   hasExternalChannelsAccess,
   buildAuthOnboardingGuide,
   buildTelegramCommandsForCapabilities,
+  SILVANIA_PLAN_TIERS,
+  parseRequestedPaidPlanKey,
+  isLiveCheckoutEnabled,
+  buildPlanCheckoutUrl,
+  type PaidPlanKey,
   type UserPlanCapabilities,
 } from "./services/planCapabilities.js";
 
@@ -81,6 +86,136 @@ async function syncTelegramCommandMenuForUser(
   } catch {}
 }
 
+async function adminSetUserSubscriptionPlan(
+  targetUserId: number,
+  action: "activate" | "deactivate",
+  planKey: PaidPlanKey = "pro_setter",
+  notifyUser: boolean = true
+): Promise<UserPlanCapabilities> {
+  if (action === "activate") {
+    await dbService.createOrUpdateSubscription(
+      targetUserId,
+      "active",
+      `manual_${targetUserId}`,
+      `sub_manual_${planKey}_${targetUserId}`,
+      null,
+      planKey
+    );
+    const caps = await resolveUserCapabilities(targetUserId);
+    await syncTelegramCommandMenuForUser(targetUserId, caps).catch(() => {});
+    const tok = await dbService.getUserToken(targetUserId).catch(() => null);
+    if (tok?.refresh_token) {
+      bootstrapUserDriveFolders(targetUserId, caps).catch(() => {});
+    }
+    if (notifyUser) {
+      const tier = SILVANIA_PLAN_TIERS[planKey];
+      const extras = hasExternalChannelsAccess(caps)
+        ? `\n\n🔓 Ya tienes habilitados:\n• \`/whatsapp\` — Conectar tu WhatsApp por QR\n• \`/widget\` — Tu script web conectado a Drive y Calendar\n• \`/setter\` — Configuración de oferta y leads${caps.modules.marketing ? "\n• `/marketing` — Marketing Studio" : ""}`
+        : "";
+      await safeSendMessage(
+        bot,
+        targetUserId,
+        `🎉 **¡Tu plan ${tier.shortLabel} ha sido activado!**\n\nYa puedes utilizar todas las funciones de tu suscripción.${extras}`
+      ).catch(() => {});
+    }
+    return caps;
+  }
+
+  await dbService.createOrUpdateSubscription(targetUserId, "canceled", null, null, null);
+  const caps = await resolveUserCapabilities(targetUserId);
+  await syncTelegramCommandMenuForUser(targetUserId, caps).catch(() => {});
+  if (notifyUser) {
+    await safeSendMessage(
+      bot,
+      targetUserId,
+      `⏸️ **Tu suscripción ha sido desactivada / pausada.**\n\nSi quieres volver a activarla o cambiar de plan, escribe \`/plan\`.`
+    ).catch(() => {});
+  }
+  return caps;
+}
+
+async function notifyAdminPlanRequest(
+  userId: number,
+  planKey: PaidPlanKey,
+  originLabel: string
+): Promise<void> {
+  const adminId = config.marketing?.adminIds?.[0] || 1572946817;
+  const tier = SILVANIA_PLAN_TIERS[planKey];
+  const kb = new InlineKeyboard()
+    .text(`✅ Activar ${tier.shortLabel}`, `admin_plan_on_${userId}_${planKey}`)
+    .row()
+    .text("🔧 Activar CoreAgent (19€)", `admin_plan_on_${userId}_coreagent`)
+    .text("⛔ Desactivar", `admin_plan_off_${userId}`);
+  try {
+    await bot.api.sendMessage(
+      adminId,
+      `💳 Solicitud / Cambio de Plan (Modo Asistido)\n` +
+        `• Usuario TG: ${userId}\n` +
+        `• Plan solicitado: ${tier.shortLabel}\n` +
+        `• Origen: ${originLabel}\n\n` +
+        `Pulsa un botón para activarlo o desconectarlo al instante:`,
+      { reply_markup: kb, link_preview_options: { is_disabled: true } }
+    );
+  } catch {}
+}
+
+function renderAssistedActivationHtml(params: {
+  baseUrl: string;
+  userId: number;
+  planKey: PaidPlanKey;
+}): string {
+  const { baseUrl, userId, planKey } = params;
+  const tier = SILVANIA_PLAN_TIERS[planKey];
+  const cleanBase = baseUrl.replace(/\/$/, "");
+  const officialWa = String(process.env.SILVANIA_WHATSAPP_E164 || "34617524809").replace(/\D/g, "") || "34617524809";
+  const waMsg = encodeURIComponent(`Hola Silvania, acabo de solicitar activación manual del plan ${tier.shortLabel} (ID ${userId}).`);
+  const makeLink = (k: PaidPlanKey) => `${cleanBase}/checkout?userId=${userId}&plan=${k}`;
+  const isChosen = (k: PaidPlanKey) => k === planKey;
+
+  return `<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Activación ${tier.shortLabel} — Silvania AI</title>
+    <style>
+      body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0a0e17; color: #f3f4f6; margin: 0; padding: 24px; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
+      .card { background: rgba(17, 24, 39, 0.9); border: 1px solid rgba(56,189,248,0.22); border-radius: 22px; padding: 34px 28px; max-width: 520px; width: 100%; box-shadow: 0 24px 60px rgba(0,0,0,0.5); }
+      .badge { display: inline-block; background: rgba(16,185,129,0.14); color: #34d399; border: 1px solid rgba(16,185,129,0.3); border-radius: 999px; padding: 5px 12px; font-size: 0.78rem; font-weight: 700; margin-bottom: 16px; }
+      h1 { margin: 0 0 8px; font-size: 1.55rem; color: #fff; }
+      .price { font-size: 2.2rem; font-weight: 800; color: #38bdf8; margin: 10px 0; }
+      .price span { font-size: 1rem; color: #9ca3af; font-weight: 400; }
+      .desc { color: #cbd5e1; line-height: 1.55; font-size: 0.95rem; margin-bottom: 20px; }
+      .note { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 14px; font-size: 0.88rem; color: #9ca3af; margin-bottom: 22px; line-height: 1.5; }
+      .plans { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px; }
+      .pill { flex: 1; min-width: 120px; text-align: center; padding: 9px 10px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.14); color: #cbd5e1; text-decoration: none; font-size: 0.84rem; font-weight: 600; }
+      .pill.active { background: rgba(56,189,248,0.18); border-color: #38bdf8; color: #fff; }
+      .btn { display: block; text-align: center; background: linear-gradient(135deg, #06b6d4, #2563eb); color: #fff; text-decoration: none; padding: 14px 18px; border-radius: 12px; font-weight: 700; margin-bottom: 10px; }
+      .btn-sec { display: block; text-align: center; color: #9ca3af; text-decoration: none; padding: 10px; font-size: 0.9rem; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="badge">🛡️ ACTIVACIÓN ASISTIDA · SIN COBRO AUTOMÁTICO</div>
+      <h1>${tier.title}</h1>
+      <div class="price">${tier.priceEur} €<span>/mes</span></div>
+      <p class="desc">${tier.featuresSummary}</p>
+      <div class="note">
+        <strong>Solicitud registrada para tu cuenta (ID ${userId}).</strong><br>
+        Actualmente la pasarela automática está en modo de activación asistida (no se realiza ningún cargo en tarjeta). Ya hemos notificado al equipo de Silvania para habilitar tu plan manualmente en cuanto confirmemos contigo.
+      </div>
+      <div class="plans">
+        <a class="pill ${isChosen("coreagent") ? "active" : ""}" href="${makeLink("coreagent")}">CoreAgent · 19€</a>
+        <a class="pill ${isChosen("pro_setter") ? "active" : ""}" href="${makeLink("pro_setter")}">Pro Negocio · 49€</a>
+        <a class="pill ${isChosen("suite") ? "active" : ""}" href="${makeLink("suite")}">Suite · 79€</a>
+      </div>
+      <a class="btn" href="https://wa.me/${officialWa}?text=${waMsg}">💬 Confirmar Activación por WhatsApp</a>
+      <a class="btn-sec" href="https://t.me/${botUsername}">Volver al bot en Telegram (@${botUsername})</a>
+    </div>
+  </body>
+</html>`;
+}
+
 async function replyChannelPaywall(
   ctx: any,
   userId: number,
@@ -88,16 +223,23 @@ async function replyChannelPaywall(
   extraHint?: string
 ): Promise<void> {
   const baseUrl = (PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
-  const checkoutUrl = `${baseUrl}/checkout?userId=${userId}`;
+  const proUrl = buildPlanCheckoutUrl(baseUrl, userId, "pro_setter");
+  const live = isLiveCheckoutEnabled();
+  const actionLabel = live
+    ? "🚀 Activar Pro Negocio (49 €/mes)"
+    : "📝 Solicitar Pro Negocio (49 €/mes · sin cargo aún)";
   const msgLines = [
-    `🔒 **Función incluida en Suscripción Premium**`,
+    `🔒 **Función incluida en Silvania Pro Negocio (49 €/mes) y Suite Agencia (79 €/mes)**`,
     ``,
-    `El acceso a **${featureLabel}** está reservado para cuentas con suscripción **Premium / Pro** activa (no disponible en la prueba gratuita).`,
+    `El acceso a **${featureLabel}** se desbloquea desde **Pro Negocio (49 €/mes)** (que añade WhatsApp QR, Script Web 24/7 con voz y Setter IA sobre tu CoreAgent).`,
     ...(extraHint ? [extraHint] : []),
-    `👉 Activa tu plan aquí: ${checkoutUrl}`,
+    live
+      ? `👉 Mejora tu plan aquí: ${proUrl}`
+      : `👉 Solicita aquí el alta manual (no salta cobro automático en pasarela por ahora): ${proUrl}`,
+    `ℹ️ Escribe \`/plan\` para comparar CoreAgent (19 €), Pro Negocio (49 €) y Suite (79 €).`,
   ];
-  if (/^https:\/\//i.test(checkoutUrl)) {
-    const kb = new InlineKeyboard().url("⭐ Activar Plan Premium", checkoutUrl);
+  if (/^https:\/\//i.test(proUrl)) {
+    const kb = new InlineKeyboard().url(actionLabel, proUrl);
     await ctx.reply(msgLines.join("\n").replace(/\*\*/g, ""), {
       reply_markup: kb,
       link_preview_options: { is_disabled: true },
@@ -112,6 +254,10 @@ async function sendPostAuthQuickActions(
   caps: UserPlanCapabilities,
   checkoutUrl: string
 ): Promise<void> {
+  const baseUrl = checkoutUrl ? checkoutUrl.split("?")[0].replace(/\/checkout$/, "") : (PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
+  const proUrl = buildPlanCheckoutUrl(baseUrl, userId, "pro_setter");
+  const live = isLiveCheckoutEnabled();
+
   if (hasExternalChannelsAccess(caps)) {
     const kb = new InlineKeyboard()
       .text("📱 Conectar WhatsApp (QR)", "quick_connect_whatsapp")
@@ -125,18 +271,23 @@ async function sendPostAuthQuickActions(
     return;
   }
 
-  const trialMsg =
-    "💬 Ya puedes empezar ahora mismo: cuéntame por texto o nota de voz sobre tu negocio para configurar tu Google Drive y Calendar.\n\n" +
-    "🔒 WhatsApp QR (/whatsapp) y el Script Web (/widget) se desbloquean al activar tu suscripción Premium.";
-  if (/^https:\/\//i.test(checkoutUrl)) {
-    const kb = new InlineKeyboard().url("⭐ Activar Plan Premium", checkoutUrl);
-    await bot.api.sendMessage(userId, trialMsg, {
+  const isCorePaid = caps.planKey === "coreagent" && caps.billingStatus === "active";
+  const statusHint = isCorePaid
+    ? `✅ Plan CoreAgent (19 €/mes) activo con Workspace, YouTube, OCR, Research y Voz.\n🔒 Si quieres añadir WhatsApp QR (/whatsapp), Script Web 24/7 (/widget) y Setter IA, puedes ampliar a Pro Negocio (49 €/mes) o ver todos en /plan.`
+    : `💬 Ya puedes hablarme por texto o voz para llenar tu Drive y usar Workspace durante tu prueba.\n🔒 WhatsApp QR (/whatsapp) y Script Web (/widget) se activan en Pro Negocio (49 €/mes). Usa /plan para ver las opciones.`;
+
+  if (/^https:\/\//i.test(proUrl)) {
+    const btnText = live
+      ? "🚀 Ampliar a Pro Negocio (49 €/mes)"
+      : "🚀 Ver / Solicitar Pro Negocio (49 €/mes)";
+    const kb = new InlineKeyboard().url(btnText, proUrl);
+    await bot.api.sendMessage(userId, statusHint, {
       reply_markup: kb,
       link_preview_options: { is_disabled: true },
     });
     return;
   }
-  await safeSendMessage(bot, userId, `${trialMsg}\n👉 Activa tu plan aquí: ${checkoutUrl}`);
+  await safeSendMessage(bot, userId, `${statusHint}\n👉 Enlace Pro Negocio (49 €/mes): ${proUrl}`);
 }
 
 if (process.env.GOOGLE_CREDS_JSON) {
@@ -422,7 +573,7 @@ app.get("/", rateLimiter(60, 60000), (req: any, res: any) => {
 
 // --- RUTAS DE FACTURACIÓN Y PASARELA DE PAGOS ---
 
-// Redirección a pasarela de Stripe o simulador local
+// Redirección a pasarela de Stripe o activación asistida manual (hasta activar ENABLE_LIVE_CHECKOUT=true)
 app.get("/checkout", rateLimiter(10, 60000), async (req: any, res: any) => {
   const userIdStr = req.query.userId;
   if (!userIdStr) {
@@ -433,34 +584,23 @@ app.get("/checkout", rateLimiter(10, 60000), async (req: any, res: any) => {
     return res.status(400).send("userId inválido.");
   }
 
-  const requestedPlan = String(req.query.plan || "").toLowerCase();
-  const isProSetterPlan = requestedPlan === "pro_setter";
-  if (isProSetterPlan && process.env.ENABLE_PRO_SETTER_CHECKOUT !== "true") {
-    return res.status(403).send("Plan CoreAgent Pro + Setter IA (49€/mes) en preparación — próximamente disponible.");
-  }
+  const requestedPlanKey = parseRequestedPaidPlanKey(req.query.plan as string);
+  const tier = SILVANIA_PLAN_TIERS[requestedPlanKey];
+  const baseUrl = (PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
 
   trackEvent(ANALYTICS_EVENTS.CHECKOUT_STARTED, "stripe", userId, {
-    plan: isProSetterPlan ? "pro_setter_49" : "coreagent_19"
+    plan: requestedPlanKey,
+    liveCheckout: isLiveCheckoutEnabled(),
   });
 
-  const requestedPlanKey = isProSetterPlan ? "pro_setter" : "coreagent";
-  const stripeKey = process.env.STRIPE_SECRET_KEY;
-  if (!stripeKey) {
-    console.log(`⚠️ Stripe Key no configurada. Redirigiendo a simulador para usuario ${userId}`);
-    return res.redirect(`/checkout-simulator?userId=${userId}&plan=${requestedPlanKey}`);
+  if (!isLiveCheckoutEnabled()) {
+    notifyAdminPlanRequest(userId, requestedPlanKey, "Enlace /checkout (activación asistida)").catch(() => {});
+    return res.send(renderAssistedActivationHtml({ baseUrl, userId, planKey: requestedPlanKey }));
   }
 
+  const stripeKey = process.env.STRIPE_SECRET_KEY!;
   try {
     const stripe = new Stripe(stripeKey, { apiVersion: "2023-10-16" as any });
-    const redirectUrl = PUBLIC_URL || `http://localhost:${PORT}`;
-    const planProductName = isProSetterPlan
-      ? "Silvania CoreAgent Pro + Setter IA"
-      : "Silvania CoreAgent Premium";
-    const planDescription = isProSetterPlan
-      ? "Asistente ejecutivo + Setter IA conectado con Unipile y Google Calendar"
-      : "Tu asistente ejecutivo élite 24/7 desde Telegram";
-    const planUnitAmount = isProSetterPlan ? 4900 : 1900; // €49.00 vs €19.00
-
     const session = await stripe.checkout.sessions.create({
       payment_method_types: ["card"],
       line_items: [
@@ -468,10 +608,10 @@ app.get("/checkout", rateLimiter(10, 60000), async (req: any, res: any) => {
           price_data: {
             currency: "eur",
             product_data: {
-              name: planProductName,
-              description: planDescription,
+              name: tier.title,
+              description: tier.stripeDescription,
             },
-            unit_amount: planUnitAmount,
+            unit_amount: tier.unitAmountCents,
             recurring: {
               interval: "month",
             },
@@ -480,8 +620,8 @@ app.get("/checkout", rateLimiter(10, 60000), async (req: any, res: any) => {
         },
       ],
       mode: "subscription",
-      success_url: `${redirectUrl}/success?userId=${userId}`,
-      cancel_url: `${redirectUrl}/cancel?userId=${userId}`,
+      success_url: `${baseUrl}/success?userId=${userId}`,
+      cancel_url: `${baseUrl}/cancel?userId=${userId}`,
       client_reference_id: userId.toString(),
       metadata: {
         userId: userId.toString(),
@@ -496,7 +636,7 @@ app.get("/checkout", rateLimiter(10, 60000), async (req: any, res: any) => {
   }
 });
 
-// Simulador de pago interactivo (cuando no hay Stripe API keys configuradas)
+// Simulador de pago interactivo (desactivado en público salvo ALLOW_MOCK_CHECKOUT=true)
 app.get("/checkout-simulator", rateLimiter(30, 60000), (req: any, res: any) => {
   const userIdStr = req.query.userId;
   if (!userIdStr) {
@@ -506,9 +646,14 @@ app.get("/checkout-simulator", rateLimiter(30, 60000), (req: any, res: any) => {
   if (isNaN(userId)) {
     return res.status(400).send("userId inválido.");
   }
-  const simPlan = String(req.query.plan || "").toLowerCase() === "pro_setter" ? "pro_setter" : "coreagent";
-  const simPlanTitle = simPlan === "pro_setter" ? "CoreAgent Pro + Setter IA" : "Suscripción Premium";
-  const simPlanPrice = simPlan === "pro_setter" ? "49,00 €" : "19,00 €";
+  const simPlan = parseRequestedPaidPlanKey(req.query.plan as string);
+  const baseUrl = (PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
+  if (process.env.ALLOW_MOCK_CHECKOUT !== "true") {
+    return res.send(renderAssistedActivationHtml({ baseUrl, userId, planKey: simPlan }));
+  }
+  const simTier = SILVANIA_PLAN_TIERS[simPlan];
+  const simPlanTitle = simTier.title;
+  const simPlanPrice = `${simTier.priceEur},00 €`;
 
   res.send(`
     <html>
@@ -703,21 +848,19 @@ app.get("/checkout-simulator", rateLimiter(30, 60000), (req: any, res: any) => {
   `);
 });
 
-// Endpoint del simulador para activar la cuenta
+// Endpoint del simulador (solo activo si ALLOW_MOCK_CHECKOUT=true; evita auto-activación gratuita en producción)
 app.post("/api/mock-checkout-success", rateLimiter(20, 60000), express.json(), async (req: any, res: any) => {
+  if (process.env.ALLOW_MOCK_CHECKOUT !== "true") {
+    return res.status(403).json({ success: false, error: "Simulador desactivado. Activación manual por el equipo Silvania." });
+  }
   const { userId, plan } = req.body;
   if (!userId) {
     return res.status(400).json({ success: false, error: "Falta userId" });
   }
-  const normalizedPlan = String(plan || "").toLowerCase() === "pro_setter" ? "pro_setter" : "coreagent";
+  const normalizedPlan = parseRequestedPaidPlanKey(plan);
   try {
     await dbService.createOrUpdateSubscription(userId, "active", "cus_mock_" + userId, "sub_mock_" + userId, null, normalizedPlan);
-    
-    // Avisar por Telegram
-    const planText =
-      normalizedPlan === "pro_setter"
-        ? "Plan CoreAgent Pro + Setter IA (€49/mes)"
-        : "Plan Premium de Silvania CoreAgent (€19/mes)";
+    const planText = SILVANIA_PLAN_TIERS[normalizedPlan].shortLabel;
     try {
       await bot.api.sendMessage(userId, `🎉 **¡Suscripción Activada!**\n\nGracias por suscribirte al ${planText}.\n\nTu cuenta ha sido desbloqueada por completo y ya puedes utilizar todas las herramientas incluidas en tu plan.`);
     } catch (err: any) {
@@ -759,16 +902,15 @@ app.post("/stripe-webhook", express.raw({ type: "application/json" }), async (re
         const userIdStr = session.client_reference_id;
         const stripeCustomerId = session.customer;
         const stripeSubscriptionId = session.subscription;
-        const contractedPlan = String(session.metadata?.plan || "coreagent").toLowerCase().trim() || "coreagent";
+        const contractedPlan = parseRequestedPaidPlanKey(session.metadata?.plan);
 
         if (userIdStr) {
           const userId = parseInt(userIdStr);
           await dbService.createOrUpdateSubscription(userId, "active", stripeCustomerId, stripeSubscriptionId, null, contractedPlan);
           trackEvent(ANALYTICS_EVENTS.CHECKOUT_COMPLETED, "stripe", userId, { stripeCustomerId, plan: contractedPlan });
-          const planLabel =
-            contractedPlan === "pro_setter"
-              ? "Plan CoreAgent Pro + Setter IA (€49/mes)"
-              : "Plan Premium de Silvania CoreAgent (€19/mes)";
+          const planLabel = SILVANIA_PLAN_TIERS[contractedPlan].shortLabel;
+          const newCaps = await resolveUserCapabilities(userId).catch(() => null);
+          if (newCaps) syncTelegramCommandMenuForUser(userId, newCaps).catch(() => {});
           try {
             await bot.api.sendMessage(userId, `🎉 **¡Suscripción Activada!**\n\nGracias por suscribirte al ${planLabel}.\n\nTu cuenta ha sido desbloqueada por completo y ya puedes interactuar de nuevo con todas tus capacidades.`);
           } catch (err: any) {
@@ -2986,22 +3128,27 @@ bot.use(async (ctx, next) => {
     return;
   }
 
-  // Permitir siempre comandos básicos: /start, /auth, /help, /clear y chequeo /metricas
+  // Permitir siempre comandos básicos: /start, /auth, /help, /plan, /clear y chequeo /metricas
   const text = ctx.message?.text || "";
-  const isBasicCommand = /^\/(?:start|auth|login|help|ayuda|clear|metricas|métricas|metrics|stats)\b/i.test(text.trim());
+  const isBasicCommand = /^\/(?:start|auth|login|help|ayuda|plan|planes|suscripcion|clear|metricas|métricas|metrics|stats)\b/i.test(text.trim());
 
   if (!isBasicCommand) {
     try {
       const billing = await dbService.checkUserBillingStatus(userId);
       if (billing.isBlocked) {
         trackEvent(ANALYTICS_EVENTS.TG_BILLING_BLOCKED, "telegram", userId);
-        const checkoutUrl = `${PUBLIC_URL || `http://localhost:${PORT}`}/checkout?userId=${userId}`;
+        const baseUrl = (PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
+        const coreUrl = buildPlanCheckoutUrl(baseUrl, userId, "coreagent");
+        const proUrl = buildPlanCheckoutUrl(baseUrl, userId, "pro_setter");
+        const live = isLiveCheckoutEnabled();
         await ctx.reply(
-          `⚠️ **Periodo de prueba finalizado**\n\n` +
-          `Tu periodo de prueba gratuito de 7 días de Silvania CoreAgent ha expirado.\n\n` +
-          `Para seguir disfrutando de tu asistente ejecutivo élite 24/7 (gestión de correo, calendario, análisis de imágenes y voz), activa tu Plan Premium por solo **€19 al mes**.\n\n` +
-          `👉 Activa tu cuenta pulsando aquí:\n` +
-          `${checkoutUrl}`,
+          `⚠️ **Cuenta pendiente de activación**\n\n` +
+          `Tu periodo de prueba gratuita ha finalizado o tu suscripción está pausada.\n\n` +
+          `📦 **Opciones disponibles:**\n` +
+          `• **CoreAgent (19 €/mes):** Telegram + Google Workspace, YouTube, OCR, Web Research y Voz → ${coreUrl}\n` +
+          `• **Pro Negocio (49 €/mes):** Añade **WhatsApp QR**, **Script Web 24/7** y **Setter IA** → ${proUrl}\n\n` +
+          `${live ? "👉 Pulsa el enlace del plan que prefieras para activarlo." : "🛡️ _Activación asistida: al abrir el enlace no se cobra tarjeta automáticamente todavía; avisa al equipo para activarte manualmente._"}\n` +
+          `También puedes escribir \`/plan\` para ver todos los detalles.`,
           { link_preview_options: { is_disabled: true } }
         );
         return;
@@ -3052,13 +3199,14 @@ async function handleHelpCommand(ctx: any) {
     `🚀 **Inicio y Cuenta**`,
     `• \`/start\` — Presentación o recargar configuración y prompts de Drive`,
     `• \`/auth\` — Vincular Google y crear carpetas según tu plan`,
+    `• \`/plan\` — Tu plan actual, mejoras (19€ / 49€ / 79€) y enlace de activación`,
     ...(!caps || hasExternalChannelsAccess(caps)
       ? [
           `• \`/whatsapp\` — Conectar o revisar tu WhatsApp mediante código QR`,
           `• \`/widget\` — Tu script web con IA, citas en Calendar y alertas Telegram`,
         ]
       : [
-          `• 🔒 _Canales Premium (\`/whatsapp\` y \`/widget\`): incluidos al activar tu suscripción Premium_`,
+          `• 🔒 _Canales Pro (\`/whatsapp\` y \`/widget\`): disponibles desde **Pro Negocio (49 €/mes)**_`,
         ]),
     ``,
     `🧩 **Configuración, Negocio y Prompts**`,
@@ -3687,6 +3835,36 @@ bot.on("callback_query:data", async (ctx, next) => {
     return;
   }
 
+  const adminOnMatch = data.match(/^admin_plan_on_(\d+)_(coreagent|pro_setter|suite)$/);
+  if (adminOnMatch) {
+    if (!isMetricsAdminUser(ctx.from?.id || 0)) {
+      await ctx.answerCallbackQuery({ text: "⛔ Solo administradores", show_alert: true }).catch(() => {});
+      return;
+    }
+    const targetUserId = parseInt(adminOnMatch[1], 10);
+    const targetPlan = adminOnMatch[2] as PaidPlanKey;
+    await adminSetUserSubscriptionPlan(targetUserId, "activate", targetPlan, true);
+    const tier = SILVANIA_PLAN_TIERS[targetPlan];
+    await ctx.answerCallbackQuery({ text: `✅ ${tier.shortLabel} activado` }).catch(() => {});
+    await ctx.editMessageText(
+      `✅ Activado manualmente: usuario ${targetUserId} → ${tier.shortLabel}\nPuedes desconectarlo cuando quieras con /plan desconectar ${targetUserId}.`
+    ).catch(() => {});
+    return;
+  }
+
+  const adminOffMatch = data.match(/^admin_plan_off_(\d+)$/);
+  if (adminOffMatch) {
+    if (!isMetricsAdminUser(ctx.from?.id || 0)) {
+      await ctx.answerCallbackQuery({ text: "⛔ Solo administradores", show_alert: true }).catch(() => {});
+      return;
+    }
+    const targetUserId = parseInt(adminOffMatch[1], 10);
+    await adminSetUserSubscriptionPlan(targetUserId, "deactivate", "coreagent", true);
+    await ctx.answerCallbackQuery({ text: "⛔ Usuario desconectado" }).catch(() => {});
+    await ctx.editMessageText(`⛔ Usuario ${targetUserId} desconectado/pausado manualmente.`).catch(() => {});
+    return;
+  }
+
   await next();
 });
 
@@ -3994,6 +4172,104 @@ async function handleWidgetCommand(ctx: any) {
 
 bot.command(["widget", "script", "embed"], async (ctx) => {
   await handleWidgetCommand(ctx);
+});
+
+async function handlePlanCommand(ctx: any, rawArgsInput: string = "") {
+  const userId = ctx.from?.id || 0;
+  if (!userId) return;
+
+  const isAdmin = isMetricsAdminUser(userId);
+  const rawArgs = String(rawArgsInput || "").trim();
+  const parts = rawArgs ? rawArgs.split(/\s+/) : [];
+  const sub = (parts[0] || "").toLowerCase();
+
+  if (isAdmin && ["activar", "on", "conectar", "enable", "alta"].includes(sub)) {
+    const targetId = parseInt(parts[1] || "", 10);
+    if (!targetId || isNaN(targetId)) {
+      return await safeReply(ctx, "Uso admin: `/plan activar <userId> [coreagent|pro|suite]`");
+    }
+    const planKey = parseRequestedPaidPlanKey(parts[2] || "pro_setter");
+    await adminSetUserSubscriptionPlan(targetId, "activate", planKey, true);
+    return await safeReply(
+      ctx,
+      `✅ Plan **${SILVANIA_PLAN_TIERS[planKey].shortLabel}** conectado manualmente para usuario \`${targetId}\` (aviso enviado al usuario y menú actualizado).`
+    );
+  }
+
+  if (isAdmin && ["desconectar", "desactivar", "off", "pausar", "cancelar", "baja"].includes(sub)) {
+    const targetId = parseInt(parts[1] || "", 10);
+    if (!targetId || isNaN(targetId)) {
+      return await safeReply(ctx, "Uso admin: `/plan desconectar <userId>`");
+    }
+    await adminSetUserSubscriptionPlan(targetId, "deactivate", "coreagent", true);
+    return await safeReply(
+      ctx,
+      `⛔ Usuario \`${targetId}\` desconectado/pausado manualmente y menú actualizado.`
+    );
+  }
+
+  if (isAdmin && ["listar", "list", "usuarios", "clientes"].includes(sub)) {
+    const subs = dbService.listSubscriptions(30);
+    if (subs.length === 0) {
+      return await safeReply(ctx, "📭 No hay suscripciones registradas aún en SQLite.");
+    }
+    const rows = subs.map(
+      (s) => `• \`${s.userId}\` · **${s.status}** · plan: \`${s.plan || "trial"}\``
+    );
+    return await safeReply(
+      ctx,
+      `💳 **Suscripciones Registradas (últimas ${subs.length})**\n\n${rows.join("\n")}\n\n` +
+        `🛠️ **Gestión manual:**\n` +
+        `• \`/plan activar <userId> coreagent\` (19€)\n` +
+        `• \`/plan activar <userId> pro\` (49€ · WhatsApp + Widget + Setter)\n` +
+        `• \`/plan activar <userId> suite\` (79€ · + Marketing Studio)\n` +
+        `• \`/plan desconectar <userId>\``
+    );
+  }
+
+  const baseUrl = (PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
+  const caps = await resolveUserCapabilities(userId);
+  const live = isLiveCheckoutEnabled();
+  const coreUrl = buildPlanCheckoutUrl(baseUrl, userId, "coreagent");
+  const proUrl = buildPlanCheckoutUrl(baseUrl, userId, "pro_setter");
+  const suiteUrl = buildPlanCheckoutUrl(baseUrl, userId, "suite");
+
+  const lines: string[] = [
+    `💳 **Tu Plan y Opciones de Silvania AI**`,
+    ``,
+    `• **Plan actual:** ${caps.planLabel}`,
+    `• **Canales WhatsApp (/whatsapp) y Widget Web (/widget):** ${hasExternalChannelsAccess(caps) ? "✅ Activos" : "🔒 Disponibles desde Pro Negocio (49 €/mes)"}`,
+    `• **Pasarela:** ${live ? "Stripe automático activo" : "Activación asistida manual (sin cargo automático todavía)"}`,
+    ``,
+    `1️⃣ **${SILVANIA_PLAN_TIERS.coreagent.shortLabel}**`,
+    `   ${SILVANIA_PLAN_TIERS.coreagent.featuresSummary}`,
+    `   👉 ${live ? "Contratar" : "Solicitar alta"}: ${coreUrl}`,
+    ``,
+    `2️⃣ **${SILVANIA_PLAN_TIERS.pro_setter.shortLabel}** _(Recomendado Negocios)_`,
+    `   ${SILVANIA_PLAN_TIERS.pro_setter.featuresSummary}`,
+    `   👉 ${live ? "Contratar" : "Solicitar alta"}: ${proUrl}`,
+    ``,
+    `3️⃣ **${SILVANIA_PLAN_TIERS.suite.shortLabel}**`,
+    `   ${SILVANIA_PLAN_TIERS.suite.featuresSummary}`,
+    `   👉 ${live ? "Contratar" : "Solicitar alta"}: ${suiteUrl}`,
+  ];
+
+  if (isAdmin) {
+    lines.push(
+      ``,
+      `🛠️ **Comandos Admin:**`,
+      `• \`/plan listar\` — Ver clientes y estados`,
+      `• \`/plan activar <userId> <coreagent|pro|suite>\` — Conectar manual`,
+      `• \`/plan desconectar <userId>\` — Desconectar manual`
+    );
+  }
+
+  await safeReply(ctx, lines.join("\n"));
+}
+
+bot.command(["plan", "planes", "suscripcion"], async (ctx) => {
+  const rawArgs = ctx.match ? ctx.match.toString().trim() : "";
+  await handlePlanCommand(ctx, rawArgs);
 });
 
 bot.command(["setter", "prospecting", "leads"], async (ctx) => {
@@ -4731,6 +5007,11 @@ bot.on("message:text", async (ctx) => {
   }
   if (/^\/(?:widget|script|embed)(?:@[a-z0-9_]+)?$/i.test(trimmedCmd)) {
     await handleWidgetCommand(ctx);
+    return;
+  }
+  const planFallback = trimmedCmd.match(/^\/(?:plan|planes|suscripcion)(?:@[a-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
+  if (planFallback) {
+    await handlePlanCommand(ctx, planFallback[1] || "");
     return;
   }
 

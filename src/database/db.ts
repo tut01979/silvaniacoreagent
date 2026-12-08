@@ -727,6 +727,23 @@ export const dbService = {
     }
   },
 
+  listSubscriptions: (limit: number = 30): Array<{
+    userId: number;
+    status: string;
+    plan: string | null;
+    trialEndsAt: string;
+    stripeCustomerId: string | null;
+  }> => {
+    try {
+      const stmt = db.prepare(
+        "SELECT userId, status, plan, trialEndsAt, stripeCustomerId FROM user_subscriptions ORDER BY rowid DESC LIMIT ?"
+      );
+      return stmt.all(limit) as any[];
+    } catch {
+      return [];
+    }
+  },
+
   migrateToCloud: async () => {
     console.log("🚛 Iniciando migración a la nube...");
     const allMessages = db.prepare("SELECT userId, role, content FROM messages").all() as any[];
