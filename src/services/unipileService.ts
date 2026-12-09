@@ -216,7 +216,7 @@ export const unipileService = {
 
     const chatId = String(body.chat_id || body.chatId || body.conversation_id || "").trim();
     const messageId = String(body.message_id || body.message?.id || body.id || "").trim() || undefined;
-    const messageText = String(
+    let messageText = String(
       body.message?.text ||
       body.message?.body ||
       (typeof body.message === "string" ? body.message : "") ||
@@ -225,6 +225,10 @@ export const unipileService = {
       body.messageText ||
       ""
     ).trim();
+
+    if (/^--\s*unipile cannot display this type of message yet/i.test(messageText)) {
+      messageText = "";
+    }
 
     const rawAttachments: any[] = [];
     if (Array.isArray(body.attachments)) rawAttachments.push(...body.attachments);
@@ -457,6 +461,85 @@ export const unipileService = {
     } catch (err: any) {
       console.error(`❌ [Unipile] Excepción enviando mensaje:`, err.message);
       return { ok: false, simulated: false, error: err.message };
+    }
+  },
+
+  /**
+   * Envía un archivo adjunto (vídeo MP4, PDF, PPTX, DOCX) en WhatsApp vía Unipile.
+   */
+  async sendWhatsAppAttachment(
+    chatId: string,
+    fileInput: Buffer | string,
+    opts?: { accountId?: string; mimeType?: string; filename?: string; caption?: string }
+  ): Promise<UnipileSendResult> {
+    let buffer: Buffer;
+    let filename = opts?.filename || "archivo.bin";
+    if (typeof fileInput === "string") {
+      if (!fs.existsSync(fileInput)) {
+        return { ok: false, simulated: false, error: "Archivo temporal no encontrado." };
+      }
+      buffer = fs.readFileSync(fileInput);
+      if (!opts?.filename) filename = path.basename(fileInput);
+    } else {
+      buffer = fileInput;
+    }
+
+    if (!buffer || buffer.length === 0) {
+      return { ok: false, simulated: false, error: "Buffer vacío." };
+    }
+    if (buffer.length > 16 * 1024 * 1024) {
+      return { ok: false, simulated: false, error: "Archivo demasiado pesado (>16 MB) para WhatsApp." };
+    }
+
+    if (!this.isConfigured()) {
+      console.log(`🧪 [Unipile Simulator] Adjunto listo para chat ${chatId} (${filename}, ${buffer.length} bytes)`);
+      return { ok: true, simulated: true };
+    }
+
+    const ext = path.extname(filename).toLowerCase();
+    const mimeType =
+      opts?.mimeType ||
+      (ext === ".mp4"
+        ? "video/mp4"
+        : ext === ".pdf"
+          ? "application/pdf"
+          : ext === ".pptx"
+            ? "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            : ext === ".docx"
+              ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+              : "application/octet-stream");
+
+    const dsn = this.getDsnUrl();
+    const apiKey = process.env.UNIPILE_API_KEY!;
+    const endpoint = `${dsn}/api/v1/chats/${encodeURIComponent(chatId)}/messages`;
+
+    const postFile = async () => {
+      const form = new FormData();
+      if (opts?.accountId) form.append("account_id", opts.accountId);
+      if (opts?.caption) form.append("text", opts.caption.slice(0, 900));
+      form.append("attachments", new Blob([new Uint8Array(buffer)], { type: mimeType }), filename);
+      return await fetch(endpoint, {
+        method: "POST",
+        headers: { "X-API-KEY": apiKey, Accept: "application/json" },
+        body: form,
+      });
+    };
+
+    try {
+      let res = await postFile();
+      if (!res.ok && [502, 503, 504].includes(res.status)) {
+        await new Promise((r) => setTimeout(r, 900));
+        res = await postFile();
+      }
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const { errMsg } = parseUnipileError(res.status, data);
+        return { ok: false, simulated: false, error: errMsg, providerResponse: data };
+      }
+      console.log(`✅ [Unipile] Adjunto enviado al chat ${chatId} (${filename}, ${buffer.length} bytes)`);
+      return { ok: true, simulated: false, providerResponse: data };
+    } catch (err: any) {
+      return { ok: false, simulated: false, error: err?.message || String(err) };
     }
   },
 

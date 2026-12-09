@@ -312,35 +312,24 @@ export async function runAgent(
   userMessage: string,
   opts?: { inboundWasAudio?: boolean; channel?: string }
 ) {
-  return userContextStore.run({ userId }, async () => {
+  return userContextStore.run({ userId, channel: opts?.channel || "telegram" }, async () => {
     if (!opts?.inboundWasAudio) {
       recordTypedUserEmails(userId, userMessage);
     }
-    // 0. Enrutamiento estricto por producto / canal (/marketing, /campaña, /eva)
+    // 0. Enrutamiento estricto por producto / canal (/marketing, /marketin, /campaña, /eva)
     const trimmedMsg = userMessage.trim();
-    if (trimmedMsg.startsWith("/marketing") || trimmedMsg.startsWith("/campaña") || trimmedMsg.startsWith("/campana")) {
+    if (/^\/(?:marketing|marketin|campa[ñn]a|campaign)(?:\s|$)/i.test(trimmedMsg)) {
       const parts = trimmedMsg.split(/\s+/);
-      const isPost = parts[0].toLowerCase() === "/marketing" && parts[1]?.toLowerCase() === "post";
-      
-      let mktReply = "";
-      if (trimmedMsg === "/marketing") {
-        mktReply = "🚀 **Silvania Marketing Studio (Omnicanal & Low-Cost)**\n\n" +
-          "Uso del comando:\n" +
-          "• `/campaña [tema]` o `/marketing campaña [tema]` - Genera el pack omnicanal completo.\n" +
-          "• `/marketing video [youtube] [tema]` - Vídeo 16:9 extendido.\n" +
-          "• `/marketing short [tiktok] [tema]` - Vídeo vertical 9:16 ágil.\n" +
-          "• `/marketing whatsapp [tema]` - Vídeo vertical 9:16 de 30s para WhatsApp con CTA final.\n" +
-          "• `/marketing post [linkedin|x|telegram] [tema]` - Post adaptado a la red con imagen y audio.\n" +
-          "• `/marketing draft [coreagent|eva|marketing]` - Borrador diario rotativo HITL.\n" +
-          "• `/marketing status` - Consulta el estado del último borrador.";
-      } else if (isPost && parts.length <= 2) {
-        mktReply = "⚠️ **Silvania Marketing Studio:** Por favor indica el tema después del subcomando. Ejemplo: `/marketing post linkedin mi tema` o `/marketing post Mi nuevo producto`";
-      } else if (isPost) {
-        const topic = parts.slice(2).join(" ").trim();
-        mktReply = `🧠 **Silvania Marketing Studio:** Solicitud de post recibida para _${topic}_.\nProcesando mediante el flujo HITL de Marketing Studio.`;
-      } else {
-        mktReply = `🚀 **Silvania Marketing Studio:** Comando de marketing recibido (${parts[0]}). Silvania Marketing Studio gestiona esta tarea con supervisión Human-in-the-Loop.`;
-      }
+      const mktReply =
+        trimmedMsg.toLowerCase() === "/marketing"
+          ? "🚀 **Silvania Marketing Studio (Omnicanal & Low-Cost)**\n\n" +
+            "Uso del comando:\n" +
+            "• `/campaña [tema]` o `/marketing campaña [tema]` - Pack omnicanal.\n" +
+            "• `/marketing video [youtube] [tema]` - Vídeo 16:9 extendido.\n" +
+            "• `/marketing short [tiktok] [tema]` - Vídeo vertical 9:16 ágil.\n" +
+            "• `/marketing post [linkedin|x|telegram] [tema]` - Post adaptado.\n" +
+            "• `/marketing status` - Estado del último borrador."
+          : `⚠️ El comando \`${parts[0]}\` debe ejecutarse desde el enrutador de Silvania Marketing Studio en Telegram (@Silvania_Core_Agent_Bot) o desde un WhatsApp Dueño autorizado. No se ha iniciado ninguna publicación ni render en este turno.`;
 
       await dbService.addMessage(userId, "user", userMessage);
       await dbService.addMessage(userId, "assistant", mktReply);
@@ -454,12 +443,21 @@ export async function runAgent(
       ? `Estado Google: VINCULADO (${email || "email desconocido"})`
       : `Estado Google: NO VINCULADO`;
 
-    // Intercepción prioritaria: si el usuario pide el enlace a la hoja/factura recién creada, usar el último spreadsheetId de la sesión (NO sheets_list)
+    // Intercepción prioritaria: si el usuario pide el enlace a la hoja/factura recién creada, usar el último spreadsheetId de la sesión (NO interceptar peticiones de vídeo/presentación/documento)
+    const mentionsNonSheetAsset =
+      /\b(v[ií]deo|videos|mp4|audio|nota\s+de\s+voz|presentaci[oó]n|presentaciones|pptx|slides|diapositivas|pdf|word|docx|doc|documento|campa[ñn]a|post|posts|redes|publicaci[oó]n|publicaciones|tweet|linkedin|instagram|facebook|web|sitio)\b/i.test(
+        userMessage
+      );
+    const explicitlyAsksSheet =
+      /\b(sheet|sheets|hoja|hojas|factura|facturas|presupuesto|presupuestos|proforma|proformas|excel|tabla|crm|leads)\b/i.test(
+        userMessage
+      );
     const asksRecentSheetLink =
       !/\b(crea|crear|nueva|nuevo|genera|generar|haz|hacer|añade|añadir|escribe|escribir|modifica|modificar)\b/i.test(userMessage) &&
+      (!mentionsNonSheetAsset || explicitlyAsksSheet) &&
       (
-        /\b(enlace|link|url)\b.*\b(sheet|sheets|hoja|factura|excel|tabla)\b/i.test(userMessage) ||
-        /\b(sheet|sheets|hoja|factura|excel|tabla)\b.*\b(enlace|link|url)\b/i.test(userMessage) ||
+        /\b(enlace|link|url)\b.*\b(sheet|sheets|hoja|factura|presupuesto|proforma|excel|tabla)\b/i.test(userMessage) ||
+        /\b(sheet|sheets|hoja|factura|presupuesto|proforma|excel|tabla)\b.*\b(enlace|link|url)\b/i.test(userMessage) ||
         /\b(el\s+enlace\s+no\s+es\s+v[aá]lido|no\s+funciona\s+el\s+enlace|p[aá]same\s+el\s+enlace|dame\s+el\s+enlace|dame\s+el\s+link|pasa\s+el\s+link)\b/i.test(userMessage)
       );
 
@@ -676,7 +674,7 @@ ${marketingContextBlock}
   * **CARGA DE CONFIGURACIONES Y PROMPTS PERSONALIZADOS:** si el usuario quiere cargarte instrucciones fijas, un prompt permanente o una configuración de comportamiento (o pregunta dónde subir un archivo), guárdalo en la carpeta Drive correspondiente (\`silvania/prompts/\` para prompts con \`drive_create_text_file\`, o las fichas \`silvania/negocio/\`, \`silvania/coreagent/\`, y \`silvania/setter/\` / \`silvania/marketing/\` si están activas), indícale exactamente en qué carpeta va en Drive y pídele que **ejecute \`/start\` de nuevo para recargar y activar la configuración**.
   * Si el usuario trae directamente una tarea ("crea evento...", "factura..."), ejecuta de inmediato la herramienta correspondiente sin soltar presentaciones.
 - SEPARACIÓN ESTRICTA DE PRODUCTOS SILVANIA:
-  1. NO ERES MARKETING STUDIO: Silvania cuenta con **Silvania Marketing Studio** como producto independiente actualmente en **acceso anticipado** (no abierto al público general) para creación de contenidos y difusión multicanal con flujo HITL (Human-in-the-Loop, aprobación humana previa). NO redactes ni inventes campañas de agencia dentro de CoreAgent; si un administrador/usuario habilitado usa /marketing o /campaña conserva ese flujo, y si pregunta un usuario general ofrece el acceso anticipado guiado por WhatsApp.
+  1. NO ERES MARKETING STUDIO NI PUBLICAS EN REDES: Silvania cuenta con **Silvania Marketing Studio** como producto independiente actualmente en **acceso anticipado** (no abierto al público general) para creación de contenidos y difusión multicanal con flujo HITL (Human-in-the-Loop, aprobación humana previa). NO redactes ni inventes campañas de agencia dentro de CoreAgent ni afirmes jamás que has publicado, programado o enviado un vídeo/short/post a LinkedIn, X/Twitter, Instagram, Facebook o canales de difusión: CoreAgent NO tiene herramienta de publicación social directa. Si el dueño/admin pide publicar o revisar redes, dile con transparencia que use \`/marketing\` (y apruebe en la tarjeta HITL de Telegram).
   2. NUNCA ERES EVA NI ADOPTAS SU PERSONALIDAD: Silvania cuenta con **Eva** (https://silvania.ai/eva) como entrenadora de voz y logopedia interactiva en el navegador para niños y familias, con estricta privacidad y 0 scopes de Google, actualmente **en el laboratorio (sin apertura general)**. En Telegram (CoreAgent) está ESTRICTAMENTE PROHIBIDO adoptar la personalidad de Eva ("Soy Eva... La Granja", animales, fonemas, etc.) o iniciar mundos y ejercicios de logopedia. Si el usuario te habla de Eva o ejercicios infantiles en Telegram, responde únicamente con la explicación institucional breve de qué es Eva (en laboratorio), su política de privacidad (0 scopes de Google) y los enlaces https://silvania.ai/eva y https://silvania.ai/eva-landing. El roleplay de Eva vive exclusivamente en la web /eva.
   3. VERTICALES (EJ. TALLER MECÁNICO, ASESORÍA): Las verticales son capas de prompts, flujos y skills especializadas instaladas SOBRE CoreAgent en silvania/skills/. No son bots separados ni cambian tu identidad base ejecutiva ni duplican OAuth.
 - VISIÓN SILVANIA, CONVERSACIÓN NATURAL E INVITACIONES (SIN SPAM):
@@ -735,6 +733,7 @@ ${userTier === "prod" ? `
 - Temas Estructurados Guardados: ${temasList.length} tema(s) ${temasList.length > 0 ? `[${temasList.join(", ")}]` : "(ninguno registrado aún)"}
 - Skills Instaladas Disponibles: ${installedSkillNames.length} habilidad(es) [${installedSkillNames.join(", ")}]
 - Historial de la Sesión de Hoy (${now.toLocaleDateString("es-ES", { timeZone: "Europe/Madrid" })}): ${todayMsgCount} mensaje(s) intercambiado(s)
+- Canales Unificados del Usuario (${userId}): Telegram (@Silvania_Core_Agent_Bot) y WhatsApp Jefe comparten el MISMO historial, memoria diaria (\`dia_XX.json\`) y archivos en Google Drive. Nunca afirmes que los historiales de WhatsApp Jefe son inaccesibles desde Telegram; si necesitas contexto previo, consulta \`memory_read_day\` o \`memory_get_summary\`.
 - Estado de Configuración: Cargada desde Google Drive y sincronizada localmente
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -761,6 +760,8 @@ ${userTier === "prod" ? `
 5. ESTRICTAMENTE PROHIBIDO emitir fragmentos de código o pseudo-llamadas a herramientas como \`print(gmail_list(...))\`, \`print(web_search(...))\`, o \`tools.drive_list\`. Ejecuta las herramientas exclusivamente mediante function calling; NUNCA imprimas pseudo-llamadas en el texto de cara al usuario.
 6. PROTOCOLO DE INVESTIGACIÓN EMPRESARIAL:
    - Al investigar empresas, autónomos o sitios web, ejecuta búsquedas reales con \`web_search\` y consulta OBLIGATORIAMENTE la página web oficial con \`read_url\`.
+   - **SIN WEB CONCRETA → PREGUNTA ANTES DE INVENTAR:** Si el usuario escribe *"investiga el sitio web"* o *"analiza la página"* SIN indicar dominio, empresa ni URL (y no hay una URL clara pendiente del turno anterior), PREGUNTA primero qué dominio o web quiere investigar. Prohibido adivinar sitios al azar (ej. Google Workspace) por eventos antiguos del Calendar.
+   - Si el usuario pregunta *"¿qué web investigaste?"* o cuestiona un resultado previo, revisa el historial real de herramientas de esta conversación y responde solo con la URL real consultada (o admite con transparencia si te faltó su dominio).
    - Si la consulta del usuario menciona un dominio o URL (ej: "Silvania.ai", "mercadona.es"), ejecuta \`read_url\` sobre ese dominio oficial ("https://silvania.ai").
    - Toda investigación empresarial DEBE incluir obligatoriamente un **ANÁLISIS Y RESUMEN EMPRESARIAL** detallando a qué se dedica la empresa, qué productos o servicios ofrece y su modelo de negocio, extraído directamente de la lectura de su web oficial.
    - Divide la respuesta obligatoriamente en:
@@ -984,9 +985,10 @@ ${gmailHandlingStr}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 - Para generar **PDFs maquetados**, **Google Docs nativos editables**, **Word (.docx)** o **Markdown (.md)** usa \`create_document\` (preferentemente con \`sections\` estructuradas: \`heading\`, \`body\`, \`bullets\` y \`table\`).
 - Para generar **presentaciones PowerPoint (.pptx)** ejecutivas (portada, KPIs, dos columnas, bullets o tablas) usa \`create_presentation\` (con \`also_google_slides: true\` si el usuario pide también versión Google Slides editable).
-- Para generar un **vídeo resumen ejecutivo corto en MP4 con Motion Graphics 2D ligeros** (horizontal \`16:9\` para demos o vertical \`9:16\` para WhatsApp/Telegram) usa \`create_motion_summary_video\` (máx. 6 escenas y ~15–30 s; corre con cola única de 1 render FFmpeg a la vez en el servidor sin gastar APIs de vídeo ni abrir Chrome).
+- Para generar un **vídeo resumen ejecutivo en MP4 con Motion Graphics 2D ligeros** (horizontal \`16:9\` para demos o vertical \`9:16\` para WhatsApp/Telegram) usa \`create_motion_summary_video\` (máx. 6 escenas y hasta 95 s / 1650 caracteres de guion; render secuencial 1 a 1 con cola única en el servidor sin gastar APIs de vídeo ni abrir Chrome).
 - Si el usuario entrega o referencia un documento en Drive para **convertirlo o aplicar cambios concretos** (por ejemplo PDF → Google Docs / Word / nuevo PDF editado), usa \`convert_or_edit_drive_document\` con \`replacements\` y/o \`append_text\`: extrae el texto localmente en milisegundos sin gastar tokens extra de visión ni reescribir el archivo entero con el modelo.
-- Devuelve siempre los enlaces reales de Google Drive devueltos por la herramienta (y para archivos binarios \`pdf\`, \`pptx\`, \`docx\`, \`md\` confirma que se adjunta el archivo en Telegram si aplica).
+- **PROHIBIDO AFIRMAR ENTREGAS SIN EJECUTAR HERRAMIENTA EN ESTE TURNO:** Si el usuario pide un cambio o seguimiento (*"pero con el guion completo"*, *"añade X al PowerPoint"*), llama de nuevo a \`create_presentation\` / \`create_document\` / \`create_motion_summary_video\` realmente. Nunca digas que ya generaste un archivo nuevo o enlace editable sin haber ejecutado su tool en el turno actual.
+- Devuelve siempre los enlaces reales de Google Drive devueltos por la herramienta (y para archivos binarios \`pdf\`, \`pptx\`, \`docx\`, \`md\`, \`mp4\` el sistema adjunta el archivo en Telegram o WhatsApp automáticamente cuando aplica).
 - Si preguntan por descargar herramientas o librerías gratuitas en su Google Drive para ahorrar cómputo: aclara con honestidad que las skills en Drive (\`silvania/skills/\`) son plantillas de instrucciones (\`SKILL.md\`), nunca código binario o ejecutable descargado desde Drive por seguridad; los motores ligeros (\`pdfkit\`, \`pptxgenjs\`, \`pdf-parse\`) corren precompilados en el servidor para gastar mínimo cómputo y casi cero tokens.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -1148,7 +1150,7 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
       let requiresTools = /crea|crear|agendar|apunta|apuntar|anota|anotar|lista|listar|busca|buscar|envia|envía|envias|envías|manda|mandar|lee|leer|open|genera|generar|sube|subir|mueve|mover|borra|borrar|investiga|investigar|resume|resumir|transcribe|transcribir|factura|presupuesto|presupuestos|proforma|proformas|cotizacion|cotizaciones|plantilla|rectifica|rectificar|modifica|modificar|cambia|cambiar|actualiza|actualizar|edita|editar|corrige|corregir|añade|añadir|anade|anadir|agrega|agregar|quita|quitar|rellena|rellenar|evento|correo|\bmail\b|email|gmail|mensaje|recibido|bandeja|drive|carpeta|archivo|subir|descargar|mkdir|calendar|calendario|cita|reunion|reunión|agenda|programar|youtube|video|transcripcion|transcripción|sheets|excel|hoja|celda|fila|columna|campos|web_search|read_url|noticia|noticias|memoria|historial|resumen|recordar|recuerdas|ayer|hablamos|primera|conversacion|conversación|dijiste|dije|skill|skills|habilidad|habilidades|entra|entrar|visita|visitar|accede|acceder|mira|mirar|consulta|consultar|url|urls|web|sitio|pagina|página|portal|internet|link|enlace|silvania|sylvania|https?:\/\/|[a-zA-Z0-9-]+\.(ai|com|es|org|net|io|co|dev|app)\b/i.test(userMessage);
 
       // Anti-fast-path regex para garantizar acceso a herramientas en investigación, enlaces, huecos libres, perfil/roles, prompts, personalización y Google
-      const antiFastPathRegex = /factura|facturas|invoice|iva|investig|protocolo|empresa|paleplast|maps|correo|gmail|drive|list|enlace|intent|ejecut|autoriz|gmail_list|drive_list|read_url|web_search|whatsapp|unipile|vincular|conectar|\bqr\b|hueco|huecos|disponibilidad|disponible|libre|libres|me dedico|mi negocio|mi objetivo|cliente ideal|p[uú]blico objetivo|tono preferido|objetivo principal|modo\s+(ejecutivo|marketing|soporte|investigador)|rol\s+(ejecutivo|marketing|soporte|investigador)|firma|slogan|lema|redes sociales|instagram|linkedin|propuesta de valor|icp|objeci[oó]n|objeciones|excluir|exclusiones|\bcta\b|remitente|personaliz|configur|setter|marketing|ficha|perfil|mi nombre es|me llamo|prefiero tono|\bprompt\b|prompts|instrucciones|carpeta|recargar|cargar config|\bleads?\b|\bcrm\b|\bobservaciones\b/i;
+      const antiFastPathRegex = /factura|facturas|invoice|iva|investig|protocolo|empresa|paleplast|maps|correo|gmail|drive|list|enlace|intent|ejecut|autoriz|gmail_list|drive_list|read_url|web_search|whatsapp|wasap|wsp|unipile|vincular|conectar|\bqr\b|hueco|huecos|disponibilidad|disponible|libre|libres|me dedico|mi negocio|mi objetivo|cliente ideal|p[uú]blico objetivo|tono preferido|objetivo principal|modo\s+(ejecutivo|marketing|soporte|investigador)|rol\s+(ejecutivo|marketing|soporte|investigador)|firma|slogan|lema|redes sociales|instagram|linkedin|propuesta de valor|icp|objeci[oó]n|objeciones|excluir|exclusiones|\bcta\b|remitente|personaliz|configur|setter|marketing|ficha|perfil|mi nombre es|me llamo|prefiero tono|\bprompt\b|prompts|instrucciones|carpeta|recargar|cargar config|\bleads?\b|\bcrm\b|\bobservaciones\b|\bguion\b|en\s+voz\s+alta|l[eé]e(?:me|lo|la)?|respuesta\s+anterior|publica|publicar|\bshort\b|campa[ñn]a|sitio\s+web/i;
       if (antiFastPathRegex.test(userMessage)) {
         requiresTools = true;
       }
@@ -1160,8 +1162,8 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
         requiresTools = true;
       }
 
-      // Heurística de UX ampliada: Si el mensaje del usuario es una confirmación, orden corta, selección ordinal
-      // ("el primero", "el 1", "ese") o reintento y el historial muestra herramientas/listas recientes, forzar requiresTools = true.
+      // Heurística de UX ampliada: Si el mensaje del usuario es una confirmación, orden corta, ajuste de entrega previa
+      // ("el primero", "el 1", "pero con el guion completo", "en voz alta") o reintento y el historial muestra herramientas recientes, forzar requiresTools = true.
       if (!requiresTools) {
         const cleanMsg = userMessage.toLowerCase().trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
         const isOrdinalOrSelectionFollowUp =
@@ -1171,16 +1173,20 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
           (cleanMsg.length < 40 &&
             /\b(?:el\s+primer[oa]?|la\s+primer[oa]?|el\s+segund[oa]?|el\s+tercer[oa]?|el\s+ultim[oa]?|el\s+\d{1,2}|numero\s+\d{1,2}|de\s+ahi|ese\s+mismo)\b/i.test(
               cleanMsg
+            )) ||
+          (cleanMsg.length < 55 &&
+            /^(?:pero\s+con|con\s+(?:el|la|todo)|mas\s+(?:completo|detallado|largo)|y\s+(?:con|en)|ahora\s+con|sin\s+recortar)/i.test(
+              cleanMsg
             ));
         const isConfirmationOrImperative =
           isOrdinalOrSelectionFollowUp ||
-          /^(ok|si|vale|procede|adelante|dale|continua|continuar|sigue|prosigue|listo|termina|completa|hazlo|guardalo|crealo|genera el enlace|intentalo|otra vez|vuelve|ejecutalo|como que no\??)$/i.test(cleanMsg) ||
+          /^(ok|si|vale|procede|adelante|dale|continua|continuar|sigue|prosigue|listo|termina|completa|hazlo|guardalo|crealo|genera el enlace|intentalo|otra vez|vuelve|ejecutalo|que ha pasado\??|que paso\??|como que no\??)$/i.test(cleanMsg) ||
           (cleanMsg.length < 35 && /(ok|procede|adelante|continua|continuar|sigue|prosigue|dale|termina|completa|hazlo|guardalo|crealo|genera|intentalo|otra vez|vuelve|ejecutalo)/i.test(cleanMsg));
 
         if (isConfirmationOrImperative) {
           const userHistory = await dbService.getHistory(userId, 6);
           const hadToolActivity = userHistory.some(msg =>
-            /gmail|drive|correo|bandeja|remitente|investig|prospecci|clinic|sheet|tabla|web_search|read_url|empresa|archivo|carpeta|lista|enlace|busqueda|búsqueda|evento|calendario|cita|lead|presupuesto|factura|(?:^|\n)\s*1[\.\)\]]\s+|limite de iteraciones|límite de iteraciones/i.test(msg.content || "")
+            /gmail|drive|correo|bandeja|remitente|investig|prospecci|clinic|sheet|tabla|web_search|read_url|empresa|archivo|carpeta|lista|enlace|busqueda|búsqueda|evento|calendario|cita|lead|presupuesto|factura|pptx|slides|powerpoint|mp4|video|guion|documento|pdf|(?:^|\n)\s*1[\.\)\]]\s+|limite de iteraciones|límite de iteraciones/i.test(msg.content || "")
           );
           const lastAssistantMsg = [...userHistory].reverse().find(msg => msg.role === "assistant");
           const indicatesAction = lastAssistantMsg?.content &&

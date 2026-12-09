@@ -22,9 +22,9 @@ export const MOTION_LIMITS = {
   MAX_SCENES: 6,
   MIN_SCENES: 2,
   MIN_DURATION_SEC: 10,
-  MAX_DURATION_SEC: 30,
-  DEFAULT_DURATION_SEC: 20,
-  MAX_NARRATION_CHARS: 520,
+  MAX_DURATION_SEC: 95,
+  DEFAULT_DURATION_SEC: 25,
+  MAX_NARRATION_CHARS: 1650,
   STREAM_FPS: 18, // Tasa fluida en Canvas pipe -> codificada por FFmpeg a 24 fps
   FPS: 24,
   LOCK_STALE_MS: 180_000,
@@ -854,7 +854,7 @@ export async function createMotionSummaryVideoTool(
     }
 
     const mergeCmd = `"${ffmpegBin}" -y -f concat -safe 0 -i "${concatPath}" -i "${audioBed.audioPath}" ${musicInput} ${audioFilter} -map 0:v -c:v copy ${audioArgs} -c:a aac -b:a 128k -shortest -movflags +faststart "${outputMp4Path}"`;
-    await execAsync(mergeCmd, { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 });
+    await execAsync(mergeCmd, { timeout: 90_000, maxBuffer: 8 * 1024 * 1024 });
 
     if (!fs.existsSync(outputMp4Path) || fs.statSync(outputMp4Path).size < 1000) {
       throw new Error("El archivo MP4 generado está vacío o incompleto.");

@@ -7,6 +7,7 @@ import { resolveOrCreateParentId } from "./drive.js";
 import { generateDriveLink } from "../services/linkGenerator.js";
 import { dbService } from "../database/db.js";
 import { CAPACITY_LIMITS, classifyWorkload, inspectPdfBufferQuick } from "../services/capacityManager.js";
+import { userContextStore } from "../services/context.js";
 
 export interface DocumentTable {
   headers: string[];
@@ -81,6 +82,7 @@ export interface PendingTelegramDocument {
   filename: string;
   caption?: string;
   kind?: "document" | "video";
+  channel?: "telegram" | "whatsapp";
   createdAt: number;
 }
 
@@ -120,17 +122,39 @@ export function queuePendingTelegramDocument(
 ): void {
   if (!userId || !filePath) return;
   pruneStalePendingTelegramDocuments();
+  const activeChannel: "telegram" | "whatsapp" =
+    userContextStore.getStore()?.channel === "whatsapp" ? "whatsapp" : "telegram";
   const list = pendingTelegramDocsByUser.get(userId) || [];
-  list.push({ filePath, filename, caption, kind, createdAt: Date.now() });
+  list.push({ filePath, filename, caption, kind, channel: activeChannel, createdAt: Date.now() });
   pendingTelegramDocsByUser.set(userId, list.slice(-5));
 }
 
-export function consumePendingTelegramDocuments(userId: number): PendingTelegramDocument[] {
+function consumePendingDocumentsByChannel(
+  userId: number,
+  channel: "telegram" | "whatsapp"
+): PendingTelegramDocument[] {
   pruneStalePendingTelegramDocuments();
   if (!userId) return [];
-  const list = pendingTelegramDocsByUser.get(userId) || [];
-  pendingTelegramDocsByUser.delete(userId);
-  return list;
+  const all = pendingTelegramDocsByUser.get(userId) || [];
+  if (all.length === 0) return [];
+  const matched: PendingTelegramDocument[] = [];
+  const remaining: PendingTelegramDocument[] = [];
+  for (const item of all) {
+    const itemCh = item.channel === "whatsapp" ? "whatsapp" : "telegram";
+    if (itemCh === channel) matched.push(item);
+    else remaining.push(item);
+  }
+  if (remaining.length > 0) pendingTelegramDocsByUser.set(userId, remaining);
+  else pendingTelegramDocsByUser.delete(userId);
+  return matched;
+}
+
+export function consumePendingTelegramDocuments(userId: number): PendingTelegramDocument[] {
+  return consumePendingDocumentsByChannel(userId, "telegram");
+}
+
+export function consumePendingWhatsAppDocuments(userId: number): PendingTelegramDocument[] {
+  return consumePendingDocumentsByChannel(userId, "whatsapp");
 }
 
 export function ensureTempDir(): string {

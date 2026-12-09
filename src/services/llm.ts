@@ -622,7 +622,7 @@ export const llmService = {
         type: "function",
         function: {
           name: "create_motion_summary_video",
-          description: "Genera un vídeo resumen ejecutivo corto en MP4 con Motion Graphics 2D ligeros (Canvas + FFmpeg Ken Burns/transiciones + locución opcional), acotado a máx. 6 escenas y 10-30 s en formato horizontal 16:9 o vertical 9:16 para WhatsApp/Telegram. Ejecuta con cola única (1 render a la vez) para no disparar CPU ni costes.",
+          description: "Genera un vídeo resumen ejecutivo en MP4 con Motion Graphics 2D ligeros (Canvas secuencial + FFmpeg Ken Burns/transiciones + locución opcional), acotado a máx. 6 escenas y hasta 95 s en formato horizontal 16:9 o vertical 9:16 para WhatsApp/Telegram. Ejecuta con cola única secuencial (1 render a la vez) para mantener consumo estable en el servidor.",
           parameters: {
             type: "object",
             properties: {
@@ -640,7 +640,7 @@ export const llmService = {
               },
               scenes: {
                 type: "array",
-                description: "Entre 2 y 6 escenas visuales cortas (títulos, KPIs o bullets ejecutivos)",
+                description: "Entre 2 y 6 escenas visuales (títulos, KPIs o bullets ejecutivos)",
                 items: {
                   type: "object",
                   properties: {
@@ -660,15 +660,15 @@ export const llmService = {
                       },
                       description: "Hasta 4 tarjetas KPI para animar en la escena"
                     },
-                    narration: { type: "string", description: "Frase corta locutada para esta escena (máx. ~100 caracteres)" }
+                    narration: { type: "string", description: "Texto locutado de la escena (sin inventar; conserva el guion completo si cabe dentro de 1650 caracteres totales)" }
                   },
                   required: ["title"]
                 }
               },
-              narration_script: { type: "string", description: "Guion completo unificado de locución (máx. 520 caracteres, ~20-25 s)" },
+              narration_script: { type: "string", description: "Guion unificado de locución (máx. 1650 caracteres, ~15-95 s)" },
               include_voiceover: { type: "boolean", description: "Incluir voz neural gratuita (Edge-TTS). Por defecto true" },
               include_music: { type: "boolean", description: "Añadir música corporativa suave de fondo. Por defecto true" },
-              target_duration_seconds: { type: "number", description: "Duración objetivo si no hay locución (entre 10 y 30 segundos; por defecto 20)" },
+              target_duration_seconds: { type: "number", description: "Duración objetivo si no hay locución (entre 10 y 95 segundos; por defecto 25)" },
               filename: { type: "string", description: "Nombre de archivo MP4 personalizado (opcional)" },
               parent_id: { type: "string", description: "Carpeta de Google Drive (opcional, por defecto silvania/presentaciones)" },
               send_telegram: { type: "boolean", description: "Enviar el MP4 directamente como vídeo en Telegram (por defecto true)" }

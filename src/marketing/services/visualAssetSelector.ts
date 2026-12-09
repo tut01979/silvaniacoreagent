@@ -491,6 +491,18 @@ export const visualAssetSelector = {
       // 2) Nunca mezclar activos infantiles Eva con CoreAgent/Marketing ni al revés.
       // 3) Bloquear incoherencias temáticas explícitas (ej. telares textiles en vídeos de Henry Ford/coches,
       //    o salones residenciales/PCs antiguos/cables desordenados en escenas de CoreAgent "solución / organiza").
+      const isHistoricalOrNatureExplicit =
+        /\b(historia|henry ford|biografia|coche clasico|siglo xx|naturaleza|playa|bosque|montana|lluvia|espacio|cosmos|galaxia|universo)\b/.test(
+          normQuery
+        );
+      const isCommercialTechB2B =
+        !options.pureStorytelling &&
+        !isHistoricalOrNatureExplicit &&
+        (product === "coreagent" ||
+          product === "marketing" ||
+          explicitCommercial === "coreagent" ||
+          explicitCommercial === "marketing");
+
       const productFilteredChunks = chunks.filter((c) => {
         if (isEvaMode) {
           return (
@@ -502,6 +514,15 @@ export const visualAssetSelector = {
           );
         }
         if (isEvaOrChildAsset(c)) return false;
+        if (isCommercialTechB2B) {
+          return (
+            (c.product === "coreagent" ||
+              c.product === "marketing" ||
+              c.product === "scifi_holograms" ||
+              c.product === "shared") &&
+            c.category !== "storytelling_riqueza"
+          );
+        }
         if (product === "coreagent" || product === "marketing" || explicitCommercial === "coreagent" || explicitCommercial === "marketing") {
           return c.product !== "faith_bible";
         }

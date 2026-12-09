@@ -12,7 +12,7 @@ import express from "express";
 import path from "path";
 import { userContextStore } from "./services/context.js";
 import { executeTool } from "./tools/index.js";
-import { consumePendingTelegramDocuments } from "./tools/documents.js";
+import { consumePendingTelegramDocuments, consumePendingWhatsAppDocuments } from "./tools/documents.js";
 import { classifyWorkload, registerTelegramImageTurn } from "./services/capacityManager.js";
 import { MOTIVATIONAL_QUOTES } from "./config/quotes.js";
 import { 
@@ -1277,21 +1277,38 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
       const [{ whatsappVoiceService, formatWhatsAppReplyText }] = await Promise.all([
         import("./services/whatsappVoice.js"),
       ]);
-      const isWaSlashCmd = /^\/whatsapp\b/i.test(effectiveText.trim());
-      const agentReply = isWaSlashCmd
-        ? "👑 Tu WhatsApp personal ya está vinculado y autorizado como Dueño de CoreAgent (no necesitas escanear QR ni ejecutar /whatsapp aquí).\n\n" +
+      const trimmedOwnerMsg = effectiveText.trim();
+      const isWaSlashCmd = /^\/whatsapp\b/i.test(trimmedOwnerMsg);
+      const waMktMatch = trimmedOwnerMsg.match(
+        /(?:^|\s)\/(marketing|marketin|marketingstudio|campa[ñn]a|campaign)(?:\s+([\s\S]*))?$/i
+      );
+
+      let agentReply: string;
+      if (isWaSlashCmd) {
+        agentReply =
+          "👑 Tu WhatsApp personal ya está vinculado y autorizado como Dueño de CoreAgent (no necesitas escanear QR ni ejecutar /whatsapp aquí).\n\n" +
           "Los comandos con barra (/) se configuran en Telegram (@Silvania_Core_Agent_Bot). Aquí en WhatsApp háblame directamente en lenguaje natural (texto o nota de voz).\n\n" +
           "Ejemplos que ya puedes pedirme aquí ahora mismo:\n" +
           "• \"Lista mis últimos correos\"\n" +
           "• \"Crea una cita mañana a las 10:00\"\n" +
-          "• \"Hazme un presupuesto dental para Laura según mi tabla de leads\""
-        : await runAgent(targetUserId, effectiveText, {
-            inboundWasAudio,
-            channel: "whatsapp",
-          });
+          "• \"Hazme un presupuesto dental para Laura según mi tabla de leads\"";
+      } else if (waMktMatch) {
+        const mktCmdName = waMktMatch[1].toLowerCase();
+        const rawMktArgs = (waMktMatch[2] || "").trim();
+        const normalizedArgs = /^(?:campa[ñn]a|campaign)$/i.test(mktCmdName)
+          ? (rawMktArgs ? `campaña ${rawMktArgs}` : "campaña")
+          : rawMktArgs;
+        agentReply = await dispatchOwnerMarketingFromWhatsApp(targetUserId, normalizedArgs);
+      } else {
+        agentReply = await runAgent(targetUserId, effectiveText, {
+          inboundWasAudio,
+          channel: "whatsapp",
+        });
+      }
+
       const formattedText = formatWhatsAppReplyText(agentReply || "Listo.");
       const forceVoice =
-        /\b(?:con\s+voz|nota\s+de\s+voz|m[aá]ndame\s+(?:un\s+)?audio|env[ií]a(?:me)?\s+(?:un\s+)?audio|d[ií]melo\s+(?:por|con)\s+(?:voz|audio)|responde\s+con\s+(?:voz|audio))\b/i.test(
+        /\b(?:con\s+voz|nota\s+de\s+voz|en\s+voz\s+alta|por\s+voz|m[aá]ndame\s+(?:un\s+)?audio|env[ií]a(?:me)?\s+(?:un\s+)?audio|d[ií]melo\s+(?:por|con)\s+(?:voz|audio)|responde\s+con\s+(?:voz|audio)|l[eé]eme(?:lo|la)?|l[eé]e(?:lo|la)?(?:\s+en\s+voz\s+alta)?|rep[ií]telo\s+(?:por|con)\s+(?:voz|audio)|dame\s+(?:la\s+respuesta|eso|el\s+resumen)\s+en\s+voz(?:\s+alta)?)\b/i.test(
           effectiveText
         );
       const userVoice = await dbService.getUserVoice(targetUserId).catch(() => "Alvaro");
@@ -1308,6 +1325,7 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
       console.log(
         `👑 [Unipile Webhook] CoreAgent dueño respondió en WhatsApp chat=${parsed.chatId} textSent=${waRes.textSent} voiceSent=${waRes.voiceSent}`
       );
+      await sendPendingWhatsAppGeneratedDocuments(targetUserId, parsed.chatId, parsed.accountId);
       if (!waRes.textSent) {
         await safeSendMessage(
           bot,
@@ -2658,6 +2676,174 @@ async function safeSendMessage(botInstance: Bot, userId: number, text: string) {
 
 async function safeReply(ctx: any, text: string) {
   await safeSendMessage(bot, ctx.chat.id, text);
+}
+
+async function sendPendingWhatsAppGeneratedDocuments(
+  userId: number,
+  waChatId: string,
+  accountId?: string
+): Promise<void> {
+  const pendingDocs = consumePendingWhatsAppDocuments(userId);
+  if (!pendingDocs.length) return;
+
+  const { unipileService } = await import("./services/unipileService.js");
+  for (const doc of pendingDocs) {
+    try {
+      if (fs.existsSync(doc.filePath)) {
+        const upRes = await unipileService.sendWhatsAppAttachment(waChatId, doc.filePath, {
+          accountId,
+          filename: doc.filename,
+          caption: doc.caption,
+        });
+        if (!upRes.ok) {
+          console.warn(`⚠️ No se pudo adjuntar ${doc.filename} en WhatsApp:`, upRes.error);
+        }
+      }
+    } catch (err: any) {
+      console.error(`⚠️ Error adjuntando archivo en WhatsApp (${doc.filename}):`, err?.message || err);
+    } finally {
+      try {
+        if (fs.existsSync(doc.filePath)) fs.unlinkSync(doc.filePath);
+      } catch {}
+    }
+  }
+}
+
+async function buildMarketingPublishGuardMessage(userId: number): Promise<string> {
+  const { marketingManager } = await import("./marketing/manager.js");
+  const lastDraft = marketingManager.getLastDraft(userId);
+  if (!lastDraft) {
+    return (
+      "ℹ️ No hay ningún borrador generado pendiente de publicación en Marketing Studio.\n" +
+      "Primero genera uno con `/marketing short [tema]`, `/marketing video [tema]` o `/marketing post [tema]`."
+    );
+  }
+  const pubUrls = lastDraft.publishedUrls && typeof lastDraft.publishedUrls === "object"
+    ? Object.entries(lastDraft.publishedUrls).filter(([, u]) => Boolean(u))
+    : [];
+  if (lastDraft.status === "published" && pubUrls.length > 0) {
+    const urlLines = pubUrls.map(([net, url]) => `• ${net}: ${url}`).join("\n");
+    return (
+      `✅ El borrador #${lastDraft.id.slice(0, 8)} ("${lastDraft.topic}") ya fue publicado con aprobación HITL:\n\n${urlLines}`
+    );
+  }
+  return (
+    `⏳ El borrador #${lastDraft.id.slice(0, 8)} ("${lastDraft.topic}" · formato: ${lastDraft.format}) está en estado \`${lastDraft.status}\`.\n\n` +
+    `🛡️ Por protocolo Human-in-the-Loop (HITL), nunca publico en LinkedIn, X/Twitter, Facebook, Instagram ni YouTube desde una orden de texto libre. Abre Telegram (@Silvania_Core_Agent_Bot) y pulsa el botón **"✅ Aprobar y Publicar"** en la tarjeta del borrador.`
+  );
+}
+
+async function dispatchOwnerMarketingFromWhatsApp(userId: number, rawArgs: string): Promise<string> {
+  const caps = await resolveUserCapabilities(userId).catch(() => null);
+  if (!caps || !caps.modules.marketing) {
+    return "❌ Silvania Marketing Studio no está habilitado en tu plan actual.";
+  }
+
+  const cleanArgs = String(rawArgs || "").trim();
+  if (!cleanArgs) {
+    return (
+      "🚀 *Silvania Marketing Studio (desde WhatsApp Jefe)*\n\n" +
+      "Puedes lanzar borradores directamente con:\n" +
+      "• `/marketing video [tema]` — Vídeo 16:9 largo\n" +
+      "• `/marketing short [tema]` — Short vertical 9:16\n" +
+      "• `/marketing post [linkedin|x|telegram] [tema]` — Post para redes\n" +
+      "• `/marketing campaña [tema]` — Pack omnicanal completo\n" +
+      "• `/marketing status` — Estado del último borrador y aprobación HITL\n\n" +
+      "🛡️ Recibirás siempre el borrador + botón HITL de publicación en Telegram (@Silvania_Core_Agent_Bot)."
+    );
+  }
+
+  const parts = cleanArgs.split(/\s+/);
+  const subCmd = parts[0].toLowerCase();
+
+  if (
+    subCmd === "publica" ||
+    subCmd === "publicar" ||
+    subCmd === "publish" ||
+    (/^(?:campa[ñn]a|campana|pack)$/i.test(subCmd) && /^(?:publica|publicar|difunde)\b/i.test(parts[1] || "")) ||
+    (parts.some((p) => /^publica/i.test(p)) && /\b(?:short|v[ií]deo|anterior|borrador|redes)\b/i.test(cleanArgs))
+  ) {
+    return await buildMarketingPublishGuardMessage(userId);
+  }
+
+  if (subCmd === "status" || subCmd === "estado") {
+    const { marketingManager } = await import("./marketing/manager.js");
+    const lastDraft = marketingManager.getLastDraft(userId);
+    if (!lastDraft) return "ℹ️ No hay borradores de Marketing Studio registrados todavía.";
+    const pubEntries = lastDraft.publishedUrls
+      ? Object.entries(lastDraft.publishedUrls).filter(([, v]) => Boolean(v))
+      : [];
+    const pubText = pubEntries.length > 0
+      ? `\n🔗 Publicado:\n${pubEntries.map(([k, v]) => `• ${k}: ${v}`).join("\n")}`
+      : "\n🛡️ Pendiente de pulsar '✅ Aprobar y Publicar' en tu Telegram (@Silvania_Core_Agent_Bot).";
+    return `📊 Último borrador #${lastDraft.id.slice(0, 8)} ("${lastDraft.topic}" · ${lastDraft.format}) — Estado: ${lastDraft.status}${pubText}`;
+  }
+
+  if (subCmd === "campaña" || subCmd === "campana" || subCmd === "campaign" || subCmd === "pack") {
+    const topic = parts.slice(1).join(" ").trim();
+    if (!topic) return "⚠️ Indica el tema después de `/marketing campaña [tema]`.";
+    void (async () => {
+      try {
+        const { marketingManager } = await import("./marketing/manager.js");
+        await marketingManager.createCampaignPack(topic, userId, bot);
+      } catch (err: any) {
+        await safeSendMessage(bot, userId, `❌ Error en Campaña Omnicanal lanzada desde WhatsApp: ${err?.message || err}`).catch(() => {});
+      }
+    })();
+    return `🧠 Silvania Marketing Studio en marcha (Campaña Omnicanal).\n\nTema: "${topic}"\nTe enviaré la vista previa completa y los controles HITL en Telegram (@Silvania_Core_Agent_Bot) en cuanto termine el render.`;
+  }
+
+  let format: any = "social_post";
+  let targetPlatform: any = undefined;
+  let topicStartIndex = 0;
+
+  if (subCmd === "post") {
+    topicStartIndex = 1;
+    const nextArg = (parts[1] || "").toLowerCase();
+    if (nextArg === "linkedin" || nextArg === "x" || nextArg === "twitter" || nextArg === "telegram") {
+      targetPlatform = nextArg === "twitter" ? "x" : nextArg;
+      topicStartIndex = 2;
+    }
+  } else if (subCmd === "video" || subCmd === "youtube") {
+    format = "youtube_long";
+    topicStartIndex = subCmd === "video" && (parts[1] || "").toLowerCase() === "youtube" ? 2 : 1;
+  } else if (subCmd === "short" || subCmd === "shorts") {
+    format = (parts[1] || "").toLowerCase() === "tiktok" ? "tiktok" : "youtube_short";
+    topicStartIndex = (parts[1] || "").toLowerCase() === "tiktok" ? 2 : 1;
+  } else if (subCmd === "tiktok") {
+    format = "tiktok";
+    topicStartIndex = 1;
+  } else if (subCmd === "whatsapp" || subCmd === "wa") {
+    format = "whatsapp_video";
+    targetPlatform = "whatsapp";
+    topicStartIndex = 1;
+  } else if (subCmd === "linkedin") {
+    format = "social_post";
+    targetPlatform = "linkedin";
+    topicStartIndex = 1;
+  } else if (subCmd === "x" || subCmd === "twitter") {
+    format = "social_post";
+    targetPlatform = "x";
+    topicStartIndex = 1;
+  } else if (["config", "perfil", "proyecto", "proyectos", "project", "montar", "assemble", "setup", "drive", "marca", "draft"].includes(subCmd)) {
+    return `ℹ️ El subcomando \`/marketing ${subCmd}\` usa menús interactivos propios de Telegram. Ábrelo desde @Silvania_Core_Agent_Bot.`;
+  }
+
+  const topic = parts.slice(topicStartIndex).join(" ").trim();
+  if (!topic) {
+    return "⚠️ Indica el tema después del subcomando. Ej: `/marketing video CoreAgent en WhatsApp y Web`";
+  }
+
+  void (async () => {
+    try {
+      const { marketingManager } = await import("./marketing/manager.js");
+      await marketingManager.createAndReviewDraft(topic, format, userId, bot, { targetPlatform });
+    } catch (err: any) {
+      await safeSendMessage(bot, userId, `❌ Error en Marketing Studio desde WhatsApp: ${err?.message || err}`).catch(() => {});
+    }
+  })();
+
+  return `🧠 Silvania Marketing Studio en marcha (${format}${targetPlatform ? ` · ${targetPlatform.toUpperCase()}` : ""}).\n\nTema: "${topic}"\nEn cuanto termine el render, recibirás el borrador + vídeo y los botones HITL para aprobar y publicar en tu Telegram (@Silvania_Core_Agent_Bot).`;
 }
 
 async function sendPendingGeneratedDocuments(ctx: any, userId: number) {
@@ -4187,6 +4373,11 @@ bot.hears(/^\/(?:campa[ñn]a|campaign)(?:@\w+)?(?:\s+([\s\S]+))?$/i, async (ctx)
   }
 
   const topic = (ctx.match && ctx.match[1] ? ctx.match[1] : "").trim();
+  if (topic && /^(?:publica|publicar|difunde|envia|enviar)\b.*\b(?:short|v[ií]deo|anterior|borrador|redes)\b/i.test(topic)) {
+    const guardMsg = await buildMarketingPublishGuardMessage(userId);
+    await safeSendMessage(bot, userId, guardMsg);
+    return;
+  }
   if (!topic) {
     return ctx.reply(
       "🚀 *Campaña Omnicanal de Silvania*\n\n" +
@@ -5002,7 +5193,7 @@ bot.command(["setter", "prospecting", "leads"], async (ctx) => {
   }
 });
 
-bot.command("marketing", async (ctx) => {
+bot.command(["marketing", "marketin", "marketingstudio"], async (ctx) => {
   const userId = ctx.from!.id;
   const adminIds = config.marketing?.adminIds || [1572946817];
   const isAdmin = userId === 1572946817 || adminIds.includes(userId);
@@ -5046,6 +5237,18 @@ bot.command("marketing", async (ctx) => {
 
   const parts = rawArgs.split(/\s+/);
   const subCmd = parts[0].toLowerCase();
+
+  if (
+    subCmd === "publica" ||
+    subCmd === "publicar" ||
+    subCmd === "publish" ||
+    (/^(?:campa[ñn]a|campana|pack)$/i.test(subCmd) && /^(?:publica|publicar|difunde)\b/i.test(parts[1] || "")) ||
+    (parts.some((p) => /^publica/i.test(p)) && /\b(?:short|v[ií]deo|anterior|borrador|redes)\b/i.test(rawArgs))
+  ) {
+    const guardMsg = await buildMarketingPublishGuardMessage(userId);
+    await safeSendMessage(bot, userId, guardMsg);
+    return;
+  }
 
   // Subcomando de diagnóstico y reconexión OAuth de YouTube (@silvania_ai)
   if (
