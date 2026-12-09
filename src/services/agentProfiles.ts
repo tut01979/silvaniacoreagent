@@ -335,7 +335,7 @@ async function ensureAndSyncMarkdownFile(
 export const agentProfilesService = {
   isAdminUser(userId: number): boolean {
     const admins = config.marketing?.adminIds || [1572946817];
-    return admins.includes(userId);
+    return userId === 1572946817 || admins.includes(userId);
   },
 
   wasExplicitlyResetToBlank(userId: number): boolean {

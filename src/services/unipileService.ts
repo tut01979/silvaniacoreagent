@@ -941,6 +941,76 @@ export const unipileService = {
   },
 
   /**
+   * Resuelve teléfonos o identificadores reales de los participantes de un chat Unipile (útil cuando WhatsApp envía @lid).
+   */
+  async resolveWhatsAppChatPhones(chatId: string, senderId?: string): Promise<string[]> {
+    if (!this.isConfigured() || !chatId || chatId.startsWith("sim_")) return [];
+    const cacheKey = `${chatId}:${senderId || ""}`;
+    const cached = (globalThis as any).__silvaniaWaChatPhonesCache?.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.values;
+    }
+
+    const dsn = this.getDsnUrl();
+    const apiKey = process.env.UNIPILE_API_KEY!.trim();
+    const out = new Set<string>();
+    const pushVal = (v: unknown) => {
+      const s = String(v || "").trim();
+      if (s) out.add(s);
+    };
+
+    const endpoints = [
+      `${dsn}/api/v1/chats/${encodeURIComponent(chatId)}/attendees`,
+      `${dsn}/api/v1/chats/${encodeURIComponent(chatId)}`,
+      ...(senderId ? [`${dsn}/api/v1/chat_attendees/${encodeURIComponent(senderId)}`] : []),
+    ];
+
+    for (const url of endpoints) {
+      try {
+        const res = await fetch(url, { headers: { "X-API-KEY": apiKey, Accept: "application/json" } });
+        if (!res.ok) continue;
+        const data: any = await res.json().catch(() => ({}));
+        const records = Array.isArray(data?.items)
+          ? data.items
+          : Array.isArray(data?.attendees)
+            ? data.attendees
+            : [data];
+        for (const rec of records) {
+          if (!rec || typeof rec !== "object") continue;
+          if (rec.is_self === true) continue;
+          pushVal(rec.provider_id);
+          pushVal(rec.attendee_provider_id);
+          pushVal(rec.identifier);
+          pushVal(rec.public_identifier);
+          pushVal(rec.phone);
+          pushVal(rec.phone_number);
+          pushVal(rec.specifics?.phone_number);
+          pushVal(rec.specifics?.phone);
+          if (Array.isArray(rec.attendees)) {
+            for (const att of rec.attendees) {
+              if (!att || att.is_self === true) continue;
+              pushVal(att.provider_id);
+              pushVal(att.attendee_provider_id);
+              pushVal(att.identifier);
+              pushVal(att.specifics?.phone_number);
+            }
+          }
+        }
+      } catch {}
+    }
+
+    const values = Array.from(out);
+    if (!(globalThis as any).__silvaniaWaChatPhonesCache) {
+      (globalThis as any).__silvaniaWaChatPhonesCache = new Map<string, { values: string[]; expiresAt: number }>();
+    }
+    (globalThis as any).__silvaniaWaChatPhonesCache.set(cacheKey, {
+      values,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+    return values;
+  },
+
+  /**
    * Obtiene los últimos mensajes de un chat de Unipile para dar contexto real del hilo al Setter IA.
    */
   async getChatMessages(chatId: string, limit: number = 6): Promise<Array<{ sender: "me" | "lead"; text: string }>> {

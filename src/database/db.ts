@@ -1188,10 +1188,20 @@ export const dbService = {
     }
   },
 
-  isAuthorizedWhatsAppOwner: (userId: number, chatId?: string, senderProviderId?: string): boolean => {
+  isAuthorizedWhatsAppOwner: (
+    userId: number,
+    chatId?: string,
+    senderProviderId?: string,
+    extraCandidates: string[] = []
+  ): boolean => {
     if (!userId) return false;
     const cleanChat = String(chatId || "").trim();
-    const senderDigits = String(senderProviderId || "").replace(/@.+$/, "").replace(/\D/g, "");
+    const candidates = [senderProviderId, ...extraCandidates]
+      .map((c) => String(c || "").trim())
+      .filter(Boolean);
+    const candidateDigits = candidates
+      .map((c) => c.replace(/@.+$/, "").replace(/\D/g, ""))
+      .filter((d) => d.length >= 8);
 
     const envPhones = String(process.env.WHATSAPP_OWNER_PHONES || "")
       .split(/[,\s;]+/)
@@ -1204,10 +1214,13 @@ export const dbService = {
     for (const item of allAllowed) {
       if (!item) continue;
       if (cleanChat && item === cleanChat) return true;
-      const itemDigits = item.replace(/\D/g, "");
-      if (itemDigits.length >= 8 && senderDigits.length >= 8) {
-        if (itemDigits === senderDigits || itemDigits.endsWith(senderDigits.slice(-9)) || senderDigits.endsWith(itemDigits.slice(-9))) {
-          return true;
+      if (candidates.includes(item)) return true;
+      const itemDigits = item.replace(/@.+$/, "").replace(/\D/g, "");
+      if (itemDigits.length >= 8) {
+        for (const cand of candidateDigits) {
+          if (itemDigits === cand || itemDigits.endsWith(cand.slice(-9)) || cand.endsWith(itemDigits.slice(-9))) {
+            return true;
+          }
         }
       }
     }

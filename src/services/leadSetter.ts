@@ -401,6 +401,7 @@ export function sanitizeUnverifiedMeetingText(text: string, verifiedMeetLink?: s
       .replace(/\s{2,}/g, " ")
       .trim();
   }
+  clean = clean.replace(/t\.me\/SilvaniaCoreAgentBot\b/gi, "https://t.me/Silvania_Core_Agent_Bot");
   return clean;
 }
 

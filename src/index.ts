@@ -1171,9 +1171,50 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
         : sttRes.text;
     }
 
-    const isOwnerWa =
-      parsed.provider === "WHATSAPP" &&
-      dbService.isAuthorizedWhatsAppOwner(targetUserId, parsed.chatId, parsed.senderProviderId);
+    const recentInboundWaChats: Map<
+      number,
+      Array<{ chatId: string; senderName: string; senderProviderId?: string; at: number }>
+    > = ((globalThis as any).__silvaniaRecentWaChats ||= new Map());
+
+    if (parsed.provider === "WHATSAPP" && parsed.chatId && !parsed.chatId.startsWith("sim_")) {
+      const list = recentInboundWaChats.get(targetUserId) || [];
+      const filtered = list.filter((x) => x.chatId !== parsed.chatId);
+      filtered.unshift({
+        chatId: parsed.chatId,
+        senderName: parsed.senderName,
+        senderProviderId: parsed.senderProviderId,
+        at: Date.now(),
+      });
+      recentInboundWaChats.set(targetUserId, filtered.slice(0, 10));
+    }
+
+    let isOwnerWa = false;
+    if (parsed.provider === "WHATSAPP") {
+      isOwnerWa = dbService.isAuthorizedWhatsAppOwner(targetUserId, parsed.chatId, parsed.senderProviderId);
+      if (!isOwnerWa) {
+        const hasSavedOwners =
+          dbService.listWhatsAppOwnerIdentifiers(targetUserId).length > 0 ||
+          Boolean(String(process.env.WHATSAPP_OWNER_PHONES || "").trim());
+        if (hasSavedOwners) {
+          const resolvedCandidates = await unipileService
+            .resolveWhatsAppChatPhones(parsed.chatId, parsed.senderId)
+            .catch(() => [] as string[]);
+          if (
+            resolvedCandidates.length > 0 &&
+            dbService.isAuthorizedWhatsAppOwner(targetUserId, parsed.chatId, parsed.senderProviderId, resolvedCandidates)
+          ) {
+            dbService.addWhatsAppOwnerIdentifier(targetUserId, parsed.chatId, `Auto (${parsed.senderName})`);
+            if (parsed.senderProviderId) {
+              dbService.addWhatsAppOwnerIdentifier(targetUserId, parsed.senderProviderId, `LID (${parsed.senderName})`);
+            }
+            isOwnerWa = true;
+            console.log(
+              `👑 [Unipile Webhook] Chat @lid ${parsed.chatId} resuelto automáticamente como Dueño (${resolvedCandidates.join(", ")})`
+            );
+          }
+        }
+      }
+    }
 
     if (isOwnerWa) {
       const [{ whatsappVoiceService, formatWhatsAppReplyText }] = await Promise.all([
@@ -4078,17 +4119,40 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
   // 1A. Autorizar / listar / revocar números o chatId de dueño para CoreAgent por WhatsApp [solo admin]
   if (["jefe", "owner", "adminchat", "jefes", "owners", "quitarjefe", "revocarjefe"].includes(sub)) {
     if (!isAdmin) return await ctx.reply("Comando solo para administradores.");
+    const recentMap: Map<
+      number,
+      Array<{ chatId: string; senderName: string; senderProviderId?: string; at: number }>
+    > = ((globalThis as any).__silvaniaRecentWaChats ||= new Map());
+    const recentList = recentMap.get(userId) || [];
+
     if (sub === "jefes" || sub === "owners") {
       const saved = dbService.listWhatsAppOwnerIdentifiers(userId);
       const envList = String(process.env.WHATSAPP_OWNER_PHONES || "").trim();
       const lines = saved.map((s) => `• \`${s.identifier}\`${s.label ? ` (${s.label})` : ""}`);
       if (envList) lines.push(`• Env \`WHATSAPP_OWNER_PHONES\`: \`${envList}\``);
-      return await safeReply(
-        ctx,
+
+      const kb = new InlineKeyboard();
+      let hasButtons = false;
+      const recentLines: string[] = [];
+      for (const r of recentList.slice(0, 5)) {
+        const already = dbService.isAuthorizedWhatsAppOwner(userId, r.chatId, r.senderProviderId);
+        recentLines.push(`• *${r.senderName}* · chat \`${r.chatId}\` ${already ? "✅ CoreAgent activo" : "(Setter)"}`);
+        if (!already) {
+          kb.text(`⚡ Activar CoreAgent: ${r.senderName.slice(0, 18)}`, `wa_promote_${r.chatId}`).row();
+          hasButtons = true;
+        }
+      }
+
+      const body =
         `👑 **Números / Chats autorizados para CoreAgent por WhatsApp**\n\n` +
-          (lines.length > 0 ? lines.join("\n") : "_Aún no hay ninguno autorizado._") +
-          `\n\n👉 Para añadir tu móvil: \`/whatsapp jefe 34600111222\`\n👉 Para quitar: \`/whatsapp quitarjefe <id>\``
-      );
+        (lines.length > 0 ? lines.join("\n") : "_Aún no hay ninguno autorizado._") +
+        (recentLines.length > 0 ? `\n\n📩 **Chats recientes en WhatsApp:**\n${recentLines.join("\n")}` : "") +
+        `\n\n👉 Comandos: \`/whatsapp jefe ultimo\` · \`/whatsapp jefe [teléfono o chatId]\` · \`/whatsapp quitarjefe [id]\``;
+
+      if (hasButtons) {
+        return await ctx.reply(body.replace(/[*_`]/g, ""), { reply_markup: kb, link_preview_options: { is_disabled: true } });
+      }
+      return await safeReply(ctx, body);
     }
     if (sub === "quitarjefe" || sub === "revocarjefe") {
       const target = parts.slice(1).join("").trim();
@@ -4098,12 +4162,43 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
     }
     const rawTarget = parts.slice(1).join(" ").trim();
     if (!rawTarget) {
-      return await safeReply(ctx, "Uso: `/whatsapp jefe 34600111222` (o el `chatId` de WhatsApp) para ejecutar CoreAgent completo desde ese móvil.");
+      return await safeReply(
+        ctx,
+        "Uso:\n• `/whatsapp jefe ultimo` — Autorizar el último chat que te escribió por WhatsApp\n• `/whatsapp jefe 34600111222` (o el `chatId` de WhatsApp)\n• `/whatsapp jefes` — Ver autorizados y activar chats recientes con botón"
+      );
     }
+
+    if (["ultimo", "último", "last", "reciente"].includes(rawTarget.toLowerCase())) {
+      const latest = recentList[0];
+      if (!latest) {
+        return await safeReply(
+          ctx,
+          "⚠️ Aún no tengo registrado ningún chat entrante reciente en memoria (tras reiniciar).\nEnvía primero un WhatsApp de prueba a Silvania y luego ejecuta `/whatsapp jefe ultimo` o `/whatsapp jefes`."
+        );
+      }
+      dbService.addWhatsAppOwnerIdentifier(userId, latest.chatId, `Dueño (${latest.senderName})`);
+      if (latest.senderProviderId) {
+        dbService.addWhatsAppOwnerIdentifier(userId, latest.senderProviderId, `LID (${latest.senderName})`);
+      }
+      return await safeReply(
+        ctx,
+        `👑 **CoreAgent activado para último chat WhatsApp:** *${latest.senderName}* (\`${latest.chatId}\`).\n\nYa puedes pedir correos reales, Calendar, Drive y Sheets desde ese chat.`
+      );
+    }
+
     const savedId = dbService.addWhatsAppOwnerIdentifier(userId, rawTarget, "Móvil/Chat Dueño");
+    let resolvedChatNote = "";
+    for (const r of recentList) {
+      const phones = await unipileService.resolveWhatsAppChatPhones(r.chatId).catch(() => [] as string[]);
+      if (phones.length > 0 && dbService.isAuthorizedWhatsAppOwner(userId, r.chatId, r.senderProviderId, phones)) {
+        dbService.addWhatsAppOwnerIdentifier(userId, r.chatId, `Auto (${r.senderName})`);
+        resolvedChatNote = `\n🔗 Además quedó vinculado automáticamente tu chat reciente **${r.senderName}** (\`${r.chatId}\`).`;
+        break;
+      }
+    }
     return await safeReply(
       ctx,
-      `👑 **WhatsApp Dueño autorizado:** \`${savedId}\`\n\n` +
+      `👑 **WhatsApp Dueño autorizado:** \`${savedId}\`${resolvedChatNote}\n\n` +
         `Desde ahora, cuando escribas a tu WhatsApp de Silvania desde ese número/chat, se ejecutará **CoreAgent completo** (envío real de emails con confirmación, Drive, Calendar, Sheets) — y solo responderá con audio completo si envías nota de voz.`
     );
   }
