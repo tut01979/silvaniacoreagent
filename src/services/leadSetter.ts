@@ -1298,8 +1298,9 @@ export const leadSetter = {
       isWa &&
       reply.unipileChatId &&
       !reply.unipileChatId.startsWith("sim_") &&
-      agentProfilesService.isAdminUser(chatId) &&
-      !dbService.isAuthorizedWhatsAppOwner(chatId, reply.unipileChatId)
+      !dbService.isAuthorizedWhatsAppOwner(chatId, reply.unipileChatId, undefined, [], {
+        includeEnvPhones: agentProfilesService.isAdminUser(chatId),
+      })
     ) {
       keyboard.row().text("⚡ Activar CoreAgent en este chat", `wa_promote_${reply.unipileChatId}`);
     }
@@ -1668,8 +1669,9 @@ export const leadSetter = {
           const canPromoteOwner =
             reply.unipileChatId &&
             !reply.unipileChatId.startsWith("sim_") &&
-            agentProfilesService.isAdminUser(chatId) &&
-            !dbService.isAuthorizedWhatsAppOwner(chatId, reply.unipileChatId);
+            !dbService.isAuthorizedWhatsAppOwner(chatId, reply.unipileChatId, undefined, [], {
+              includeEnvPhones: agentProfilesService.isAdminUser(chatId),
+            });
           const kb = new InlineKeyboard();
           let hasButtons = false;
           if (!reply.bookedRecord?.ok) {

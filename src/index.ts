@@ -68,6 +68,7 @@ import {
   buildAuthOnboardingGuide,
   buildTelegramCommandsForCapabilities,
   SILVANIA_PLAN_TIERS,
+  formatPriceEur,
   parseRequestedPaidPlanKey,
   isLiveCheckoutEnabled,
   buildPlanCheckoutUrl,
@@ -198,7 +199,7 @@ function renderAssistedActivationHtml(params: {
     <div class="card">
       <div class="badge">🛡️ ACTIVACIÓN ASISTIDA · SIN COBRO AUTOMÁTICO</div>
       <h1>${tier.title}</h1>
-      <div class="price">${tier.priceEur} €<span>/mes</span></div>
+      <div class="price">${formatPriceEur(tier.priceEur, false)} €<span>/mes</span></div>
       <p class="desc">${tier.featuresSummary}</p>
       <div class="note">
         <strong>Solicitud registrada para tu cuenta (ID ${userId}).</strong><br>
@@ -206,7 +207,7 @@ function renderAssistedActivationHtml(params: {
       </div>
       <div class="plans">
         <a class="pill ${isChosen("coreagent") ? "active" : ""}" href="${makeLink("coreagent")}">CoreAgent · 19€</a>
-        <a class="pill ${isChosen("pro_setter") ? "active" : ""}" href="${makeLink("pro_setter")}">Pro Negocio · 49€</a>
+        <a class="pill ${isChosen("pro_setter") ? "active" : ""}" href="${makeLink("pro_setter")}">Pro Negocio · 49,90€</a>
         <a class="pill ${isChosen("suite") ? "active" : ""}" href="${makeLink("suite")}">Suite · 79€</a>
       </div>
       <a class="btn" href="https://wa.me/${officialWa}?text=${waMsg}">💬 Confirmar Activación por WhatsApp</a>
@@ -226,17 +227,17 @@ async function replyChannelPaywall(
   const proUrl = buildPlanCheckoutUrl(baseUrl, userId, "pro_setter");
   const live = isLiveCheckoutEnabled();
   const actionLabel = live
-    ? "🚀 Activar Pro Negocio (49 €/mes)"
-    : "📝 Solicitar Pro Negocio (49 €/mes · sin cargo aún)";
+    ? "🚀 Activar Pro Negocio (49,90 €/mes)"
+    : "📝 Solicitar Pro Negocio (49,90 €/mes · sin cargo aún)";
   const msgLines = [
-    `🔒 **Función incluida en Silvania Pro Negocio (49 €/mes) y Suite Agencia (79 €/mes)**`,
+    `🔒 **Función incluida en Silvania Pro Negocio (49,90 €/mes) y Suite Agencia (79 €/mes)**`,
     ``,
-    `El acceso a **${featureLabel}** se desbloquea desde **Pro Negocio (49 €/mes)** (que añade WhatsApp QR, Script Web 24/7 con voz y Setter IA sobre tu CoreAgent).`,
+    `El acceso a **${featureLabel}** se desbloquea desde **Pro Negocio (49,90 €/mes)** (que añade WhatsApp QR, WhatsApp Jefe, Script Web 24/7 con voz y Setter IA sobre tu CoreAgent).`,
     ...(extraHint ? [extraHint] : []),
     live
       ? `👉 Mejora tu plan aquí: ${proUrl}`
       : `👉 Solicita aquí el alta manual (no salta cobro automático en pasarela por ahora): ${proUrl}`,
-    `ℹ️ Escribe \`/plan\` para comparar CoreAgent (19 €), Pro Negocio (49 €) y Suite (79 €).`,
+    `ℹ️ Escribe \`/plan\` para comparar CoreAgent (19 €), Pro Negocio (49,90 €) y Suite (79 €).`,
   ];
   if (/^https:\/\//i.test(proUrl)) {
     const kb = new InlineKeyboard().url(actionLabel, proUrl);
@@ -273,13 +274,13 @@ async function sendPostAuthQuickActions(
 
   const isCorePaid = caps.planKey === "coreagent" && caps.billingStatus === "active";
   const statusHint = isCorePaid
-    ? `✅ Plan CoreAgent (19 €/mes) activo con Workspace, YouTube, OCR, Research y Voz.\n🔒 Si quieres añadir WhatsApp QR (/whatsapp), Script Web 24/7 (/widget) y Setter IA, puedes ampliar a Pro Negocio (49 €/mes) o ver todos en /plan.`
-    : `💬 Ya puedes hablarme por texto o voz para llenar tu Drive y usar Workspace durante tu prueba.\n🔒 WhatsApp QR (/whatsapp) y Script Web (/widget) se activan en Pro Negocio (49 €/mes). Usa /plan para ver las opciones.`;
+    ? `✅ Plan CoreAgent (19 €/mes) activo con Workspace, YouTube, OCR, Research y Voz.\n🔒 Si quieres añadir WhatsApp QR (/whatsapp), WhatsApp Jefe (/whatsapp jefe), Script Web 24/7 (/widget) y Setter IA, puedes ampliar a Pro Negocio (49,90 €/mes) o ver todos en /plan.`
+    : `💬 Ya puedes hablarme por texto o voz para llenar tu Drive y usar Workspace durante tu prueba.\n🔒 WhatsApp QR (/whatsapp), WhatsApp Jefe y Script Web (/widget) se activan en Pro Negocio (49,90 €/mes). Usa /plan para ver las opciones.`;
 
   if (/^https:\/\//i.test(proUrl)) {
     const btnText = live
-      ? "🚀 Ampliar a Pro Negocio (49 €/mes)"
-      : "🚀 Ver / Solicitar Pro Negocio (49 €/mes)";
+      ? "🚀 Ampliar a Pro Negocio (49,90 €/mes)"
+      : "🚀 Ver / Solicitar Pro Negocio (49,90 €/mes)";
     const kb = new InlineKeyboard().url(btnText, proUrl);
     await bot.api.sendMessage(userId, statusHint, {
       reply_markup: kb,
@@ -287,7 +288,7 @@ async function sendPostAuthQuickActions(
     });
     return;
   }
-  await safeSendMessage(bot, userId, `${statusHint}\n👉 Enlace Pro Negocio (49 €/mes): ${proUrl}`);
+  await safeSendMessage(bot, userId, `${statusHint}\n👉 Enlace Pro Negocio (49,90 €/mes): ${proUrl}`);
 }
 
 if (process.env.GOOGLE_CREDS_JSON) {
@@ -653,7 +654,7 @@ app.get("/checkout-simulator", rateLimiter(30, 60000), (req: any, res: any) => {
   }
   const simTier = SILVANIA_PLAN_TIERS[simPlan];
   const simPlanTitle = simTier.title;
-  const simPlanPrice = `${simTier.priceEur},00 €`;
+  const simPlanPrice = `${formatPriceEur(simTier.priceEur, true)} €`;
 
   res.send(`
     <html>
@@ -1190,18 +1191,23 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
 
     let isOwnerWa = false;
     if (parsed.provider === "WHATSAPP") {
-      isOwnerWa = dbService.isAuthorizedWhatsAppOwner(targetUserId, parsed.chatId, parsed.senderProviderId);
+      const allowEnvPhones = isMetricsAdminUser(targetUserId);
+      isOwnerWa = dbService.isAuthorizedWhatsAppOwner(targetUserId, parsed.chatId, parsed.senderProviderId, [], {
+        includeEnvPhones: allowEnvPhones,
+      });
       if (!isOwnerWa) {
         const hasSavedOwners =
           dbService.listWhatsAppOwnerIdentifiers(targetUserId).length > 0 ||
-          Boolean(String(process.env.WHATSAPP_OWNER_PHONES || "").trim());
+          (allowEnvPhones && Boolean(String(process.env.WHATSAPP_OWNER_PHONES || "").trim()));
         if (hasSavedOwners) {
           const resolvedCandidates = await unipileService
             .resolveWhatsAppChatPhones(parsed.chatId, parsed.senderId)
             .catch(() => [] as string[]);
           if (
             resolvedCandidates.length > 0 &&
-            dbService.isAuthorizedWhatsAppOwner(targetUserId, parsed.chatId, parsed.senderProviderId, resolvedCandidates)
+            dbService.isAuthorizedWhatsAppOwner(targetUserId, parsed.chatId, parsed.senderProviderId, resolvedCandidates, {
+              includeEnvPhones: allowEnvPhones,
+            })
           ) {
             dbService.addWhatsAppOwnerIdentifier(targetUserId, parsed.chatId, `Auto (${parsed.senderName})`);
             if (parsed.senderProviderId) {
@@ -1212,6 +1218,12 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
               `👑 [Unipile Webhook] Chat @lid ${parsed.chatId} resuelto automáticamente como Dueño (${resolvedCandidates.join(", ")})`
             );
           }
+        }
+      }
+      if (isOwnerWa && !allowEnvPhones) {
+        const ownerCaps = await resolveUserCapabilities(targetUserId).catch(() => null);
+        if (!ownerCaps || !hasExternalChannelsAccess(ownerCaps)) {
+          isOwnerWa = false;
         }
       }
     }
@@ -3282,7 +3294,7 @@ bot.use(async (ctx, next) => {
           `Tu periodo de prueba gratuita ha finalizado o tu suscripción está pausada.\n\n` +
           `📦 **Opciones disponibles:**\n` +
           `• **CoreAgent (19 €/mes):** Telegram + Google Workspace, YouTube, OCR, Web Research y Voz → ${coreUrl}\n` +
-          `• **Pro Negocio (49 €/mes):** Añade **WhatsApp QR**, **Script Web 24/7** y **Setter IA** → ${proUrl}\n\n` +
+          `• **Pro Negocio (49,90 €/mes):** Añade **WhatsApp QR**, **WhatsApp Jefe**, **Script Web 24/7** y **Setter IA** → ${proUrl}\n\n` +
           `${live ? "👉 Pulsa el enlace del plan que prefieras para activarlo." : "🛡️ _Activación asistida: al abrir el enlace no se cobra tarjeta automáticamente todavía; avisa al equipo para activarte manualmente._"}\n` +
           `También puedes escribir \`/plan\` para ver todos los detalles.`,
           { link_preview_options: { is_disabled: true } }
@@ -3335,14 +3347,14 @@ async function handleHelpCommand(ctx: any) {
     `🚀 **Inicio y Cuenta**`,
     `• \`/start\` — Presentación o recargar configuración y prompts de Drive`,
     `• \`/auth\` — Vincular Google y crear carpetas según tu plan`,
-    `• \`/plan\` — Tu plan actual, mejoras (19€ / 49€ / 79€) y enlace de activación`,
+    `• \`/plan\` — Tu plan actual, mejoras (19€ / 49,90€ / 79€) y enlace de activación`,
     ...(!caps || hasExternalChannelsAccess(caps)
       ? [
-          `• \`/whatsapp\` — Conectar o revisar tu WhatsApp mediante código QR`,
+          `• \`/whatsapp\` — Conectar WhatsApp QR y \`/whatsapp jefe\` (CoreAgent en tu móvil)`,
           `• \`/widget\` — Tu script web con IA, citas en Calendar y alertas Telegram`,
         ]
       : [
-          `• 🔒 _Canales Pro (\`/whatsapp\` y \`/widget\`): disponibles desde **Pro Negocio (49 €/mes)**_`,
+          `• 🔒 _Canales Pro (\`/whatsapp\`, \`/whatsapp jefe\` y \`/widget\`): disponibles desde **Pro Negocio (49,90 €/mes)**_`,
         ]),
     ``,
     `🧩 **Configuración, Negocio y Prompts**`,
@@ -4002,17 +4014,39 @@ bot.on("callback_query:data", async (ctx, next) => {
   }
 
   if (data.startsWith("wa_promote_")) {
-    const adminId = ctx.from?.id || 0;
-    if (!isMetricsAdminUser(adminId)) {
-      await ctx.answerCallbackQuery({ text: "⛔ Solo administradores", show_alert: true }).catch(() => {});
-      return;
+    const callerId = ctx.from?.id || 0;
+    const isAdmin = isMetricsAdminUser(callerId);
+    if (!isAdmin) {
+      const caps = await resolveUserCapabilities(callerId).catch(() => null);
+      if (!caps || !hasExternalChannelsAccess(caps)) {
+        await ctx
+          .answerCallbackQuery({
+            text: "🔒 WhatsApp Jefe requiere Pro Negocio (49,90 €/mes)",
+            show_alert: true,
+          })
+          .catch(() => {});
+        await replyChannelPaywall(ctx, callerId, "WhatsApp Jefe (CoreAgent en WhatsApp)").catch(() => {});
+        return;
+      }
     }
     const targetChatId = data.replace("wa_promote_", "").trim();
     if (!targetChatId) {
       await ctx.answerCallbackQuery({ text: "Chat inválido" }).catch(() => {});
       return;
     }
-    dbService.addWhatsAppOwnerIdentifier(adminId, targetChatId, "Chat WhatsApp Dueño");
+    const recentMap: Map<
+      number,
+      Array<{ chatId: string; senderName: string; senderProviderId?: string; at: number }>
+    > = ((globalThis as any).__silvaniaRecentWaChats ||= new Map());
+    const matchedRecent = (recentMap.get(callerId) || []).find((r) => r.chatId === targetChatId);
+    dbService.addWhatsAppOwnerIdentifier(
+      callerId,
+      targetChatId,
+      matchedRecent ? `Dueño (${matchedRecent.senderName})` : "Chat WhatsApp Dueño"
+    );
+    if (matchedRecent?.senderProviderId) {
+      dbService.addWhatsAppOwnerIdentifier(callerId, matchedRecent.senderProviderId, `LID (${matchedRecent.senderName})`);
+    }
     await ctx.answerCallbackQuery({ text: "⚡ CoreAgent activado en ese chat" }).catch(() => {});
     await ctx.reply(
       `👑 **Modo CoreAgent Ejecutivo activado** para el chat WhatsApp \`${targetChatId}\`.\n\n` +
@@ -4103,11 +4137,19 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
         msg += `• **${acc.provider}** · ID \`${acc.accountId}\` · Usuario TG: \`${acc.userId}\` (${acc.status})\n`;
       }
     }
+    const caps = isAdmin ? null : await resolveUserCapabilities(userId).catch(() => null);
+    if (isAdmin || (caps && hasExternalChannelsAccess(caps))) {
+      msg +=
+        `\n👑 **WhatsApp Jefe (CoreAgent desde tu móvil personal):**\n` +
+        `• \`/whatsapp jefe ultimo\` — Autorizar tu último chat entrante\n` +
+        `• \`/whatsapp jefe [teléfono|chatId]\` — Autorizar tu número personal (ej: 34600111222)\n` +
+        `• \`/whatsapp jefes\` — Ver autorizados y chats recientes con botón 1-clic\n` +
+        `• \`/whatsapp quitarjefe [id]\` — Revocar acceso ejecutivo de ese chat`;
+    }
     if (isAdmin) {
-      msg += `\n🛠️ **Comandos Admin:**\n` +
+      msg += `\n\n🛠️ **Comandos Admin:**\n` +
         `• \`/whatsapp nuevo\` — Forzar QR nuevo (sin reconectar ID antiguo)\n` +
         `• \`/whatsapp sync\` — Sincronizar cuentas reales y limpiar fantasma locales\n` +
-        `• \`/whatsapp jefe [teléfono|chatId]\` / \`/whatsapp jefes\` — Autorizar tu móvil personal para ejecutar CoreAgent (Gmail, Calendar, Drive, Sheets) desde WhatsApp\n` +
         `• \`/whatsapp webhook\` / \`/whatsapp webhook registrar\` — Ver o activar webhooks en Unipile\n` +
         `• \`/whatsapp vincular [accountId] [userId] [WHATSAPP|LINKEDIN]\` — Asignar manualmente\n` +
         `• \`/whatsapp desvincular [accountId]\` — Liberar plaza en Unipile y BD\n` +
@@ -4116,9 +4158,14 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
     return await safeReply(ctx, msg);
   }
 
-  // 1A. Autorizar / listar / revocar números o chatId de dueño para CoreAgent por WhatsApp [solo admin]
+  // 1A. Autorizar / listar / revocar números o chatId de dueño para CoreAgent por WhatsApp (Admins y Pro/Suite)
   if (["jefe", "owner", "adminchat", "jefes", "owners", "quitarjefe", "revocarjefe"].includes(sub)) {
-    if (!isAdmin) return await ctx.reply("Comando solo para administradores.");
+    if (!isAdmin) {
+      const caps = await resolveUserCapabilities(userId);
+      if (!hasExternalChannelsAccess(caps)) {
+        return await replyChannelPaywall(ctx, userId, "WhatsApp Jefe (CoreAgent desde WhatsApp)");
+      }
+    }
     const recentMap: Map<
       number,
       Array<{ chatId: string; senderName: string; senderProviderId?: string; at: number }>
@@ -4127,7 +4174,7 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
 
     if (sub === "jefes" || sub === "owners") {
       const saved = dbService.listWhatsAppOwnerIdentifiers(userId);
-      const envList = String(process.env.WHATSAPP_OWNER_PHONES || "").trim();
+      const envList = isAdmin ? String(process.env.WHATSAPP_OWNER_PHONES || "").trim() : "";
       const lines = saved.map((s) => `• \`${s.identifier}\`${s.label ? ` (${s.label})` : ""}`);
       if (envList) lines.push(`• Env \`WHATSAPP_OWNER_PHONES\`: \`${envList}\``);
 
@@ -4135,7 +4182,9 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
       let hasButtons = false;
       const recentLines: string[] = [];
       for (const r of recentList.slice(0, 5)) {
-        const already = dbService.isAuthorizedWhatsAppOwner(userId, r.chatId, r.senderProviderId);
+        const already = dbService.isAuthorizedWhatsAppOwner(userId, r.chatId, r.senderProviderId, [], {
+          includeEnvPhones: isAdmin,
+        });
         recentLines.push(`• *${r.senderName}* · chat \`${r.chatId}\` ${already ? "✅ CoreAgent activo" : "(Setter)"}`);
         if (!already) {
           kb.text(`⚡ Activar CoreAgent: ${r.senderName.slice(0, 18)}`, `wa_promote_${r.chatId}`).row();
@@ -4190,7 +4239,7 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
     let resolvedChatNote = "";
     for (const r of recentList) {
       const phones = await unipileService.resolveWhatsAppChatPhones(r.chatId).catch(() => [] as string[]);
-      if (phones.length > 0 && dbService.isAuthorizedWhatsAppOwner(userId, r.chatId, r.senderProviderId, phones)) {
+      if (phones.length > 0 && dbService.isAuthorizedWhatsAppOwner(userId, r.chatId, r.senderProviderId, phones, { includeEnvPhones: isAdmin })) {
         dbService.addWhatsAppOwnerIdentifier(userId, r.chatId, `Auto (${r.senderName})`);
         resolvedChatNote = `\n🔗 Además quedó vinculado automáticamente tu chat reciente **${r.senderName}** (\`${r.chatId}\`).`;
         break;
@@ -4546,7 +4595,7 @@ async function handlePlanCommand(ctx: any, rawArgsInput: string = "") {
       `💳 **Suscripciones Registradas (últimas ${subs.length})**\n\n${rows.join("\n")}\n\n` +
         `🛠️ **Gestión manual:**\n` +
         `• \`/plan activar <userId> coreagent\` (19€)\n` +
-        `• \`/plan activar <userId> pro\` (49€ · WhatsApp + Widget + Setter)\n` +
+        `• \`/plan activar <userId> pro\` (49,90€ · WhatsApp + Jefe + Widget + Setter)\n` +
         `• \`/plan activar <userId> suite\` (79€ · + Marketing Studio)\n` +
         `• \`/plan desconectar <userId>\``
     );
@@ -4563,7 +4612,7 @@ async function handlePlanCommand(ctx: any, rawArgsInput: string = "") {
     `💳 **Tu Plan y Opciones de Silvania AI**`,
     ``,
     `• **Plan actual:** ${caps.planLabel}`,
-    `• **Canales WhatsApp (/whatsapp) y Widget Web (/widget):** ${hasExternalChannelsAccess(caps) ? "✅ Activos" : "🔒 Disponibles desde Pro Negocio (49 €/mes)"}`,
+    `• **Canales WhatsApp (/whatsapp, /whatsapp jefe) y Widget Web (/widget):** ${hasExternalChannelsAccess(caps) ? "✅ Activos" : "🔒 Disponibles desde Pro Negocio (49,90 €/mes)"}`,
     `• **Pasarela:** ${live ? "Stripe automático activo" : "Activación asistida manual (sin cargo automático todavía)"}`,
     ``,
     `1️⃣ **${SILVANIA_PLAN_TIERS.coreagent.shortLabel}**`,

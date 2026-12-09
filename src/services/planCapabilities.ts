@@ -25,6 +25,14 @@ export interface PlanTierDefinition {
   featuresSummary: string;
 }
 
+export function formatPriceEur(priceEur: number, withDecimalsOnWhole: boolean = false): string {
+  if (!Number.isFinite(priceEur)) return "0";
+  if (Number.isInteger(priceEur) && !withDecimalsOnWhole) {
+    return String(priceEur);
+  }
+  return priceEur.toFixed(2).replace(".", ",");
+}
+
 export const SILVANIA_PLAN_TIERS: Record<PaidPlanKey, PlanTierDefinition> = {
   coreagent: {
     key: "coreagent",
@@ -39,12 +47,12 @@ export const SILVANIA_PLAN_TIERS: Record<PaidPlanKey, PlanTierDefinition> = {
   pro_setter: {
     key: "pro_setter",
     title: "Silvania Pro Negocio",
-    priceEur: 49,
-    unitAmountCents: 4900,
-    shortLabel: "Pro Negocio (49 €/mes)",
-    stripeDescription: "Todo CoreAgent + WhatsApp IA QR + Widget Web 24/7 + Setter IA",
+    priceEur: 49.9,
+    unitAmountCents: 4990,
+    shortLabel: "Pro Negocio (49,90 €/mes)",
+    stripeDescription: "Todo CoreAgent + WhatsApp IA QR + WhatsApp Jefe + Script Web 24/7 + Setter IA",
     featuresSummary:
-      "Todo lo de CoreAgent (19 €) + WhatsApp IA conectado por QR desde Telegram (/whatsapp) + Script Web IA 24/7 con voz y citas en Calendar (/widget) + Setter IA cualificador de leads (/setter).",
+      "Todo lo de CoreAgent (19 €) + WhatsApp IA conectado por QR desde Telegram (/whatsapp) + WhatsApp Jefe ejecutivo para ti (/whatsapp jefe) + Script Web IA 24/7 con voz y citas en Calendar (/widget) + Setter IA cualificador de leads (/setter).",
   },
   suite: {
     key: "suite",
@@ -54,7 +62,7 @@ export const SILVANIA_PLAN_TIERS: Record<PaidPlanKey, PlanTierDefinition> = {
     shortLabel: "Suite Agencia (79 €/mes)",
     stripeDescription: "Todo Pro Negocio + Silvania Marketing Studio (vídeos y campañas HITL)",
     featuresSummary:
-      "Todo lo de Pro Negocio (49 €) + Silvania Marketing Studio HITL (/marketing: creación de vídeos cortos, banco visual en Drive, posts y publicación programada).",
+      "Todo lo de Pro Negocio (49,90 €) + Silvania Marketing Studio HITL (/marketing: creación de vídeos cortos, banco visual en Drive, posts y publicación programada).",
   },
 };
 
@@ -65,7 +73,7 @@ export function parseRequestedPaidPlanKey(raw?: string | null): PaidPlanKey {
   if (["suite", "agencia", "agency", "suite_79", "79", "marketing", "full", "all"].includes(norm)) {
     return "suite";
   }
-  if (["pro_setter", "pro_setter_49", "pro", "pro_negocio", "pro_49", "49", "setter", "setter_ia", "whatsapp", "widget"].includes(norm)) {
+  if (["pro_setter", "pro_setter_49", "pro", "pro_negocio", "pro_49", "49", "49,90", "49.90", "49.9", "49,9", "setter", "setter_ia", "whatsapp", "widget"].includes(norm)) {
     return "pro_setter";
   }
   return "coreagent";
@@ -146,7 +154,7 @@ export function normalizePlanKey(rawPlan?: string | null, status?: string): Norm
   if (norm === "admin") return "admin";
   if (["suite", "enterprise", "all", "pro_suite", "full", "agencia", "agency", "suite_79"].includes(norm)) return "suite";
   if (["marketing", "pro_marketing", "marketing_studio", "growth"].includes(norm)) return "marketing";
-  if (["pro_setter", "pro_setter_49", "pro", "pro_negocio", "pro_49", "setter", "setter_ia"].includes(norm)) return "pro_setter";
+  if (["pro_setter", "pro_setter_49", "pro", "pro_negocio", "pro_49", "49,90", "49.90", "49.9", "49,9", "setter", "setter_ia"].includes(norm)) return "pro_setter";
   if (["coreagent", "coreagent_19", "premium"].includes(norm)) return "coreagent";
   if (["trial", "coreagent_trial"].includes(norm)) {
     return status === "active" ? "coreagent" : "trial";
@@ -163,7 +171,7 @@ function formatPlanLabel(planKey: NormalizedPlanKey): string {
     case "marketing":
       return "CoreAgent + Marketing Studio";
     case "pro_setter":
-      return "Silvania Pro Negocio (€49/mes)";
+      return "Silvania Pro Negocio (49,90 €/mes)";
     case "coreagent":
       return "Silvania CoreAgent (€19/mes)";
     case "expired":
@@ -278,7 +286,7 @@ export function hasExternalChannelsAccess(
 ): boolean {
   if (!caps || caps.isBlocked) return false;
   if (caps.isAdmin) return true;
-  // WhatsApp QR y Script Web (/widget) están reservados para planes Pro Negocio (49€), Suite (79€),
+  // WhatsApp QR, WhatsApp Jefe y Script Web (/widget) están reservados para planes Pro Negocio (49,90€), Suite (79€),
   // Marketing o pilotos habilitados; CoreAgent básico (19€) y Trial (7 días) operan en Telegram + Workspace.
   return ["pro_setter", "marketing", "suite"].includes(caps.planKey);
 }
@@ -305,7 +313,7 @@ export function buildAgentSubscriptionContextBlock(params: {
     `## 💳 PLAN ACTUAL Y ESCALADO DE SUSCRIPCIONES SILVANIA`,
     `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
     `- **Plan actual del usuario:** ${caps.planLabel} (estado: ${caps.billingStatus}${caps.isBlocked ? ", bloqueado" : ""})`,
-    `- **Canales externos (/whatsapp y /widget):** ${hasExternalChannelsAccess(caps) ? "ACTIVOS" : "NO INCLUIDOS EN SU PLAN ACTUAL (disponibles desde Pro Negocio 49 €/mes)"}`,
+    `- **Canales externos (/whatsapp, /whatsapp jefe y /widget):** ${hasExternalChannelsAccess(caps) ? "ACTIVOS" : "NO INCLUIDOS EN SU PLAN ACTUAL (disponibles desde Pro Negocio lanzamiento 49,90 €/mes)"}`,
     `- **Modo de pasarela actual:** ${live ? "COBRO AUTOMÁTICO STRIPE EN VIVO" : "ACTIVACIÓN MANUAL ASISTIDA (sin cobro automático en tarjeta por ahora; el enlace envía la solicitud al equipo para activar manualmente)"}`,
     ``,
     `📚 **CATÁLOGO OFICIAL SILVANIA (úsalos solo cuando el usuario pregunte qué puede hacer, precios, WhatsApp, Widget web, Marketing o cómo subir de plan):**`,
@@ -317,7 +325,7 @@ export function buildAgentSubscriptionContextBlock(params: {
     `   • Enlace pasarela/activación Suite Agencia: ${suiteUrl}`,
     ``,
     `📌 **REGLAS AL HABLAR DE PLANES:**`,
-    `- Si el usuario pide WhatsApp (/whatsapp), Widget web (/widget) o funciones de un plan superior que NO tiene activas: explícale con claridad qué incluye su plan actual, qué capacidades gana exactamente al pasar a Pro Negocio (49 €/mes) o Suite Agencia (79 €/mes), y dale **solo el enlace exacto del plan correspondiente** de la lista anterior (o indícale el comando /plan).`,
+    `- Si el usuario pide WhatsApp (/whatsapp), WhatsApp Jefe (/whatsapp jefe), Widget web (/widget) o funciones de un plan superior que NO tiene activas: explícale con claridad qué incluye su plan actual, qué capacidades gana exactamente al pasar a Pro Negocio (oferta de lanzamiento 49,90 €/mes con WhatsApp QR, WhatsApp Jefe y Script Web 24/7) o Suite Agencia (69–79 €/mes al activar Marketing Studio completo), y dale **solo el enlace exacto del plan correspondiente** de la lista anterior (o indícale el comando /plan).`,
     `- ${live ? "El enlace le llevará a la pasarela Stripe del plan elegido." : "Aclárale con total naturalidad que de momento no se le cobrará automáticamente en pasarela: al abrir el enlace queda registrada su solicitud de ese plan para activárselo manualmente."}`,
     `- Nunca inventes precios, planes o URLs fuera de estos 3.`,
   ].join("\n");
@@ -373,13 +381,15 @@ export function buildAuthOnboardingGuide(params: {
       `🎯 **2. Setter IA y Canales (\`silvania/setter/\`)**\n` +
         `• Configura remitente, oferta/precios, CTA, ICP/exclusiones, nota de invitación (<190 car.), respuestas a objeciones y modo \`HITL\`/\`Autónomo\` (\`/setter\`).\n` +
         `• **WhatsApp directo en Telegram:** usa \`/whatsapp\` para generar aquí mismo tu enlace QR y conectar tu WhatsApp en 30 segundos.\n` +
+        `• **WhatsApp Jefe (\`/whatsapp jefe\`):** autoriza tu propio móvil personal para pedir emails reales, Calendar, Drive y Sheets desde WhatsApp (si mandas nota de voz responde en audio completo).\n` +
         `• **Agente en tu Web (\`/widget\`):** genera el código \`<script>\` listo para pegar en tu web conectado a tu perfil de Drive, tu Calendar y tus Leads.\n` +
         `• Cuéntame con tus palabras o por nota de voz qué vendes y a quién buscas y lo iré guardando en tus fichas (\`/setter config\` para 3 pasos).`
     );
   } else if (channelsUnlocked) {
     sections.push(
-      `🌐 **Canales Web y WhatsApp (\`/whatsapp\` · \`/widget\`):**\n` +
+      `🌐 **Canales Web y WhatsApp (\`/whatsapp\` · \`/whatsapp jefe\` · \`/widget\`):**\n` +
         `• Conecta tu WhatsApp por código QR con \`/whatsapp\` directamente desde aquí.\n` +
+        `• Autoriza tu móvil personal como dueño con \`/whatsapp jefe\` para usar CoreAgent completo desde WhatsApp.\n` +
         `• Genera tu script web \`<script>\` con \`/widget\` conectado a tu perfil de Drive y tu Google Calendar.`
     );
   }
@@ -399,9 +409,9 @@ export function buildAuthOnboardingGuide(params: {
 
   const lockedNotes: string[] = [];
   if (!channelsUnlocked) {
-    lockedNotes.push("WhatsApp QR (`/whatsapp`), Script Web (`/widget`) y Setter IA (disponibles en **Pro Negocio 49 €/mes**)");
+    lockedNotes.push("WhatsApp QR (`/whatsapp`), WhatsApp Jefe (`/whatsapp jefe`), Script Web (`/widget`) y Setter IA (disponibles en **Pro Negocio lanzamiento 49,90 €/mes**)");
   } else if (!caps.modules.setter) {
-    lockedNotes.push("Setter IA (disponible en **Pro Negocio 49 €/mes**)");
+    lockedNotes.push("Setter IA (disponible en **Pro Negocio 49,90 €/mes**)");
   }
   if (!caps.modules.marketing) {
     lockedNotes.push("Marketing Studio (disponible en **Suite Agencia 79 €/mes**)");

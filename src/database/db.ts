@@ -1192,7 +1192,8 @@ export const dbService = {
     userId: number,
     chatId?: string,
     senderProviderId?: string,
-    extraCandidates: string[] = []
+    extraCandidates: string[] = [],
+    opts: { includeEnvPhones?: boolean } = {}
   ): boolean => {
     if (!userId) return false;
     const cleanChat = String(chatId || "").trim();
@@ -1203,10 +1204,14 @@ export const dbService = {
       .map((c) => c.replace(/@.+$/, "").replace(/\D/g, ""))
       .filter((d) => d.length >= 8);
 
-    const envPhones = String(process.env.WHATSAPP_OWNER_PHONES || "")
-      .split(/[,\s;]+/)
-      .map((p) => p.replace(/\D/g, ""))
-      .filter((p) => p.length >= 8);
+    // WHATSAPP_OWNER_PHONES global de .env solo aplica cuando se pide explícitamente (admins),
+    // garantizando aislamiento multi-tenant estricto entre cuentas de clientes.
+    const envPhones = opts.includeEnvPhones
+      ? String(process.env.WHATSAPP_OWNER_PHONES || "")
+          .split(/[,\s;]+/)
+          .map((p) => p.replace(/\D/g, ""))
+          .filter((p) => p.length >= 8)
+      : [];
 
     const saved = dbService.listWhatsAppOwnerIdentifiers(userId).map((r) => r.identifier);
     const allAllowed = [...saved, ...envPhones];
