@@ -9,7 +9,7 @@ import {
 import { unipileService } from "./unipileService.js";
 import { agentProfilesService, SetterBusinessProfile } from "./agentProfiles.js";
 import { dbService } from "../database/db.js";
-import { appendLeadRow, computeMadridSlotIsoRange } from "./leadsSheet.js";
+import { appendLeadRow, buildLeadObservationsSummary, computeMadridSlotIsoRange } from "./leadsSheet.js";
 import { SILVANIA_PRODUCT_GUIDE } from "../config/silvaniaProductGuide.js";
 import { resolvePilotWidgetProfile } from "../config/pilotWidgets.js";
 import { whatsappVoiceService } from "./whatsappVoice.js";
@@ -72,6 +72,7 @@ export interface PendingLeadReply {
   selectedSlotStart?: string;
   selectedSlotLabel?: string;
   leadEmail?: string;
+  observaciones?: string;
   readyToBook?: boolean;
   isSilvaniaIdentity?: boolean;
   bookedRecord?: SetterBookingRecord;
@@ -781,15 +782,19 @@ export const leadSetter = {
     const eventTitle = leoncioProfile
       ? leoncioProfile.buildCalendarTitle(reply.leadName)
       : `${calBrand} - ${reply.leadName}`;
+    const leoncioNotes = buildLeadObservationsSummary({
+      explicitNotes: reply.observaciones,
+      messages: [{ sender: "lead", text: reply.messageText }],
+    }) || `Canal: ${channelUpper}`;
     const eventDesc = leoncioProfile
       ? leoncioProfile.buildCalendarDescription({
           leadName: reply.leadName,
           leadEmail: leadEmail || "No facilitado (WhatsApp)",
-          notes: `Canal: ${channelUpper}`,
+          notes: leoncioNotes,
         })
       : isSilvania
-        ? `Sesión de validación y acceso anticipado agendada vía Setter ${channelUpper}.\nParticipante: ${reply.leadName}\nEmail: ${leadEmail || "No facilitado (WhatsApp)"}`
-        : `Reunión breve con ${prof.companyName || "nuestro equipo"} junto a ${reply.leadName} (${reply.leadRole}).\nOrigen: Setter IA (${channelUpper}).`;
+        ? `Sesión de validación y acceso anticipado agendada vía Setter ${channelUpper}.\nParticipante: ${reply.leadName}\nEmail: ${leadEmail || "No facilitado (WhatsApp)"}${reply.observaciones ? `\nObservaciones: ${reply.observaciones}` : ""}`
+        : `Reunión breve con ${prof.companyName || "nuestro equipo"} junto a ${reply.leadName} (${reply.leadRole}).\nOrigen: Setter IA (${channelUpper}).${reply.observaciones ? `\nObservaciones: ${reply.observaciones}` : ""}`;
 
     // Verificar antes de reservar que el hueco siga realmente libre en Calendar
     try {
@@ -861,6 +866,9 @@ export const leadSetter = {
           eventId: calRes.eventId,
           eventLink: calRes.eventLink,
           meetLink: calRes.meetLink,
+          observaciones:
+            reply.observaciones ||
+            buildLeadObservationsSummary({ messages: [{ sender: "lead", text: reply.messageText }] }),
         },
         ownerUserId
       );
@@ -1245,6 +1253,10 @@ export const leadSetter = {
       }
     );
 
+    const leadObservations = buildLeadObservationsSummary({
+      messages: [...priorHistory, { sender: "lead", text: opts.messageText }],
+    });
+
     const pending: PendingLeadReply = {
       id,
       leadName: effectiveName,
@@ -1268,6 +1280,7 @@ export const leadSetter = {
       selectedSlotStart: chosenSlot?.start,
       selectedSlotLabel: chosenSlot?.label,
       leadEmail: leadEmail || undefined,
+      observaciones: leadObservations || undefined,
       readyToBook,
       isSilvaniaIdentity: isSilvania,
       bookedRecord: alreadyBooked,

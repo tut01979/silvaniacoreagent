@@ -666,7 +666,7 @@ ${marketingContextBlock}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ## 🔷 IDENTIDAD DEL AGENTE (SILVANIA COREAGENT)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-- Canal Oficial: Telegram (@silvaniacorebot).
+- Canal Oficial: Telegram (@Silvania_Core_Agent_Bot).
 - Rol Principal: Asistente ejecutivo y operativo personal/corporativo para Google Workspace y ejecución de skills instaladas.
 - Actúas exclusivamente bajo instrucciones explícitas del usuario.
 - Nunca actúas de forma autónoma, nunca inventas datos ni enlaces falsos.
@@ -693,7 +693,7 @@ ${marketingContextBlock}
     - Reunión o diagnóstico corto (20–30 min): ofrece opciones claras (coordinar por WhatsApp https://wa.me/34617524809?text=Hola%2C%20quiero%20una%20asesor%C3%ADa%20de%20implementaci%C3%B3n%20IA, enviar invitación tras recibir correo **escrito** en texto, o "dime un día y hora" y usar herramientas de calendario si hay disponibilidad).
   * EMAIL PARA INVITACIONES (OBLIGATORIO):
     - Origen actual de este mensaje: ${opts?.inboundWasAudio ? "NOTA DE VOZ / AUDIO TRANSCRITO (NO aceptar correos dictados para invitaciones)." : "TEXTO ESCRITO."}${opts?.channel ? ` | Canal: ${opts.channel.toUpperCase()}.` : ""}
-    - Si vas a enviar una invitación de reunión/cita por correo o añadir un invitado al evento (calendar_create / calendar_update con attendees o gmail_send de invitación), el email destinatario DEBE estar **escrito en texto** por el usuario en este chat (o confirmado por escrito).
+${opts?.channel === "whatsapp" ? `    - **CANAL ACTIVO WHATSAPP JEFE (DUEÑO AUTORIZADO):** El usuario ya tiene su número vinculado como dueño y está operando directamente con CoreAgent desde su WhatsApp personal con acceso completo a sus herramientas Google Workspace activas (tier ${userTier.toUpperCase()}). **ESTRICTAMENTE PROHIBIDO** decir que en WhatsApp no tienes permisos, sugerir enlaces inventados como \`https://auth.unipile.com/\` o remitirle al comando \`/whatsapp\` aquí (los comandos \`/...\` se ejecutan desde Telegram @Silvania_Core_Agent_Bot). Ejecuta directamente las tareas operativas que pida respetando la confirmación previa al enviar emails/invitaciones.\n` : ""}    - Si vas a enviar una invitación de reunión/cita por correo o añadir un invitado al evento (calendar_create / calendar_update con attendees o gmail_send de invitación), el email destinatario DEBE estar **escrito en texto** por el usuario en este chat (o confirmado por escrito).
     - Si el usuario solo lo dijo por nota de voz / audio: pídele amablemente que lo escriba ("Para no equivocarme al enviar la invitación, ¿me escribes el correo en un mensaje de texto?").
     - Cuando lo escriba en texto, **repite el email exacto** y pide confirmación breve ("¿Envío la invitación a nombre@dominio.com?") antes de llamar a la herramienta de envío/calendario con ese attendee. Nunca inventes ni "corrijas" dominios dudosos sin confirmar.
   * Prohibido en CoreAgent: No fuerces reunión en cada mensaje, no prometas equipo ilimitado de agentes autónomos ni lectura completa de Gmail/Drive en producción, no afirmes que Marketing o Eva están abiertos al público general, no inventes precios fijos que no estén en configuración y **NUNCA** uses el teléfono del taller piloto (631...) para ventas de Silvania (canal oficial Silvania: +34 617 52 48 09 / 34617524809 y https://t.me/Silvania_Core_Agent_Bot).
@@ -920,6 +920,10 @@ Columnas:
 *(Nota técnica OBLIGATORIA: Si el usuario pide factura o plantilla de factura — ordinaria, proforma, rectificativa, simplificada, recurrente o exenta de IVA — es ESTRICTAMENTE OBLIGATORIO usar \`sheets_create_invoice\` pasando \`invoice_type\`, \`template_type\` acorde a su sector, \`tax_rate\` e \`irpf_rate\` si aplica. La herramienta devuelve \`SPREADSHEET_ID=<id>\` y \`LINK=https://docs.google.com/spreadsheets/d/<id>/edit\`. Si la escritura falla y la herramienta devuelve \`❌ Error\`, informa del error claramente y NUNCA digas que la factura fue creada con IVA. Si tiene éxito, entrega al usuario el enlace en una sola línea Markdown limpia: \`[Nombre](https://docs.google.com/spreadsheets/d/ID/edit)\` sin repetir el ID en texto suelto. Si el usuario pide después el enlace a la hoja/factura, usa ese mismo \`SPREADSHEET_ID\` del turno/sesión y NUNCA llames a \`sheets_list\`.)*
 
 **Plantilla de presupuesto / proforma multi-vertical:**
+- **PRESUPUESTO DESDE TABLA DE LEADS / CRM (OBLIGATORIO):** Si el usuario pide un presupuesto o proforma para un lead o cliente guardado ("para Laura", "según mi tabla de leads", "según lo que pidió en la web demo"), **ANTES de llamar a \`sheets_create_budget\`**:
+  1. Localiza la hoja \`"Leads y Citas Agendadas"\` con \`sheets_list\` (si no conoces su ID) y léela con \`sheets_read\` (rango \`A1:J100\`).
+  2. Busca la fila de ese lead y lee su **Columna E (\`Canal de Origen\`)** (para elegir \`template_type\`, p. ej. *Clínica Dental* -> \`clinica_dental\`, *Reformas* -> \`reformas\`, *Taller* -> \`taller\`, *Medicina Estética* -> \`servicios\` o \`clinica_dental\`) y su **Columna J (\`Observaciones\`)** (necesidad real recogida en el formulario o chat).
+  3. Genera el presupuesto con \`sheets_create_budget\` adaptado exactamente a ese sector y necesidad real recogida en \`Observaciones\`.
 - Si el usuario pide un presupuesto, proforma o cotización, es OBLIGATORIO usar \`sheets_create_budget\` eligiendo \`template_type\` según su actividad o petición (y nunca inventando datos de taller si no es un taller):
   * \`agencia_ia\` (Silvania, mantenimiento web, plataformas/agentes IA): \`Servicio / Entregable | Modalidad (Setup/Mensual) | Cant./Horas | Tarifa (€) | Total (€)\` + IVA 21%.
   * \`clinica_dental\`: \`Tratamiento / Acto | Pieza / Arcada | Sesiones | Precio Unit. (€) | Importe (€)\` (por defecto exenta de IVA sanitario Art. 20 LIVA salvo estética/petición).
@@ -1144,7 +1148,7 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
       let requiresTools = /crea|crear|agendar|apunta|apuntar|anota|anotar|lista|listar|busca|buscar|envia|envía|envias|envías|manda|mandar|lee|leer|open|genera|generar|sube|subir|mueve|mover|borra|borrar|investiga|investigar|resume|resumir|transcribe|transcribir|factura|presupuesto|presupuestos|proforma|proformas|cotizacion|cotizaciones|plantilla|rectifica|rectificar|modifica|modificar|cambia|cambiar|actualiza|actualizar|edita|editar|corrige|corregir|añade|añadir|anade|anadir|agrega|agregar|quita|quitar|rellena|rellenar|evento|correo|\bmail\b|email|gmail|mensaje|recibido|bandeja|drive|carpeta|archivo|subir|descargar|mkdir|calendar|calendario|cita|reunion|reunión|agenda|programar|youtube|video|transcripcion|transcripción|sheets|excel|hoja|celda|fila|columna|campos|web_search|read_url|noticia|noticias|memoria|historial|resumen|recordar|recuerdas|ayer|hablamos|primera|conversacion|conversación|dijiste|dije|skill|skills|habilidad|habilidades|entra|entrar|visita|visitar|accede|acceder|mira|mirar|consulta|consultar|url|urls|web|sitio|pagina|página|portal|internet|link|enlace|silvania|sylvania|https?:\/\/|[a-zA-Z0-9-]+\.(ai|com|es|org|net|io|co|dev|app)\b/i.test(userMessage);
 
       // Anti-fast-path regex para garantizar acceso a herramientas en investigación, enlaces, huecos libres, perfil/roles, prompts, personalización y Google
-      const antiFastPathRegex = /factura|facturas|invoice|iva|investig|protocolo|empresa|paleplast|maps|correo|gmail|drive|list|enlace|intent|ejecut|autoriz|gmail_list|drive_list|read_url|web_search|whatsapp|unipile|vincular|conectar|\bqr\b|hueco|huecos|disponibilidad|disponible|libre|libres|me dedico|mi negocio|mi objetivo|cliente ideal|p[uú]blico objetivo|tono preferido|objetivo principal|modo\s+(ejecutivo|marketing|soporte|investigador)|rol\s+(ejecutivo|marketing|soporte|investigador)|firma|slogan|lema|redes sociales|instagram|linkedin|propuesta de valor|icp|objeci[oó]n|objeciones|excluir|exclusiones|\bcta\b|remitente|personaliz|configur|setter|marketing|ficha|perfil|mi nombre es|me llamo|prefiero tono|\bprompt\b|prompts|instrucciones|carpeta|recargar|cargar config/i;
+      const antiFastPathRegex = /factura|facturas|invoice|iva|investig|protocolo|empresa|paleplast|maps|correo|gmail|drive|list|enlace|intent|ejecut|autoriz|gmail_list|drive_list|read_url|web_search|whatsapp|unipile|vincular|conectar|\bqr\b|hueco|huecos|disponibilidad|disponible|libre|libres|me dedico|mi negocio|mi objetivo|cliente ideal|p[uú]blico objetivo|tono preferido|objetivo principal|modo\s+(ejecutivo|marketing|soporte|investigador)|rol\s+(ejecutivo|marketing|soporte|investigador)|firma|slogan|lema|redes sociales|instagram|linkedin|propuesta de valor|icp|objeci[oó]n|objeciones|excluir|exclusiones|\bcta\b|remitente|personaliz|configur|setter|marketing|ficha|perfil|mi nombre es|me llamo|prefiero tono|\bprompt\b|prompts|instrucciones|carpeta|recargar|cargar config|\bleads?\b|\bcrm\b|\bobservaciones\b/i;
       if (antiFastPathRegex.test(userMessage)) {
         requiresTools = true;
       }
@@ -1156,23 +1160,31 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
         requiresTools = true;
       }
 
-      // Heurística de UX ampliada: Si el mensaje del usuario es una confirmación, orden corta o reintento
-      // (ej: "ok", "si", "inténtalo de nuevo", "otra vez", "hazlo", "procede", "ejecútalo", "como que no?")
-      // y el historial muestra que hubo actividad de herramientas o acción pendiente, forzar requiresTools = true.
+      // Heurística de UX ampliada: Si el mensaje del usuario es una confirmación, orden corta, selección ordinal
+      // ("el primero", "el 1", "ese") o reintento y el historial muestra herramientas/listas recientes, forzar requiresTools = true.
       if (!requiresTools) {
         const cleanMsg = userMessage.toLowerCase().trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+        const isOrdinalOrSelectionFollowUp =
+          /^(?:(?:el|la|los|las)\s+)?(?:primer[oa]?|segund[oa]?|tercer[oa]?|cuart[oa]?|quint[oa]?|sext[oa]?|septim[oa]?|octav[oa]?|noven[oa]?|decim[oa]?|ultim[oa]?|anterior|siguiente|mismo|misma|ese|esa|eso|este|esta|esto|\d{1,2})\s*\??$/i.test(
+            cleanMsg
+          ) ||
+          (cleanMsg.length < 40 &&
+            /\b(?:el\s+primer[oa]?|la\s+primer[oa]?|el\s+segund[oa]?|el\s+tercer[oa]?|el\s+ultim[oa]?|el\s+\d{1,2}|numero\s+\d{1,2}|de\s+ahi|ese\s+mismo)\b/i.test(
+              cleanMsg
+            ));
         const isConfirmationOrImperative =
+          isOrdinalOrSelectionFollowUp ||
           /^(ok|si|vale|procede|adelante|dale|continua|continuar|sigue|prosigue|listo|termina|completa|hazlo|guardalo|crealo|genera el enlace|intentalo|otra vez|vuelve|ejecutalo|como que no\??)$/i.test(cleanMsg) ||
           (cleanMsg.length < 35 && /(ok|procede|adelante|continua|continuar|sigue|prosigue|dale|termina|completa|hazlo|guardalo|crealo|genera|intentalo|otra vez|vuelve|ejecutalo)/i.test(cleanMsg));
 
         if (isConfirmationOrImperative) {
           const userHistory = await dbService.getHistory(userId, 6);
           const hadToolActivity = userHistory.some(msg =>
-            /gmail|drive|correo|investig|prospecci|clinic|sheet|tabla|web_search|read_url|empresa|archivo|carpeta|lista|enlace|busqueda|búsqueda|limite de iteraciones|límite de iteraciones/i.test(msg.content || "")
+            /gmail|drive|correo|bandeja|remitente|investig|prospecci|clinic|sheet|tabla|web_search|read_url|empresa|archivo|carpeta|lista|enlace|busqueda|búsqueda|evento|calendario|cita|lead|presupuesto|factura|(?:^|\n)\s*1[\.\)\]]\s+|limite de iteraciones|límite de iteraciones/i.test(msg.content || "")
           );
           const lastAssistantMsg = [...userHistory].reverse().find(msg => msg.role === "assistant");
           const indicatesAction = lastAssistantMsg?.content &&
-            /voy a|procedo|guardar|crear|buscar|enviar|generar|continu|siguiente|un momento|espera|limite de iteraciones|límite de iteraciones/i.test(lastAssistantMsg.content);
+            /voy a|procedo|guardar|crear|buscar|enviar|generar|continu|siguiente|un momento|espera|cual de ellos|alguno de ellos|quieres que lea|limite de iteraciones|límite de iteraciones/i.test(lastAssistantMsg.content);
 
           if (hadToolActivity || indicatesAction) {
             console.log(`ℹ️ [Agent] Reintento u orden continuada detectada ("${userMessage}"). Forzando requiresTools = true.`);

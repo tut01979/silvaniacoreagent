@@ -16,6 +16,7 @@ export const LEADS_SHEET_HEADERS = [
   "ID Evento Calendar",
   "Link Evento Calendar",
   "Link Meet",
+  "Observaciones",
 ] as const;
 
 export interface LeadSheetRecord {
@@ -28,6 +29,7 @@ export interface LeadSheetRecord {
   eventId: string;
   eventLink: string;
   meetLink?: string;
+  observaciones?: string;
 }
 
 export interface AppendLeadRowResult {
@@ -36,6 +38,7 @@ export interface AppendLeadRowResult {
   sheetLink: string;
   deduplicated?: boolean;
   migratedHeaderColI?: boolean;
+  migratedHeaderColJ?: boolean;
   rowNumber?: number;
   error?: string;
 }
@@ -118,13 +121,13 @@ function escapeSheetTabName(title: string): string {
   return `'${String(title || "Hoja 1").replace(/'/g, "''")}'`;
 }
 
-const LEAD_COL_WIDTHS = [175, 225, 120, 95, 150, 115, 245, 310, 260];
+const LEAD_COL_WIDTHS = [175, 225, 120, 95, 150, 115, 245, 310, 260, 340];
 const LEAD_BORDER_COLOR = { red: 203 / 255, green: 213 / 255, blue: 225 / 255 };
 const LEAD_BORDER = { style: "SOLID", width: 1, color: LEAD_BORDER_COLOR };
 
 export function buildLeadsSheetVisualStyleRequests(sheetId: number, totalRows: number): any[] {
   const safeRows = Math.max(totalRows, 2);
-  const colCount = LEADS_SHEET_HEADERS.length; // 9 (A..I)
+  const colCount = LEADS_SHEET_HEADERS.length; // 10 (A..J)
 
   const requests: any[] = [
     // Congelar cabecera fila 1
@@ -185,7 +188,7 @@ export function buildLeadsSheetVisualStyleRequests(sheetId: number, totalRows: n
     // Columnas H..I (URLs Calendar y Meet): misma fuente y CLIP pero conservando color azul de hipervínculo
     {
       repeatCell: {
-        range: { sheetId, startRowIndex: 1, endRowIndex: safeRows, startColumnIndex: 7, endColumnIndex: colCount },
+        range: { sheetId, startRowIndex: 1, endRowIndex: safeRows, startColumnIndex: 7, endColumnIndex: 9 },
         cell: {
           userEnteredFormat: {
             horizontalAlignment: "LEFT",
@@ -199,6 +202,26 @@ export function buildLeadsSheetVisualStyleRequests(sheetId: number, totalRows: n
           },
         },
         fields: "userEnteredFormat(horizontalAlignment,verticalAlignment,wrapStrategy,textFormat.fontFamily,textFormat.fontSize,textFormat.bold)",
+      },
+    },
+    // Columna J (Observaciones): texto envuelto y legible con la necesidad concreta del lead
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: safeRows, startColumnIndex: 9, endColumnIndex: colCount },
+        cell: {
+          userEnteredFormat: {
+            horizontalAlignment: "LEFT",
+            verticalAlignment: "MIDDLE",
+            wrapStrategy: "WRAP",
+            textFormat: {
+              foregroundColor: { red: 30 / 255, green: 41 / 255, blue: 59 / 255 },
+              fontFamily: "Arial",
+              fontSize: 10,
+              bold: false,
+            },
+          },
+        },
+        fields: "userEnteredFormat(horizontalAlignment,verticalAlignment,wrapStrategy,textFormat)",
       },
     },
     // Columna C: Fecha Cita YYYY-MM-DD centrada
@@ -239,11 +262,11 @@ export function buildLeadsSheetVisualStyleRequests(sheetId: number, totalRows: n
     {
       updateDimensionProperties: {
         range: { sheetId, dimension: "ROWS", startIndex: 1, endIndex: safeRows },
-        properties: { pixelSize: 34 },
+        properties: { pixelSize: 42 },
         fields: "pixelSize",
       },
     },
-    // Bordes limpios y homogéneos en toda la tabla A1:I{safeRows}
+    // Bordes limpios y homogéneos en toda la tabla A1:J{safeRows}
     {
       updateBorders: {
         range: { sheetId, startRowIndex: 0, endRowIndex: safeRows, startColumnIndex: 0, endColumnIndex: colCount },
@@ -271,7 +294,7 @@ export function buildLeadsSheetVisualStyleRequests(sheetId: number, totalRows: n
     });
   }
 
-  // Anchos de columna proporcionados (A..I)
+  // Anchos de columna proporcionados (A..J)
   for (let c = 0; c < LEAD_COL_WIDTHS.length; c++) {
     requests.push({
       updateDimensionProperties: {
@@ -306,8 +329,51 @@ export async function applyLeadsSheetVisualStyle(
 }
 
 /**
+ * Consolida observaciones del formulario y mensajes recientes del visitante/lead
+ * filtrando confirmaciones vacías, emails sueltos o elecciones de franja horaria.
+ */
+export function buildLeadObservationsSummary(opts: {
+  explicitNotes?: string;
+  messages?: Array<{ role?: string; sender?: string; text?: string; content?: string }>;
+  maxLength?: number;
+}): string {
+  const maxLen = opts.maxLength ?? 240;
+  const cleanExplicit = String(opts.explicitNotes || "").replace(/\s+/g, " ").trim();
+
+  const snippets: string[] = [];
+  const seen = new Set<string>();
+  const noiseOnlyRegex =
+    /^(?:hola+|buen[oa]s(?:\s+(?:d[ií]as|tardes|noches))?|ok(?:ay)?|s[ií]|no|vale|perfecto|genial|gracias|muchas gracias|adelante|dale|de acuerdo|confirm[oa]|eso es|el\s+primer[oa]|la\s+primer[oa]|el\s+segund[oa]|la\s+segund[oa]|el\s+\d{1,2}|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})$/i;
+
+  for (const m of opts.messages || []) {
+    const role = String(m?.role || m?.sender || "").toLowerCase();
+    if (role !== "user" && role !== "lead") continue;
+    const rawText = String(m?.text ?? m?.content ?? "").replace(/\s+/g, " ").trim();
+    if (!rawText || rawText.length < 4) continue;
+    const stripped = rawText.replace(/[.!?¡¿,]+$/g, "").trim();
+    if (noiseOnlyRegex.test(stripped)) continue;
+    const key = stripped.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    snippets.push(rawText.slice(0, 140));
+  }
+
+  const chatSummary = snippets.slice(-3).join(" | ");
+  if (cleanExplicit && chatSummary) {
+    if (chatSummary.toLowerCase().includes(cleanExplicit.toLowerCase())) {
+      return chatSummary.slice(0, maxLen);
+    }
+    if (cleanExplicit.toLowerCase().includes(chatSummary.toLowerCase())) {
+      return cleanExplicit.slice(0, maxLen);
+    }
+    return `${cleanExplicit} · Chat: ${chatSummary}`.slice(0, maxLen);
+  }
+  return (cleanExplicit || chatSummary).slice(0, maxLen);
+}
+
+/**
  * Registra automáticamente una fila en la Sheet canónica "Leads y Citas Agendadas"
- * manteniendo idempotencia por eventId (columna G) y migración suave de columna I ("Link Meet").
+ * manteniendo idempotencia por eventId (columna G) y migración suave de columnas I ("Link Meet") y J ("Observaciones").
  */
 export async function appendLeadRow(
   lead: LeadSheetRecord,
@@ -368,10 +434,10 @@ export async function appendLeadRow(
     const firstSheetId = Number(firstSheetProps?.sheetId ?? 0);
     const safeTab = escapeSheetTabName(firstTabTitle);
 
-    // 2. Lectura actual A1:I (cabeceras + filas existentes para idempotencia y primera fila vacía)
+    // 2. Lectura actual A1:J (cabeceras + filas existentes para idempotencia y primera fila vacía)
     const valuesRes = await sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: `${safeTab}!A1:I`,
+      range: `${safeTab}!A1:J`,
       valueRenderOption: "UNFORMATTED_VALUE",
     });
     const rows: any[][] = Array.isArray(valuesRes?.data?.values) ? valuesRes.data.values : [];
@@ -394,7 +460,7 @@ export async function appendLeadRow(
       }
     }
 
-    // 4. Calcular primera fila vacía real y verificar migración suave de cabecera I1 ("Link Meet")
+    // 4. Calcular primera fila vacía real y verificar migración suave de cabeceras I1 ("Link Meet") y J1 ("Observaciones")
     let lastNonEmptyIdx = -1;
     for (let i = 0; i < rows.length; i++) {
       const hasContent = Array.isArray(rows[i]) && rows[i].some(cell => String(cell ?? "").trim() !== "");
@@ -403,16 +469,17 @@ export async function appendLeadRow(
 
     const batchData: Array<{ range: string; values: any[][] }> = [];
     let migratedHeaderColI = false;
+    let migratedHeaderColJ = false;
 
     if (lastNonEmptyIdx < 0) {
-      // Hoja completamente vacía: crear cabeceras A1:I1 sin inventar otras columnas
+      // Hoja completamente vacía: crear cabeceras A1:J1 sin inventar otras columnas
       batchData.push({
-        range: `${safeTab}!A1:I1`,
+        range: `${safeTab}!A1:J1`,
         values: [[...LEADS_SHEET_HEADERS]],
       });
       lastNonEmptyIdx = 0;
     } else {
-      // Hoja existente (A-H intactas): añadir solo I1="Link Meet" si falta
+      // Hoja existente (A-H intactas): añadir solo I1="Link Meet" y J1="Observaciones" si faltan
       const headerColI = String(rows[0]?.[8] ?? "").trim();
       if (!headerColI) {
         batchData.push({
@@ -420,6 +487,14 @@ export async function appendLeadRow(
           values: [["Link Meet"]],
         });
         migratedHeaderColI = true;
+      }
+      const headerColJ = String(rows[0]?.[9] ?? "").trim();
+      if (!headerColJ) {
+        batchData.push({
+          range: `${safeTab}!J1:J1`,
+          values: [["Observaciones"]],
+        });
+        migratedHeaderColJ = true;
       }
     }
 
@@ -444,14 +519,15 @@ export async function appendLeadRow(
       cleanEventId,
       String(lead.eventLink || "").trim(),
       String(lead.meetLink || "").trim(),
+      String(lead.observaciones || "").trim(),
     ];
 
     batchData.push({
-      range: `${safeTab}!A${targetRowNumber}:I${targetRowNumber}`,
+      range: `${safeTab}!A${targetRowNumber}:J${targetRowNumber}`,
       values: [newRowValues],
     });
 
-    // 5. Escritura batch única (cabecera I1 si faltaba + fila nueva en primera fila vacía)
+    // 5. Escritura batch única (cabeceras I1/J1 si faltaban + fila nueva en primera fila vacía)
     await sheets.spreadsheets.values.batchUpdate({
       spreadsheetId,
       requestBody: {
@@ -460,12 +536,12 @@ export async function appendLeadRow(
       },
     });
 
-    // 6. Mantener estructura visual homogénea (cabecera I1, bordes, zebra, anchos, alturas y formato YYYY-MM-DD / HH:mm)
+    // 6. Mantener estructura visual homogénea (cabeceras I1/J1, bordes, zebra, anchos, alturas y formato YYYY-MM-DD / HH:mm)
     await applyLeadsSheetVisualStyle(sheets, spreadsheetId, firstSheetId, targetRowNumber);
 
     console.log(
       `📊 [LeadsSheet] Fila ${targetRowNumber} añadida en '${firstTabTitle}' (${spreadsheetId}) ` +
-      `para ${lead.nombre} (${lead.canalOrigen}) [eventId=${cleanEventId}${migratedHeaderColI ? ", +I1 Link Meet" : ""}]`
+      `para ${lead.nombre} (${lead.canalOrigen}) [eventId=${cleanEventId}${migratedHeaderColI ? ", +I1 Link Meet" : ""}${migratedHeaderColJ ? ", +J1 Observaciones" : ""}]`
     );
 
     return {
@@ -474,6 +550,7 @@ export async function appendLeadRow(
       sheetLink,
       deduplicated: false,
       migratedHeaderColI,
+      migratedHeaderColJ,
       rowNumber: targetRowNumber,
     };
   } catch (err: any) {

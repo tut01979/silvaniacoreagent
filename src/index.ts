@@ -1277,10 +1277,18 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
       const [{ whatsappVoiceService, formatWhatsAppReplyText }] = await Promise.all([
         import("./services/whatsappVoice.js"),
       ]);
-      const agentReply = await runAgent(targetUserId, effectiveText, {
-        inboundWasAudio,
-        channel: "whatsapp",
-      });
+      const isWaSlashCmd = /^\/whatsapp\b/i.test(effectiveText.trim());
+      const agentReply = isWaSlashCmd
+        ? "👑 Tu WhatsApp personal ya está vinculado y autorizado como Dueño de CoreAgent (no necesitas escanear QR ni ejecutar /whatsapp aquí).\n\n" +
+          "Los comandos con barra (/) se configuran en Telegram (@Silvania_Core_Agent_Bot). Aquí en WhatsApp háblame directamente en lenguaje natural (texto o nota de voz).\n\n" +
+          "Ejemplos que ya puedes pedirme aquí ahora mismo:\n" +
+          "• \"Lista mis últimos correos\"\n" +
+          "• \"Crea una cita mañana a las 10:00\"\n" +
+          "• \"Hazme un presupuesto dental para Laura según mi tabla de leads\""
+        : await runAgent(targetUserId, effectiveText, {
+            inboundWasAudio,
+            channel: "whatsapp",
+          });
       const formattedText = formatWhatsAppReplyText(agentReply || "Listo.");
       const forceVoice =
         /\b(?:con\s+voz|nota\s+de\s+voz|m[aá]ndame\s+(?:un\s+)?audio|env[ií]a(?:me)?\s+(?:un\s+)?audio|d[ií]melo\s+(?:por|con)\s+(?:voz|audio)|responde\s+con\s+(?:voz|audio))\b/i.test(
@@ -1585,11 +1593,12 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
 // Agendamiento directo en Google Calendar desde Widget Web ("Habla con Silvania" o Piloto Cliente)
 app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req: any, res: any) => {
   try {
-    const { name, email, slotStart, slotLabel, voice, agentId, sessionId, notes } = req.body || {};
+    const { name, email, slotStart, slotLabel, voice, agentId, sessionId, notes, chatHistory } = req.body || {};
     const leadName = String(name || "").trim();
     const leadEmail = String(email || "").trim();
     const startRaw = String(slotStart || "").trim();
     const extraNotes = String(notes || "").trim().slice(0, 240);
+    const rawChatHistory = Array.isArray(chatHistory) ? chatHistory.slice(-10) : [];
 
     if (!leadName || !leadEmail || !startRaw) {
       return res.status(400).json({ success: false, error: "Faltan datos obligatorios (nombre, email y fecha)." });
@@ -1601,8 +1610,12 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
     const ownerUserId = pilot.calendarOwnerUserId;
 
     const { calendarCreateStructured, isCalendarSlotFree } = await import("./tools/calendar.js");
-    const { appendLeadRow, computeMadridSlotIsoRange } = await import("./services/leadsSheet.js");
+    const { appendLeadRow, buildLeadObservationsSummary, computeMadridSlotIsoRange } = await import("./services/leadsSheet.js");
 
+    const combinedObservations = buildLeadObservationsSummary({
+      explicitNotes: extraNotes,
+      messages: rawChatHistory,
+    });
     const slotTimes = computeMadridSlotIsoRange(startRaw, 30);
     const avail = await isCalendarSlotFree(ownerUserId, slotTimes.startIso, 30);
     if (avail.verified && !avail.free) {
@@ -1619,7 +1632,7 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
       pilot.buildCalendarTitle(leadName),
       slotTimes.startIso,
       slotTimes.endIso,
-      pilot.buildCalendarDescription({ leadName, leadEmail, notes: extraNotes }),
+      pilot.buildCalendarDescription({ leadName, leadEmail, notes: combinedObservations }),
       [leadEmail]
     );
 
@@ -1636,7 +1649,7 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
     // Registro intrínseco automático en Sheet canónica ("Leads y Citas Agendadas") etiquetado por origen/piloto
     const sheetRes = await appendLeadRow(
       {
-        nombre: extraNotes ? `${leadName} (${extraNotes.slice(0, 45)})` : leadName,
+        nombre: leadName,
         email: leadEmail,
         fechaCita: slotTimes.fechaCita,
         horaCita: slotTimes.horaCita,
@@ -1645,6 +1658,7 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
         eventId: calRes.eventId,
         eventLink: calRes.eventLink,
         meetLink: calRes.meetLink,
+        observaciones: combinedObservations,
       },
       ownerUserId
     );
@@ -1691,7 +1705,7 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
     const sheetLine = sheetRes.ok
       ? `\n📊 **Sheet Leads:** [Leads y Citas Agendadas](${sheetRes.sheetLink})${sheetRes.deduplicated ? " *(ya existía)*" : ""}`
       : `\n⚠️ **Aviso:** Cita OK en Calendar; falló registro en Sheet (${sheetRes.error || "error"})`;
-    const notesLine = extraNotes && pilot.extraNotesPrefix ? `\n${pilot.extraNotesPrefix} ${extraNotes}` : "";
+    const notesLine = combinedObservations ? `\n${pilot.extraNotesPrefix || "📝 **Observaciones:**"} ${combinedObservations}` : "";
 
     const notifyMessage =
       `${pilot.buildAdminTelegramTitle()}\n\n` +

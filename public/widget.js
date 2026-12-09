@@ -29,7 +29,9 @@
   var widgetPlaceholder = (currentScript && currentScript.getAttribute("data-placeholder")) || "Escribe o habla con Silvania...";
   var widgetVoiceLabel = (currentScript && currentScript.getAttribute("data-voice-label")) || "Escuchar a Lucía";
   var widgetEmailPlaceholder = (currentScript && currentScript.getAttribute("data-email-placeholder")) || "Tu email (para enviar Google Meet)";
-  var widgetNotesPlaceholder = (currentScript && currentScript.getAttribute("data-notes-placeholder")) || "";
+  var widgetNotesPlaceholder =
+    (currentScript && currentScript.getAttribute("data-notes-placeholder")) ||
+    "Observaciones / necesidad (sector, servicio, consulta...)";
 
   function getOrCreateSessionId() {
     var key = "sv_widget_sid";
@@ -296,6 +298,7 @@
           agentId: agentId,
           voice: defaultVoice,
           sessionId: state.sessionId,
+          chatHistory: state.history.slice(-10),
         }),
       })
         .then(function (r) { return r.json(); })

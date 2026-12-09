@@ -395,10 +395,11 @@ export function resolvePilotWidgetProfile(
       return `Qué interesante. Y cuéntame un poco más, ¿cuál es el desafío que enfrentas día a día y que te quita más tiempo?`;
     },
     buildCalendarTitle: (leadName) => `Acceso Anticipado Silvania AI - ${leadName}`,
-    buildCalendarDescription: ({ leadName, leadEmail }) =>
-      `Sesión de validación y acceso gratuito (condicionado a feedback y testimonio) agendada desde el Widget Web ("Habla con Silvania" · ${rawTrimmed || "silvania"}).\nParticipante: ${leadName}\nEmail: ${leadEmail}`,
+    buildCalendarDescription: ({ leadName, leadEmail, notes }) =>
+      `Sesión de validación y acceso gratuito (condicionado a feedback y testimonio) agendada desde el Widget Web ("Habla con Silvania" · ${rawTrimmed || "silvania"}).\nParticipante: ${leadName}\nEmail: ${leadEmail}${notes ? `\nObservaciones / Necesidad: ${notes}` : ""}`,
     buildBookingConfirmation: (leadName, leadEmail, slotDisplay) =>
       `¡Perfecto ${leadName}! Ya he reservado tu cita de acceso anticipado con nuestro fundador para el ${slotDisplay}. Te acabo de enviar la invitación con el enlace de Google Meet a ${leadEmail}. ¡Nos vemos pronto!`,
     buildAdminTelegramTitle: () => `🎉 **NUEVA CITA AGENDADA DESDE WIDGET WEB ("Habla con Silvania")**`,
+    extraNotesPrefix: "📝 **Observaciones / Necesidad:**",
   };
 }
