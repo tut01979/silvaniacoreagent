@@ -53,6 +53,7 @@ import { morningRadarService } from "./services/morningRadar.js";
 import { folderCacheService } from "./services/folderCache.js";
 import { skillLoader } from "./services/skillLoader.js";
 import { startMarketingAdminCron } from "./marketing/cron.js";
+import { registerMarketingBot } from "./marketing/manager.js";
 import {
   ANALYTICS_EVENTS,
   buildAnalyticsCsv,
@@ -420,6 +421,7 @@ function initGogCredentials() {
 initGogCredentials();
 
 const bot = new Bot(config.telegram.token);
+registerMarketingBot(bot);
 
 // Configurar el notificador de Telegram del administrador con fallback seguro
 setAdminTelegramNotifier(async (message: string) => {
@@ -5222,6 +5224,7 @@ bot.command(["marketing", "marketin", "marketingstudio"], async (ctx) => {
       "• `/marketing config` - Configurar marca paso a paso\n" +
       "• `/marketing proyecto [nuevo|usar|listar|salir] [nombre]` - Carpetas aisladas por campaña\n" +
       "• `/marketing montar [proyecto] [tema]` - Montar vídeo con tus clips `.mp4` + fotos\n" +
+      "• `Envía un .mp4 con caption /marketing publicar [texto]` - Publicar vídeo directo con tarjeta HITL\n" +
       "• `/marketing video [youtube] [tema]` - Vídeo horizontal 16:9 extendido\n" +
       "• `/marketing short [tiktok] [tema]` - Vídeo vertical 9:16 ágil\n" +
       "• `/marketing whatsapp [tema]` - Vídeo vertical 9:16 de 30s para WhatsApp\n" +
@@ -6282,6 +6285,62 @@ bot.on("message:video_note", async (ctx) => {
 bot.on("message:video", async (ctx) => {
   const userId = ctx.from.id;
   const caption = (ctx.message.caption || "").trim();
+
+  const publishMatch = caption.match(
+    /^\/(?:marketing|marketin|marketingstudio)\s+(?:publicar|publica|hitl|redes|enviar)(?:\s+([\s\S]*))?$/i
+  );
+  if (publishMatch) {
+    const customCopy = (publishMatch[1] || "").trim();
+    const caps = await resolveUserCapabilities(userId);
+    if (!caps.modules.marketing) {
+      await ctx.reply("🔒 Silvania Marketing Studio (HITL) requiere el plan Suite Completo o permisos de administrador. Consulta /plan.");
+      return;
+    }
+    const videoFile = ctx.message.video;
+    if (videoFile.file_size && videoFile.file_size > 19.5 * 1024 * 1024) {
+      await ctx.reply(
+        "⚠️ Este vídeo supera los ~19.5 MB permitidos para descarga directa de Telegram Bot API.\n" +
+          "💡 Si lo generaste con CoreAgent (Motion), no hace falta reenviarlo: pídeme en el chat \"envía el último vídeo a Marketing para publicar\"."
+      );
+      return;
+    }
+
+    await ctx.reply("📥 Preparando tu vídeo MP4 y textos en tarjeta HITL de Silvania Marketing Studio...");
+    let tempVideoPath = "";
+    try {
+      const fileInfo = await ctx.getFile();
+      if (!fileInfo.file_path) throw new Error("Telegram no devolvió ruta del archivo de vídeo.");
+      const fileUrl = `https://api.telegram.org/file/bot${config.telegram.token}/${fileInfo.file_path}`;
+      const resp = await axios.get(fileUrl, { responseType: "arraybuffer", timeout: 45000 });
+      const tmpDir = path.join(process.cwd(), "temp");
+      if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
+      tempVideoPath = path.join(tmpDir, `mkt_pub_${userId}_${Date.now()}.mp4`);
+      fs.writeFileSync(tempVideoPath, Buffer.from(resp.data));
+
+      const isVertical = Boolean(videoFile.height && videoFile.width && videoFile.height > videoFile.width);
+      const { marketingManager } = await import("./marketing/manager.js");
+      const res = await marketingManager.createDraftFromExternalVideo({
+        userId,
+        videoPath: tempVideoPath,
+        filename: videoFile.file_name || `video_${Date.now()}.mp4`,
+        customCopy: customCopy || undefined,
+        aspectRatio: isVertical ? "9:16" : "16:9",
+        durationSeconds: videoFile.duration,
+        bot,
+      });
+      if (!res.ok) {
+        await ctx.reply(`❌ No se pudo preparar el borrador HITL: ${res.error || "error"}`);
+      }
+    } catch (err: any) {
+      console.error("❌ Error en /marketing publicar (video):", err?.message || err);
+      await ctx.reply(`❌ Error preparando tu vídeo para publicar: ${err?.message || err}`);
+    } finally {
+      if (tempVideoPath && fs.existsSync(tempVideoPath)) {
+        try { fs.unlinkSync(tempVideoPath); } catch {}
+      }
+    }
+    return;
+  }
 
   if (/^\/marketing\b/i.test(caption)) {
     const caps = await resolveUserCapabilities(userId);

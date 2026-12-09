@@ -84,6 +84,85 @@ export function isMotionRenderActive(): boolean {
   return true;
 }
 
+export interface LastMotionVideoRecord {
+  userId: number;
+  filePath: string;
+  filename: string;
+  title: string;
+  subtitle?: string;
+  aspectRatio: "16:9" | "9:16";
+  durationSeconds: number;
+  narrationScript: string;
+  scenes: Array<{ title: string; subtitle?: string; narration?: string }>;
+  driveFileId?: string;
+  driveLink?: string;
+  createdAt: string;
+}
+
+const lastMotionVideoByUser = new Map<number, LastMotionVideoRecord>();
+
+function persistLastMotionVideoSnapshot(
+  userId: number,
+  sourceMp4Path: string,
+  meta: Omit<LastMotionVideoRecord, "userId" | "filePath" | "createdAt">
+): void {
+  try {
+    if (!userId || !sourceMp4Path || !fs.existsSync(sourceMp4Path)) return;
+    const snapDir = path.join(process.cwd(), "temp_media");
+    if (!fs.existsSync(snapDir)) fs.mkdirSync(snapDir, { recursive: true });
+    // Mantener como máximo 1 snapshot reciente por usuario para no llenar disco en Railway
+    const prefix = `motion_last_${userId}_`;
+    for (const f of fs.readdirSync(snapDir)) {
+      if (f.startsWith(prefix)) {
+        try { fs.unlinkSync(path.join(snapDir, f)); } catch {}
+      }
+    }
+    const snapPath = path.join(snapDir, `${prefix}${Date.now()}.mp4`);
+    fs.copyFileSync(sourceMp4Path, snapPath);
+    lastMotionVideoByUser.set(userId, {
+      userId,
+      filePath: snapPath,
+      ...meta,
+      createdAt: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    console.warn("⚠️ [Motion] No se pudo guardar snapshot local para puente Marketing:", err?.message || err);
+  }
+}
+
+export function getLastMotionVideoForUser(userId: number): LastMotionVideoRecord | null {
+  const rec = lastMotionVideoByUser.get(userId);
+  if (rec) {
+    if (rec.filePath && fs.existsSync(rec.filePath)) return rec;
+    if (rec.driveFileId) return rec;
+  }
+  // Fallback tras reinicio rápido mientras siga el snapshot en temp_media
+  try {
+    const snapDir = path.join(process.cwd(), "temp_media");
+    if (fs.existsSync(snapDir)) {
+      const prefix = `motion_last_${userId}_`;
+      const matches = fs.readdirSync(snapDir)
+        .filter((f) => f.startsWith(prefix) && f.endsWith(".mp4"))
+        .sort()
+        .reverse();
+      if (matches.length > 0) {
+        return {
+          userId,
+          filePath: path.join(snapDir, matches[0]),
+          filename: matches[0],
+          title: "Video Motion Silvania",
+          aspectRatio: "16:9",
+          durationSeconds: 0,
+          narrationScript: "",
+          scenes: [],
+          createdAt: new Date().toISOString(),
+        };
+      }
+    }
+  } catch {}
+  return null;
+}
+
 function clamp01(v: number): number {
   return v <= 0 ? 0 : v >= 1 ? 1 : v;
 }
@@ -869,6 +948,8 @@ export async function createMotionSummaryVideoTool(
 
     const hasGoogle = userId ? Boolean(await dbService.getUserToken(userId).catch(() => null)) : false;
     let driveLine = "";
+    let driveFileId: string | undefined;
+    let driveLink: string | undefined;
     if (hasGoogle) {
       const mp4Buffer = fs.readFileSync(outputMp4Path);
       const up = await uploadBufferToDrive({
@@ -880,8 +961,28 @@ export async function createMotionSummaryVideoTool(
         parentId: params.parent_id || "silvania/presentaciones",
       }).catch(() => null);
       if (up && up.ok) {
+        driveFileId = up.fileId;
+        driveLink = up.link;
         driveLine = `\n☁️ **Copia en Google Drive:** [${up.name}](${up.link}) (ID: \`${up.fileId}\`)`;
       }
+    }
+
+    if (userId) {
+      persistLastMotionVideoSnapshot(userId, outputMp4Path, {
+        filename: outFileName,
+        title,
+        subtitle: params.subtitle ? String(params.subtitle).trim() : undefined,
+        aspectRatio,
+        durationSeconds: totalVideoDur,
+        narrationScript: combinedNarration,
+        scenes: normalizedScenes.map((s) => ({
+          title: s.title,
+          subtitle: s.subtitle,
+          narration: s.narration,
+        })),
+        driveFileId,
+        driveLink,
+      });
     }
 
     if (sendToTelegram && userId) {

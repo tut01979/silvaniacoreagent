@@ -635,6 +635,193 @@ export const marketingManager = {
   },
 
   /**
+   * Envía un vídeo MP4 ya renderizado (p. ej. Motion Graphics 2D o vídeo enviado/reenviado
+   * a Telegram / guardado en Drive) directamente al flujo Human-in-the-Loop (HITL) de
+   * Marketing Studio SIN re-renderizar el vídeo, generando tarjeta de aprobación y pack de textos.
+   */
+  async createDraftFromExternalVideo(input: ExternalVideoDraftInput): Promise<ExternalVideoDraftResult> {
+    try {
+      const { resolveUserCapabilities } = await import("../services/planCapabilities.js");
+      const caps = await resolveUserCapabilities(input.userId);
+      if (!caps.modules.marketing) {
+        return {
+          ok: false,
+          sentToTelegram: false,
+          errorCode: "MARKETING_NOT_ENABLED",
+          error: "Silvania Marketing Studio (HITL) no está habilitado en tu plan actual.",
+        };
+      }
+
+      if (!input.videoPath || !fs.existsSync(input.videoPath)) {
+        return {
+          ok: false,
+          sentToTelegram: false,
+          errorCode: "VIDEO_NOT_FOUND",
+          error: "No encontré el archivo MP4 para enviarlo a Marketing Studio.",
+        };
+      }
+
+      const draftId = crypto.randomUUID();
+      const tempDir = path.join(process.cwd(), "temp_media");
+      if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
+
+      const ext = path.extname(input.filename || input.videoPath).toLowerCase() === ".mov" ? ".mov" : ".mp4";
+      const draftVideoPath = path.join(tempDir, `mkt_ext_${draftId}${ext}`);
+      fs.copyFileSync(input.videoPath, draftVideoPath);
+
+      const { getFfmpegBinary, getAudioDuration } = await import("./services/videoAssembler.js");
+      let realDurationSeconds = input.durationSeconds && input.durationSeconds > 0 ? input.durationSeconds : 0;
+      const imageUrls: string[] = [];
+      try {
+        const ffmpegBin = getFfmpegBinary();
+        if (!realDurationSeconds) {
+          realDurationSeconds = await getAudioDuration(draftVideoPath, ffmpegBin);
+        }
+        const seekSec = realDurationSeconds > 2 ? 0.8 : 0.1;
+        const coverPath = path.join(tempDir, `mkt_cover_${draftId}.jpg`);
+        const { exec } = await import("child_process");
+        const { promisify } = await import("util");
+        const execAsync = promisify(exec);
+        await execAsync(`"${ffmpegBin}" -y -ss ${seekSec} -i "${draftVideoPath}" -frames:v 1 -q:v 3 "${coverPath}"`, {
+          timeout: 15000,
+        });
+        if (fs.existsSync(coverPath) && fs.statSync(coverPath).size > 500) {
+          imageUrls.push(coverPath);
+        }
+      } catch (probeErr: any) {
+        console.warn("⚠️ [Marketing Bridge] No se pudo extraer duración/portada del MP4:", probeErr?.message || probeErr);
+      }
+
+      const cleanBaseName = (input.filename || path.basename(input.videoPath))
+        .replace(/\.(mp4|mov|webm)$/i, "")
+        .replace(/[_-]+/g, " ")
+        .trim();
+      const cleanCustomCopy = (input.customCopy || "").trim();
+      const title =
+        (input.title || "").trim() ||
+        (cleanCustomCopy && cleanCustomCopy.length <= 75 ? cleanCustomCopy : "") ||
+        (cleanBaseName && !/^motion last \d+/i.test(cleanBaseName) ? cleanBaseName : "") ||
+        "Vídeo Silvania AI";
+      const topic = (input.topic || cleanCustomCopy || title).trim();
+
+      const brandBundle = await brandDriveAssets.loadBrandContextAndAssets(input.userId, topic, 0);
+      let socialContent: NonNullable<MarketingDraft["socialContent"]>;
+      try {
+        if (cleanCustomCopy) {
+          const explicitTags = cleanCustomCopy.match(/#[a-zA-Z0-9_áéíóúñÁÉÍÓÚÑ]+/g);
+          socialContent = {
+            title,
+            copy: cleanCustomCopy,
+            hashtags:
+              explicitTags && explicitTags.length > 0
+                ? explicitTags
+                : ["#SilvaniaAI", "#InteligenciaArtificial", "#Productividad"],
+            imagePrompt: "",
+            callToAction: "Pruébalo en silvania.ai | Bot: t.me/Silvania_Core_Agent_Bot",
+            platform: "generic",
+          };
+        } else {
+          const copySeed = input.narrationScript
+            ? `${topic}\n\nResumen del audio del vídeo: ${input.narrationScript.slice(0, 500)}`
+            : topic;
+          const generated = await scriptWriter.generateSocialPost(
+            copySeed,
+            "Difusión de vídeo ya renderizado en multired",
+            "generic",
+            brandBundle.brandRulesText
+          );
+          socialContent = generated.data;
+        }
+      } catch {
+        socialContent = {
+          title,
+          copy: cleanCustomCopy || input.narrationScript?.slice(0, 600) || topic,
+          hashtags: ["#SilvaniaAI", "#Productividad", "#IA"],
+          imagePrompt: "",
+          callToAction: "Pruébalo en silvania.ai | Bot: t.me/Silvania_Core_Agent_Bot",
+          platform: "generic",
+        };
+      } finally {
+        brandBundle.cleanup();
+      }
+
+      const builtScenes =
+        input.scenes && input.scenes.length > 0
+          ? input.scenes.map((sc, idx) => ({
+              sceneNumber: idx + 1,
+              timestamp: `Escena ${idx + 1}`,
+              visualPrompt: "Motion Graphics 2D corporativo ya renderizado",
+              narration: sc.narration || sc.subtitle || sc.title,
+              onScreenText: sc.title,
+            }))
+          : [
+              {
+                sceneNumber: 1,
+                timestamp: `00:00 - ${Math.max(5, Math.round(realDurationSeconds || 30))}s`,
+                visualPrompt: "Vídeo MP4 externo / Motion Graphics ya renderizado",
+                narration: socialContent.copy,
+                onScreenText: title,
+              },
+            ];
+
+      const videoScript: NonNullable<MarketingDraft["videoScript"]> = {
+        title: socialContent.title || title,
+        hook: cleanCustomCopy || input.narrationScript?.split(/[.!?]/)[0] || topic,
+        description: `${socialContent.copy}${input.driveLink ? `\n\n☁️ Drive: ${input.driveLink}` : ""}`,
+        tags: socialContent.hashtags,
+        scenes: builtScenes,
+        totalEstimatedDurationSeconds: Math.max(5, Math.round(realDurationSeconds || 30)),
+      };
+
+      const format = input.aspectRatio === "9:16" ? "youtube_short" : "youtube_long";
+      const now = new Date().toISOString();
+      const draft: MarketingDraft = {
+        id: draftId,
+        userId: input.userId,
+        topic,
+        format,
+        status: "pending_review",
+        socialContent,
+        videoScript,
+        imageUrls,
+        audioUrls: [],
+        targetChannels: ["telegram_channel", "youtube", "linkedin", "x", "facebook", "instagram"],
+        voiceProvider: input.narrationScript ? "edge-motion" : "video-externo",
+        imageProvider: "motion-mp4-directo",
+        llmModel: "hitl-bridge",
+        videoPath: draftVideoPath,
+        videoUrl: input.driveLink,
+        sceneImageCount: builtScenes.length,
+        distinctImageCount: builtScenes.length,
+        realDurationSeconds: realDurationSeconds || undefined,
+        visualEffectsSummary: "MP4 enviado directo a HITL (sin re-renderizado)",
+        feedbackNote: cleanCustomCopy ? `custom_copy:${cleanCustomCopy.slice(0, 400)}` : undefined,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      marketingDb.saveDraft(draft);
+
+      const targetBot = input.bot || registeredMarketingBot;
+      let sentToTelegram = false;
+      if (targetBot) {
+        await telegramReview.sendReviewCard(targetBot, draft);
+        sentToTelegram = true;
+      }
+
+      return { ok: true, draft, sentToTelegram };
+    } catch (err: any) {
+      console.error("❌ [Marketing Bridge] Error en createDraftFromExternalVideo:", err?.message || err);
+      return {
+        ok: false,
+        sentToTelegram: false,
+        errorCode: "INTERNAL_ERROR",
+        error: err?.message || "Error interno preparando el borrador HITL",
+      };
+    }
+  },
+
+  /**
    * Obtiene el último borrador del usuario para consultar estado con /marketing status.
    */
   getLastDraft(userId: number): MarketingDraft | null {
@@ -642,3 +829,36 @@ export const marketingManager = {
     return drafts.length > 0 ? drafts[0] : null;
   },
 };
+
+export interface ExternalVideoDraftInput {
+  userId: number;
+  videoPath: string;
+  filename?: string;
+  title?: string;
+  topic?: string;
+  customCopy?: string;
+  aspectRatio?: "16:9" | "9:16";
+  durationSeconds?: number;
+  driveLink?: string;
+  narrationScript?: string;
+  scenes?: Array<{ title: string; subtitle?: string; narration?: string }>;
+  bot?: Bot;
+}
+
+export interface ExternalVideoDraftResult {
+  ok: boolean;
+  draft?: MarketingDraft;
+  sentToTelegram: boolean;
+  error?: string;
+  errorCode?: "MARKETING_NOT_ENABLED" | "VIDEO_NOT_FOUND" | "INTERNAL_ERROR";
+}
+
+let registeredMarketingBot: Bot | null = null;
+
+export function registerMarketingBot(botInstance: Bot): void {
+  registeredMarketingBot = botInstance;
+}
+
+export function getRegisteredMarketingBot(): Bot | null {
+  return registeredMarketingBot;
+}

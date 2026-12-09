@@ -79,6 +79,9 @@ export const telegramReview = {
       const whatsappCopyBlock = draft.format === "whatsapp_video" && draft.videoScript.description
         ? `\n\n💬 *Texto persuasivo listo para WhatsApp:*\n${draft.videoScript.description}`
         : "";
+      const socialCopyPreview = draft.format !== "whatsapp_video" && draft.socialContent?.copy
+        ? `\n\n📝 *Copy propuesto para redes:*\n${draft.socialContent.copy.slice(0, 320)}${draft.socialContent.copy.length > 320 ? "..." : ""}`
+        : "";
       summaryText =
         `🎬 *GUION DE VIDEO (${formatLabel})*\n\n` +
         `📌 *Título:* ${draft.videoScript.title}\n` +
@@ -90,6 +93,7 @@ export const telegramReview = {
         brandDriveLine +
         `\n\n` +
         `🎣 *Hook:* "${draft.videoScript.hook}"` +
+        socialCopyPreview +
         whatsappCopyBlock +
         techFooter;
     } else {

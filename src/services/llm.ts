@@ -1280,6 +1280,43 @@ export const llmService = {
 
     ];
 
+    if (userCaps?.modules.marketing) {
+      tools.push({
+        type: "function",
+        function: {
+          name: "send_video_to_marketing_hitl",
+          description:
+            "Envía un vídeo MP4 ya renderizado con create_motion_summary_video (o un MP4 en Drive mediante drive_file_id) directamente a Silvania Marketing Studio en modo Human-in-the-Loop (HITL) SIN re-renderizar el vídeo, generando la tarjeta interactiva de revisión en Telegram con botón '🚀 Aprobar y Publicar', vista previa y textos para redes sociales. NUNCA auto-publica ni digas que ya está publicado: tras llamarla indica al usuario que pulse '🚀 Aprobar y Publicar' en Telegram.",
+          parameters: {
+            type: "object",
+            properties: {
+              title: {
+                type: "string",
+                description: "Título opcional para el vídeo en YouTube y cabecera de los posts."
+              },
+              topic: {
+                type: "string",
+                description: "Tema o ángulo opcional para redactar los copys si no se proporciona custom_text."
+              },
+              custom_text: {
+                type: "string",
+                description: "Texto o copy personalizado que el usuario quiere publicar acompañando al vídeo en redes sociales."
+              },
+              drive_file_id: {
+                type: "string",
+                description: "ID opcional de archivo .mp4 en Google Drive (si se omite, toma automáticamente el último vídeo Motion generado para este usuario)."
+              },
+              aspect_ratio: {
+                type: "string",
+                enum: ["16:9", "9:16"],
+                description: "Orientación del vídeo (16:9 horizontal por defecto o 9:16 vertical para Shorts/Reels/TikTok)."
+              }
+            }
+          }
+        }
+      });
+    }
+
     if (userIsBeta) {
       tools.push(
         {

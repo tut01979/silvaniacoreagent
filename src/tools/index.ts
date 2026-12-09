@@ -5,7 +5,8 @@ import { checkMaliciousPattern, handleSecurityAlert } from "../services/security
 import { config } from "../config/config.js";
 import { driveList, driveSearch, driveMkdir, driveMove, driveUpload, driveRemove, driveReadFile, resolveOrCreateParentId } from "./drive.js";
 import { createDocumentTool, createPresentationTool, convertOrEditDriveDocumentTool } from "./documents.js";
-import { createMotionSummaryVideoTool } from "./motionVideo.js";
+import { createMotionSummaryVideoTool, getLastMotionVideoForUser } from "./motionVideo.js";
+import { classifyWorkload } from "../services/capacityManager.js";
 import { calendarList, calendarCreate, calendarDelete, calendarUpdate, calendarFindFreeSlots } from "./calendar.js";
 import { userContextStore } from "../services/context.js";
 import { sheetsList, sheetsCreate, sheetsRead, sheetsWrite, sheetsAppend, sheetsCreateInvoice, sheetsCreateBudget } from "./sheets.js";
@@ -1016,6 +1017,128 @@ export const tools = {
       return `✅ Fichas actualizadas (${detail}). Plan: ${caps.planLabel} · Rol activo: ${res.profile.role}${res.profile.customRoleLabel ? ` (${res.profile.customRoleLabel})` : ""} · Onboarding: ${res.profile.onboardingStage}.${blockedMsg}`;
     } catch (err: any) {
       return `❌ Error actualizando perfil de trabajo: ${err.message}`;
+    }
+  },
+
+  send_video_to_marketing_hitl: async (params: {
+    userId?: number;
+    title?: string;
+    topic?: string;
+    custom_text?: string;
+    drive_file_id?: string;
+    aspect_ratio?: "16:9" | "9:16";
+  }) => {
+    const uid = Number(params.userId || 0);
+    if (!uid) {
+      return "❌ No se pudo identificar tu usuario para enviar el vídeo a Marketing Studio.";
+    }
+    const caps = await resolveUserCapabilities(uid);
+    if (!caps.modules.marketing) {
+      return "🔒 Silvania Marketing Studio (HITL) requiere el plan Suite Completo o permisos de administrador. Escribe /plan para ver los niveles.";
+    }
+
+    let videoPath = "";
+    let filename = "";
+    let resolvedTitle = params.title?.trim() || "";
+    const resolvedTopic = params.topic?.trim() || "";
+    let aspectRatio: "16:9" | "9:16" = params.aspect_ratio === "9:16" ? "9:16" : "16:9";
+    let durationSeconds: number | undefined;
+    let driveLink: string | undefined;
+    let narrationScript: string | undefined;
+    let scenes: Array<{ title: string; subtitle?: string; narration?: string }> | undefined;
+    let tempDownloadPath = "";
+
+    try {
+      const explicitFileId = (params.drive_file_id || "").trim();
+      const lastMotion = getLastMotionVideoForUser(uid);
+
+      if (!explicitFileId && lastMotion) {
+        if (lastMotion.filePath && fs.existsSync(lastMotion.filePath)) {
+          videoPath = lastMotion.filePath;
+        } else if (lastMotion.driveFileId) {
+          const tmpDir = path.join(process.cwd(), "temp");
+          if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
+          tempDownloadPath = path.join(tmpDir, `mkt_dl_${uid}_${Date.now()}.mp4`);
+          await runGog(`drive download ${lastMotion.driveFileId} --out="${tempDownloadPath}"`, uid);
+          if (fs.existsSync(tempDownloadPath)) {
+            videoPath = tempDownloadPath;
+          }
+        }
+        filename = lastMotion.filename || filename;
+        resolvedTitle = resolvedTitle || lastMotion.title;
+        aspectRatio = params.aspect_ratio || lastMotion.aspectRatio || "16:9";
+        durationSeconds = lastMotion.durationSeconds;
+        driveLink = lastMotion.driveLink;
+        narrationScript = lastMotion.narrationScript;
+        scenes = lastMotion.scenes;
+      } else if (explicitFileId) {
+        const metaRaw = await runGog(`drive get ${explicitFileId} --json`, uid);
+        const meta = JSON.parse(metaRaw);
+        const name = meta.name || meta.file?.name || `video_${explicitFileId}.mp4`;
+        const mime = meta.mimeType || meta.file?.mimeType || "";
+        const isVideo = /video\//i.test(mime) || /\.(mp4|mov|webm)$/i.test(name);
+        if (!isVideo) {
+          return `⚠️ El archivo "${name}" (${mime || "no es vídeo"}) no es un archivo MP4. Para publicar una presentación (.pptx / Google Slides) en redes, genera primero un vídeo resumen con create_motion_summary_video o reenvía el .mp4 en Telegram.`;
+        }
+        const dlCheck = classifyWorkload({
+          kind: "document",
+          fileName: name,
+          fileSizeBytes: Number(meta.size || meta.file?.size || 0),
+        });
+        if (!dlCheck.allowVisionOrLlm) {
+          return `⚠️ ${dlCheck.userMessage}`;
+        }
+        const tmpDir = path.join(process.cwd(), "temp");
+        if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
+        tempDownloadPath = path.join(tmpDir, `mkt_dl_${uid}_${Date.now()}${path.extname(name) || ".mp4"}`);
+        await runGog(`drive download ${explicitFileId} --out="${tempDownloadPath}"`, uid);
+        if (fs.existsSync(tempDownloadPath)) {
+          videoPath = tempDownloadPath;
+          filename = name;
+          driveLink = generateDriveLink(explicitFileId);
+        }
+      }
+
+      if (!videoPath || !fs.existsSync(videoPath)) {
+        return "⚠️ No encontré ningún vídeo Motion reciente en tu sesión ni ningún MP4 indicado. Reenvíame el vídeo .mp4 en Telegram con el texto `/marketing publicar [tu copy]` o pídeme generar primero un vídeo Motion.";
+      }
+
+      const { marketingManager } = await import("../marketing/manager.js");
+      const bridgeRes = await marketingManager.createDraftFromExternalVideo({
+        userId: uid,
+        videoPath,
+        filename,
+        title: resolvedTitle || undefined,
+        topic: resolvedTopic || undefined,
+        customCopy: params.custom_text?.trim() || undefined,
+        aspectRatio,
+        durationSeconds,
+        driveLink,
+        narrationScript,
+        scenes,
+      });
+
+      if (!bridgeRes.ok || !bridgeRes.draft) {
+        return `❌ No se pudo preparar el borrador en Marketing Studio: ${bridgeRes.error || "error desconocido"}`;
+      }
+
+      const draft = bridgeRes.draft;
+      const copySnippet = draft.socialContent?.copy
+        ? `\n📝 **Copy propuesto para redes:** ${draft.socialContent.copy.slice(0, 220)}${draft.socialContent.copy.length > 220 ? "..." : ""}`
+        : "";
+      return (
+        `✅ **Vídeo enviado a Silvania Marketing Studio (Human-in-the-Loop)**\n` +
+        `• ID borrador: \`#${draft.id.slice(0, 8)}\` (estado: \`${draft.status}\` — aún NO publicado)\n` +
+        `• Título: **${draft.videoScript?.title || resolvedTitle || "Vídeo Silvania"}**${copySnippet}\n` +
+        `${bridgeRes.sentToTelegram ? "📲 Te he enviado la tarjeta HITL interactiva en Telegram." : "📋 Borrador registrado en cola HITL."}\n` +
+        `👉 **Paso siguiente obligatorio:** Pulsa **"🚀 Aprobar y Publicar"** (o **"📦 Pack Multirredes"**) en Telegram para publicarlo en las redes.`
+      );
+    } catch (err: any) {
+      return `❌ Error enviando el vídeo a Marketing Studio: ${err?.message || err}`;
+    } finally {
+      if (tempDownloadPath && fs.existsSync(tempDownloadPath)) {
+        try { fs.unlinkSync(tempDownloadPath); } catch {}
+      }
     }
   }
 };

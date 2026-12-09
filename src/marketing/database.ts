@@ -124,6 +124,11 @@ export const marketingDb = {
     return true;
   },
 
+  deleteDraft(id: string): void {
+    const stmt = prepareCached("DELETE FROM marketing_drafts WHERE id = ?");
+    stmt.run(id);
+  },
+
   syncVisualAssets(
     assets: Array<{ id: string; product: string; category: string; relPath: string }>
   ): void {

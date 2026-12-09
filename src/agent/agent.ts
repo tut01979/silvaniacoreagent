@@ -307,6 +307,83 @@ export function getMadridRelativeCalendar(baseDate: Date = new Date()): { calend
   return { calendarText, offsetStr, todayIso, nowStr };
 }
 
+/**
+ * Clasifica si un turno requiere exponer herramientas al LLM (evita que confirmaciones
+ * como "si por favor" caigan al fast-path sin herramientas y alucinen ejecuciones).
+ */
+export function classifyRequiresTools(
+  userMessage: string,
+  userHistory: Array<{ role?: string; content?: string }>,
+  isAwaitingSearch: boolean = false
+): { requiresTools: boolean; forcedReason?: string } {
+  const baseToolsRegex = /crea|crear|agendar|apunta|apuntar|anota|anotar|lista|listar|busca|buscar|envia|envía|envias|envías|manda|mandar|lee|leer|open|genera|generar|sube|subir|mueve|mover|borra|borrar|investiga|investigar|resume|resumir|transcribe|transcribir|factura|presupuesto|presupuestos|proforma|proformas|cotizacion|cotizaciones|plantilla|rectifica|rectificar|modifica|modificar|cambia|cambiar|actualiza|actualizar|edita|editar|corrige|corregir|añade|añadir|anade|anadir|agrega|agregar|quita|quitar|rellena|rellenar|evento|correo|\bmail\b|email|gmail|mensaje|recibido|bandeja|drive|carpeta|archivo|subir|descargar|mkdir|calendar|calendario|cita|reunion|reunión|agenda|programar|youtube|video|transcripcion|transcripción|sheets|excel|hoja|celda|fila|columna|campos|web_search|read_url|noticia|noticias|memoria|historial|resumen|recordar|recuerdas|ayer|hablamos|primera|conversacion|conversación|dijiste|dije|skill|skills|habilidad|habilidades|entra|entrar|visita|visitar|accede|acceder|mira|mirar|consulta|consultar|url|urls|web|sitio|pagina|página|portal|internet|link|enlace|silvania|sylvania|https?:\/\/|[a-zA-Z0-9-]+\.(ai|com|es|org|net|io|co|dev|app)\b/i;
+
+  const antiFastPathRegex = /factura|facturas|invoice|iva|investig|protocolo|empresa|paleplast|maps|correo|gmail|drive|list|enlace|intent|ejecut|autoriz|gmail_list|drive_list|read_url|web_search|whatsapp|wasap|wsp|unipile|vincular|conectar|\bqr\b|hueco|huecos|disponibilidad|disponible|libre|libres|me dedico|mi negocio|mi objetivo|cliente ideal|p[uú]blico objetivo|tono preferido|objetivo principal|modo\s+(ejecutivo|marketing|soporte|investigador)|rol\s+(ejecutivo|marketing|soporte|investigador)|firma|slogan|lema|redes sociales|instagram|linkedin|propuesta de valor|icp|objeci[oó]n|objeciones|excluir|exclusiones|\bcta\b|remitente|personaliz|configur|setter|marketing|ficha|perfil|mi nombre es|me llamo|prefiero tono|\bprompt\b|prompts|instrucciones|carpeta|recargar|cargar config|\bleads?\b|\bcrm\b|\bobservaciones\b|\bguion\b|en\s+voz\s+alta|l[eé]e(?:me|lo|la)?|respuesta\s+anterior|publica|publicar|\bshort\b|campa[ñn]a|sitio\s+web|difund|programar|redes|añade texto|anade texto|ponle texto|pon texto|cop[yi]/i;
+
+  const hasDriveFileId = /\b[a-zA-Z0-9_-]{25,65}\b/.test(userMessage);
+  const isDocOrFile = /\b(pdf|documento|documentos|doc|docx|word|gdoc|md|markdown|archivo|archivos|analiza|analizar|analisis|análisis|analyze|adjunto|adjuntos|pptx|ppt|powerpoint|presentaci[oó]n|presentaciones|diapositivas|slides|informe|propuesta|contrato|sentencia|convierte|convertir|convertirlo|edita|editar|imagen|im[aá]genes|foto|fotos|ticket|recibo|albar[aá]n|v[ií]deo|video|motion|mp4)\b/i.test(userMessage);
+
+  if (baseToolsRegex.test(userMessage) || antiFastPathRegex.test(userMessage) || hasDriveFileId || isDocOrFile) {
+    return { requiresTools: true };
+  }
+
+  const cleanMsg = userMessage.toLowerCase().trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const isOrdinalOrSelectionFollowUp =
+    /^(?:(?:el|la|los|las)\s+)?(?:primer[oa]?|segund[oa]?|tercer[oa]?|cuart[oa]?|quint[oa]?|sext[oa]?|septim[oa]?|octav[oa]?|noven[oa]?|decim[oa]?|ultim[oa]?|anterior|siguiente|mismo|misma|ese|esa|eso|este|esta|esto|\d{1,2})\s*\??$/i.test(
+      cleanMsg
+    ) ||
+    (cleanMsg.length < 40 &&
+      /\b(?:el\s+primer[oa]?|la\s+primer[oa]?|el\s+segund[oa]?|el\s+tercer[oa]?|el\s+ultim[oa]?|el\s+\d{1,2}|numero\s+\d{1,2}|de\s+ahi|ese\s+mismo)\b/i.test(
+        cleanMsg
+      )) ||
+    (cleanMsg.length < 55 &&
+      /^(?:pero\s+con|con\s+(?:el|la|todo)|mas\s+(?:completo|detallado|largo)|y\s+(?:con|en)|ahora\s+con|sin\s+recortar)/i.test(
+        cleanMsg
+      ));
+
+  const isConfirmationOrImperative =
+    isOrdinalOrSelectionFollowUp ||
+    /^(?:ok|okay|si|claro|por supuesto|vale|venga|perfecto|genial|de acuerdo|hecho|procede|adelante|dale|continua|continuar|sigue|prosigue|listo|termina|completa|hazlo|guardalo|crealo|mandalo|envialo|publicalo|genera el enlace|intentalo|otra vez|vuelve|ejecutalo|por favor|que ha pasado\??|que paso\??|como que no\??)(?:[,\s.!]+(?:por\s+favor|gracias|ya|ahora|mismo))*$/i.test(
+      cleanMsg
+    ) ||
+    (cleanMsg.length < 48 &&
+      /\b(ok|okay|si|claro|vale|procede|adelante|continua|continuar|sigue|prosigue|dale|termina|completa|hazlo|guardalo|crealo|mandalo|envialo|publicalo|genera|intentalo|otra vez|vuelve|ejecutalo|por favor|por supuesto|de acuerdo)\b/i.test(
+        cleanMsg
+      ));
+
+  if (isConfirmationOrImperative) {
+    const hadToolActivity = userHistory.some((msg) =>
+      /gmail|drive|correo|bandeja|remitente|investig|prospecci|clinic|sheet|tabla|web_search|read_url|empresa|archivo|carpeta|lista|enlace|busqueda|búsqueda|evento|calendario|cita|lead|presupuesto|factura|pptx|slides|powerpoint|mp4|video|motion|marketing|borrador|hitl|redes|guion|campa[ñn]a|documento|pdf|(?:^|\n)\s*1[\.\)\]]\s+|limite de iteraciones|límite de iteraciones/i.test(
+        msg.content || ""
+      )
+    );
+    const lastAssistantMsg = [...userHistory].reverse().find((msg) => msg.role === "assistant");
+    const lastContent = (lastAssistantMsg?.content || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const indicatesAction =
+      Boolean(lastContent) &&
+      (/voy a|procedo|guardar|crear|buscar|enviar|generar|continu|siguiente|un momento|espera|cual de ellos|alguno de ellos|quieres que|deseas que|prefieres que|te gustaria|confirma|confirmas|publica|marketing|program|borrador|hitl|mando|envio|preparo|limite de iteraciones|lo hago|lo paso/.test(
+        lastContent
+      ) ||
+        /\?\s*$/.test(lastContent.trim()));
+
+    if (hadToolActivity || indicatesAction) {
+      return {
+        requiresTools: true,
+        forcedReason: `Reintento u orden continuada detectada ("${userMessage}")`,
+      };
+    }
+  }
+
+  if (isAwaitingSearch) {
+    return {
+      requiresTools: true,
+      forcedReason: "A la espera de respuesta de búsqueda previa",
+    };
+  }
+
+  return { requiresTools: false };
+}
+
 export async function runAgent(
   userId: number,
   userMessage: string,
@@ -674,7 +751,7 @@ ${marketingContextBlock}
   * **CARGA DE CONFIGURACIONES Y PROMPTS PERSONALIZADOS:** si el usuario quiere cargarte instrucciones fijas, un prompt permanente o una configuración de comportamiento (o pregunta dónde subir un archivo), guárdalo en la carpeta Drive correspondiente (\`silvania/prompts/\` para prompts con \`drive_create_text_file\`, o las fichas \`silvania/negocio/\`, \`silvania/coreagent/\`, y \`silvania/setter/\` / \`silvania/marketing/\` si están activas), indícale exactamente en qué carpeta va en Drive y pídele que **ejecute \`/start\` de nuevo para recargar y activar la configuración**.
   * Si el usuario trae directamente una tarea ("crea evento...", "factura..."), ejecuta de inmediato la herramienta correspondiente sin soltar presentaciones.
 - SEPARACIÓN ESTRICTA DE PRODUCTOS SILVANIA:
-  1. NO ERES MARKETING STUDIO NI PUBLICAS EN REDES: Silvania cuenta con **Silvania Marketing Studio** como producto independiente actualmente en **acceso anticipado** (no abierto al público general) para creación de contenidos y difusión multicanal con flujo HITL (Human-in-the-Loop, aprobación humana previa). NO redactes ni inventes campañas de agencia dentro de CoreAgent ni afirmes jamás que has publicado, programado o enviado un vídeo/short/post a LinkedIn, X/Twitter, Instagram, Facebook o canales de difusión: CoreAgent NO tiene herramienta de publicación social directa. Si el dueño/admin pide publicar o revisar redes, dile con transparencia que use \`/marketing\` (y apruebe en la tarjeta HITL de Telegram).
+  1. NO ERES MARKETING STUDIO NI AUTO-PUBLICAS EN REDES SIN APROBACIÓN HITL: Silvania cuenta con **Silvania Marketing Studio** para creación de contenidos y difusión multicanal con supervisión humana obligatoria (Human-in-the-Loop). **CoreAgent NUNCA auto-publica ni programa posts directamente en texto**: NUNCA afirmes que has publicado, activado una campaña o programado publicaciones en LinkedIn, X/Twitter, Instagram, Facebook, YouTube o canales de difusión. Si tienes disponible la herramienta \`send_video_to_marketing_hitl\` (usuarios con Marketing activo) y el usuario pide mandar un vídeo Motion o MP4 reciente a Marketing / redes (o añadirle textos y confirma con "sí, por favor"), llámala pasando \`custom_text\` con el texto/enfoque pedido para enviarle el borrador MP4 + textos a su tarjeta HITL en Telegram (donde **él debe pulsar "🚀 Aprobar y Publicar"**). Si el usuario pide publicar una presentación \`.pptx\` o Google Slides en redes, aclara con transparencia que las redes requieren MP4 (o crea primero un vídeo resumen con \`create_motion_summary_video\`) antes de pasarlo a Marketing HITL; y si no tiene Marketing activo, remítele a \`/plan\` o \`/marketing\`.
   2. NUNCA ERES EVA NI ADOPTAS SU PERSONALIDAD: Silvania cuenta con **Eva** (https://silvania.ai/eva) como entrenadora de voz y logopedia interactiva en el navegador para niños y familias, con estricta privacidad y 0 scopes de Google, actualmente **en el laboratorio (sin apertura general)**. En Telegram (CoreAgent) está ESTRICTAMENTE PROHIBIDO adoptar la personalidad de Eva ("Soy Eva... La Granja", animales, fonemas, etc.) o iniciar mundos y ejercicios de logopedia. Si el usuario te habla de Eva o ejercicios infantiles en Telegram, responde únicamente con la explicación institucional breve de qué es Eva (en laboratorio), su política de privacidad (0 scopes de Google) y los enlaces https://silvania.ai/eva y https://silvania.ai/eva-landing. El roleplay de Eva vive exclusivamente en la web /eva.
   3. VERTICALES (EJ. TALLER MECÁNICO, ASESORÍA): Las verticales son capas de prompts, flujos y skills especializadas instaladas SOBRE CoreAgent en silvania/skills/. No son bots separados ni cambian tu identidad base ejecutiva ni duplican OAuth.
 - VISIÓN SILVANIA, CONVERSACIÓN NATURAL E INVITACIONES (SIN SPAM):
@@ -1146,69 +1223,26 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
     }
 
     if (tasks.length <= 1) {
-      // Usar chat sin herramientas si la consulta no menciona palabras clave de herramientas, búsqueda, navegación o memoria
-      let requiresTools = /crea|crear|agendar|apunta|apuntar|anota|anotar|lista|listar|busca|buscar|envia|envía|envias|envías|manda|mandar|lee|leer|open|genera|generar|sube|subir|mueve|mover|borra|borrar|investiga|investigar|resume|resumir|transcribe|transcribir|factura|presupuesto|presupuestos|proforma|proformas|cotizacion|cotizaciones|plantilla|rectifica|rectificar|modifica|modificar|cambia|cambiar|actualiza|actualizar|edita|editar|corrige|corregir|añade|añadir|anade|anadir|agrega|agregar|quita|quitar|rellena|rellenar|evento|correo|\bmail\b|email|gmail|mensaje|recibido|bandeja|drive|carpeta|archivo|subir|descargar|mkdir|calendar|calendario|cita|reunion|reunión|agenda|programar|youtube|video|transcripcion|transcripción|sheets|excel|hoja|celda|fila|columna|campos|web_search|read_url|noticia|noticias|memoria|historial|resumen|recordar|recuerdas|ayer|hablamos|primera|conversacion|conversación|dijiste|dije|skill|skills|habilidad|habilidades|entra|entrar|visita|visitar|accede|acceder|mira|mirar|consulta|consultar|url|urls|web|sitio|pagina|página|portal|internet|link|enlace|silvania|sylvania|https?:\/\/|[a-zA-Z0-9-]+\.(ai|com|es|org|net|io|co|dev|app)\b/i.test(userMessage);
-
-      // Anti-fast-path regex para garantizar acceso a herramientas en investigación, enlaces, huecos libres, perfil/roles, prompts, personalización y Google
-      const antiFastPathRegex = /factura|facturas|invoice|iva|investig|protocolo|empresa|paleplast|maps|correo|gmail|drive|list|enlace|intent|ejecut|autoriz|gmail_list|drive_list|read_url|web_search|whatsapp|wasap|wsp|unipile|vincular|conectar|\bqr\b|hueco|huecos|disponibilidad|disponible|libre|libres|me dedico|mi negocio|mi objetivo|cliente ideal|p[uú]blico objetivo|tono preferido|objetivo principal|modo\s+(ejecutivo|marketing|soporte|investigador)|rol\s+(ejecutivo|marketing|soporte|investigador)|firma|slogan|lema|redes sociales|instagram|linkedin|propuesta de valor|icp|objeci[oó]n|objeciones|excluir|exclusiones|\bcta\b|remitente|personaliz|configur|setter|marketing|ficha|perfil|mi nombre es|me llamo|prefiero tono|\bprompt\b|prompts|instrucciones|carpeta|recargar|cargar config|\bleads?\b|\bcrm\b|\bobservaciones\b|\bguion\b|en\s+voz\s+alta|l[eé]e(?:me|lo|la)?|respuesta\s+anterior|publica|publicar|\bshort\b|campa[ñn]a|sitio\s+web/i;
-      if (antiFastPathRegex.test(userMessage)) {
-        requiresTools = true;
-      }
-
-      // Detección de IDs de Google Drive (ej. 1lwnmyCvSwjvjpHtXlvNCFWohThg9VLaj) y operaciones con documentos / PDFs
-      const hasDriveFileId = /\b[a-zA-Z0-9_-]{25,65}\b/.test(userMessage);
-      const isDocOrFile = /\b(pdf|documento|documentos|doc|docx|word|gdoc|md|markdown|archivo|archivos|analiza|analizar|analisis|análisis|analyze|adjunto|adjuntos|pptx|ppt|powerpoint|presentaci[oó]n|presentaciones|diapositivas|slides|informe|propuesta|contrato|sentencia|convierte|convertir|convertirlo|edita|editar|imagen|im[aá]genes|foto|fotos|ticket|recibo|albar[aá]n|v[ií]deo|video|motion|mp4)\b/i.test(userMessage);
-      if (hasDriveFileId || isDocOrFile) {
-        requiresTools = true;
-      }
-
-      // Heurística de UX ampliada: Si el mensaje del usuario es una confirmación, orden corta, ajuste de entrega previa
-      // ("el primero", "el 1", "pero con el guion completo", "en voz alta") o reintento y el historial muestra herramientas recientes, forzar requiresTools = true.
-      if (!requiresTools) {
-        const cleanMsg = userMessage.toLowerCase().trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-        const isOrdinalOrSelectionFollowUp =
-          /^(?:(?:el|la|los|las)\s+)?(?:primer[oa]?|segund[oa]?|tercer[oa]?|cuart[oa]?|quint[oa]?|sext[oa]?|septim[oa]?|octav[oa]?|noven[oa]?|decim[oa]?|ultim[oa]?|anterior|siguiente|mismo|misma|ese|esa|eso|este|esta|esto|\d{1,2})\s*\??$/i.test(
-            cleanMsg
-          ) ||
-          (cleanMsg.length < 40 &&
-            /\b(?:el\s+primer[oa]?|la\s+primer[oa]?|el\s+segund[oa]?|el\s+tercer[oa]?|el\s+ultim[oa]?|el\s+\d{1,2}|numero\s+\d{1,2}|de\s+ahi|ese\s+mismo)\b/i.test(
-              cleanMsg
-            )) ||
-          (cleanMsg.length < 55 &&
-            /^(?:pero\s+con|con\s+(?:el|la|todo)|mas\s+(?:completo|detallado|largo)|y\s+(?:con|en)|ahora\s+con|sin\s+recortar)/i.test(
-              cleanMsg
-            ));
-        const isConfirmationOrImperative =
-          isOrdinalOrSelectionFollowUp ||
-          /^(ok|si|vale|procede|adelante|dale|continua|continuar|sigue|prosigue|listo|termina|completa|hazlo|guardalo|crealo|genera el enlace|intentalo|otra vez|vuelve|ejecutalo|que ha pasado\??|que paso\??|como que no\??)$/i.test(cleanMsg) ||
-          (cleanMsg.length < 35 && /(ok|procede|adelante|continua|continuar|sigue|prosigue|dale|termina|completa|hazlo|guardalo|crealo|genera|intentalo|otra vez|vuelve|ejecutalo)/i.test(cleanMsg));
-
-        if (isConfirmationOrImperative) {
-          const userHistory = await dbService.getHistory(userId, 6);
-          const hadToolActivity = userHistory.some(msg =>
-            /gmail|drive|correo|bandeja|remitente|investig|prospecci|clinic|sheet|tabla|web_search|read_url|empresa|archivo|carpeta|lista|enlace|busqueda|búsqueda|evento|calendario|cita|lead|presupuesto|factura|pptx|slides|powerpoint|mp4|video|guion|documento|pdf|(?:^|\n)\s*1[\.\)\]]\s+|limite de iteraciones|límite de iteraciones/i.test(msg.content || "")
-          );
-          const lastAssistantMsg = [...userHistory].reverse().find(msg => msg.role === "assistant");
-          const indicatesAction = lastAssistantMsg?.content &&
-            /voy a|procedo|guardar|crear|buscar|enviar|generar|continu|siguiente|un momento|espera|cual de ellos|alguno de ellos|quieres que lea|limite de iteraciones|límite de iteraciones/i.test(lastAssistantMsg.content);
-
-          if (hadToolActivity || indicatesAction) {
-            console.log(`ℹ️ [Agent] Reintento u orden continuada detectada ("${userMessage}"). Forzando requiresTools = true.`);
-            requiresTools = true;
-          }
-        }
-      }
-
-      // Si el bot estaba en medio de una búsqueda o proceso, forzar uso de herramientas para no abandonar la tarea
+      // Clasificar si requiere herramientas (incluye confirmaciones como "si por favor" sobre ofertas/tools previas)
+      const userHistory = await dbService.getHistory(userId, 6);
       const isAwaiting = await dbService.isAwaitingSearchResponse(userId).catch(() => false);
-      if (isAwaiting) {
-        console.log(`ℹ️ [Agent] A la espera de respuesta de búsqueda previa. Forzando uso de herramientas.`);
-        requiresTools = true;
+      const toolDecision = classifyRequiresTools(userMessage, userHistory, isAwaiting);
+      const requiresTools = toolDecision.requiresTools;
+      if (toolDecision.forcedReason) {
+        console.log(`ℹ️ [Agent] ${toolDecision.forcedReason}. Forzando requiresTools = true.`);
       }
 
       if (!requiresTools) {
         console.log(`⚡ [Agent] Optimizando latencia: consulta conversacional simple detectada. Ejecutando sin herramientas.`);
-        const responseText = await llmService.chatWithoutTools(history, targetModel);
+        const chatOnlyMessages = [
+          ...history,
+          {
+            role: "system",
+            content:
+              "REGLA ANTI-ALUCINACIÓN (MODO SIN HERRAMIENTAS): En este turno NO has ejecutado ninguna herramienta externa. ESTÁ TERMINANTEMENTE PROHIBIDO afirmar, insinuar o fingir que has enviado correos, agendado citas, guardado documentos, activado campañas, programado envíos o publicado en redes sociales. Si el usuario pide o confirma una acción ejecutiva, indícale honestamente que especifique la acción o use el comando/tarjeta HITL correspondiente.",
+          },
+        ];
+        const responseText = await llmService.chatWithoutTools(chatOnlyMessages, targetModel);
         const finalContent = filterFinalOutput(enforceHardLimit(sanitizeAlucinatedLinks(responseText || "No tengo una respuesta en este momento.", history)), history);
         await dbService.addMessage(userId, "assistant", finalContent);
         

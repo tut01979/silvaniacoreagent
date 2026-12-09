@@ -143,12 +143,14 @@ export const socialPublisher = {
 
     // 6. YouTube (Título SEO + Descripción con capítulos y enlaces cruzados)
     const ytTitle = draft.videoScript?.title || `${cleanTitle} | Silvania.ai`;
-    const ytDescription = 
-      `Descubre cómo Silvania CoreAgent optimiza tu trabajo diario con Google Workspace directamente desde Telegram.\n\n` +
-      `${crossLinksBlock}\n\n` +
-      `${cleanCopy}\n\n` +
-      `Capítulos:\n00:00 Introducción y problema\n00:15 Demostración y solución\n00:45 Conclusiones y llamada a la acción\n\n` +
-      `${tagsStr}`;
+    const isCustomExternalCopy = Boolean(draft.feedbackNote?.startsWith("custom_copy:"));
+    const ytDescription = isCustomExternalCopy
+      ? `${cleanCopy}\n\n${crossLinksBlock}\n\n${tagsStr}`
+      : `Descubre cómo Silvania CoreAgent optimiza tu trabajo diario con Google Workspace directamente desde Telegram.\n\n` +
+        `${crossLinksBlock}\n\n` +
+        `${cleanCopy}\n\n` +
+        `Capítulos:\n00:00 Introducción y problema\n00:15 Demostración y solución\n00:45 Conclusiones y llamada a la acción\n\n` +
+        `${tagsStr}`;
 
     // 7. WhatsApp (Texto persuasivo listo para reenviar junto al vídeo de 30s)
     const whatsappCopy =
