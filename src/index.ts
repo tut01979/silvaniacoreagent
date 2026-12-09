@@ -64,7 +64,10 @@ import {
 } from "./services/analytics.js";
 import {
   resolveUserCapabilities,
+  hasExecutiveToolsAccess,
   hasExternalChannelsAccess,
+  arePublicPricesVisible,
+  getPlanTierDisplayLabel,
   buildAuthOnboardingGuide,
   buildTelegramCommandsForCapabilities,
   SILVANIA_PLAN_TIERS,
@@ -142,17 +145,19 @@ async function notifyAdminPlanRequest(
 ): Promise<void> {
   const adminId = config.marketing?.adminIds?.[0] || 1572946817;
   const tier = SILVANIA_PLAN_TIERS[planKey];
+  const tierLabel = getPlanTierDisplayLabel(planKey);
+  const coreAdminLabel = getPlanTierDisplayLabel("coreagent");
   const kb = new InlineKeyboard()
-    .text(`✅ Activar ${tier.shortLabel}`, `admin_plan_on_${userId}_${planKey}`)
+    .text(`✅ Activar ${tierLabel}`, `admin_plan_on_${userId}_${planKey}`)
     .row()
-    .text("🔧 Activar CoreAgent (19€)", `admin_plan_on_${userId}_coreagent`)
+    .text(`🔧 Activar ${coreAdminLabel}`, `admin_plan_on_${userId}_coreagent`)
     .text("⛔ Desactivar", `admin_plan_off_${userId}`);
   try {
     await bot.api.sendMessage(
       adminId,
       `💳 Solicitud / Cambio de Plan (Modo Asistido)\n` +
         `• Usuario TG: ${userId}\n` +
-        `• Plan solicitado: ${tier.shortLabel}\n` +
+        `• Plan solicitado: ${tierLabel} (${tier.title})\n` +
         `• Origen: ${originLabel}\n\n` +
         `Pulsa un botón para activarlo o desconectarlo al instante:`,
       { reply_markup: kb, link_preview_options: { is_disabled: true } }
@@ -167,18 +172,23 @@ function renderAssistedActivationHtml(params: {
 }): string {
   const { baseUrl, userId, planKey } = params;
   const tier = SILVANIA_PLAN_TIERS[planKey];
+  const showPrices = arePublicPricesVisible();
+  const tierLabel = getPlanTierDisplayLabel(planKey, showPrices);
   const cleanBase = baseUrl.replace(/\/$/, "");
   const officialWa = String(process.env.SILVANIA_WHATSAPP_E164 || "34617524809").replace(/\D/g, "") || "34617524809";
-  const waMsg = encodeURIComponent(`Hola Silvania, acabo de solicitar activación manual del plan ${tier.shortLabel} (ID ${userId}).`);
+  const waMsg = encodeURIComponent(`Hola Silvania, acabo de solicitar activación manual del ${tierLabel} (ID ${userId}).`);
   const makeLink = (k: PaidPlanKey) => `${cleanBase}/checkout?userId=${userId}&plan=${k}`;
   const isChosen = (k: PaidPlanKey) => k === planKey;
+  const priceBlockHtml = showPrices
+    ? `<div class="price">${formatPriceEur(tier.priceEur, false)} €<span>/mes</span></div>`
+    : `<div class="badge" style="background: rgba(56,189,248,0.14); color: #38bdf8; border-color: rgba(56,189,248,0.32);">🚀 ACCESO ANTICIPADO · SIN TARIFA PÚBLICA</div>`;
 
   return `<!DOCTYPE html>
 <html lang="es">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Activación ${tier.shortLabel} — Silvania AI</title>
+    <title>Solicitud ${tierLabel} — Silvania AI</title>
     <style>
       body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0a0e17; color: #f3f4f6; margin: 0; padding: 24px; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
       .card { background: rgba(17, 24, 39, 0.9); border: 1px solid rgba(56,189,248,0.22); border-radius: 22px; padding: 34px 28px; max-width: 520px; width: 100%; box-shadow: 0 24px 60px rgba(0,0,0,0.5); }
@@ -199,22 +209,51 @@ function renderAssistedActivationHtml(params: {
     <div class="card">
       <div class="badge">🛡️ ACTIVACIÓN ASISTIDA · SIN COBRO AUTOMÁTICO</div>
       <h1>${tier.title}</h1>
-      <div class="price">${formatPriceEur(tier.priceEur, false)} €<span>/mes</span></div>
+      ${priceBlockHtml}
       <p class="desc">${tier.featuresSummary}</p>
       <div class="note">
         <strong>Solicitud registrada para tu cuenta (ID ${userId}).</strong><br>
-        Actualmente la pasarela automática está en modo de activación asistida (no se realiza ningún cargo en tarjeta). Ya hemos notificado al equipo de Silvania para habilitar tu plan manualmente en cuanto confirmemos contigo.
+        Actualmente estamos en fase de activación asistida (sin tarifas públicas ni cargos automáticos en tarjeta). Ya hemos notificado al equipo de Silvania para orientarte y habilitar tu acceso manualmente en cuanto confirmemos contigo.
       </div>
       <div class="plans">
-        <a class="pill ${isChosen("coreagent") ? "active" : ""}" href="${makeLink("coreagent")}">CoreAgent · 19€</a>
-        <a class="pill ${isChosen("pro_setter") ? "active" : ""}" href="${makeLink("pro_setter")}">Pro Negocio · 49,90€</a>
-        <a class="pill ${isChosen("suite") ? "active" : ""}" href="${makeLink("suite")}">Suite · 79€</a>
+        <a class="pill ${isChosen("coreagent") ? "active" : ""}" href="${makeLink("coreagent")}">${getPlanTierDisplayLabel("coreagent", showPrices)}</a>
+        <a class="pill ${isChosen("pro_setter") ? "active" : ""}" href="${makeLink("pro_setter")}">${getPlanTierDisplayLabel("pro_setter", showPrices)}</a>
+        <a class="pill ${isChosen("suite") ? "active" : ""}" href="${makeLink("suite")}">${getPlanTierDisplayLabel("suite", showPrices)}</a>
       </div>
       <a class="btn" href="https://wa.me/${officialWa}?text=${waMsg}">💬 Confirmar Activación por WhatsApp</a>
       <a class="btn-sec" href="https://t.me/${botUsername}">Volver al bot en Telegram (@${botUsername})</a>
     </div>
   </body>
 </html>`;
+}
+
+async function replyFreeOcrPaywall(ctx: any, userId: number, ocrLabel: string): Promise<void> {
+  const baseUrl = (PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
+  const coreUrl = buildPlanCheckoutUrl(baseUrl, userId, "coreagent");
+  const authUrl = getAuthUrl(userId);
+  const coreLabel = getPlanTierDisplayLabel("coreagent");
+  const kb = new InlineKeyboard();
+  let hasKbBtns = false;
+  if (authUrl && /^https:\/\//i.test(authUrl)) {
+    kb.url("🔐 Conectar Google (/auth · 7 días gratis)", authUrl).row();
+    hasKbBtns = true;
+  }
+  if (/^https:\/\//i.test(baseUrl)) {
+    kb.url(`💼 Solicitar ${coreLabel}`, coreUrl);
+    hasKbBtns = true;
+  }
+  const msg =
+    `🔒 **${ocrLabel} no incluido en Modo Gratuito**\n\n` +
+    `En el nivel **Free** puedes conversar conmigo libremente por texto o voz, pero analizar imágenes/PDFs con OCR y guardar en Google Drive se desbloquea al hacer \`/auth\` (7 días gratis en Básico / Oficina) o solicitar **${coreLabel}** (\`/plan\`).\n\n` +
+    `${authUrl ? `👉 Conectar Google (/auth): ${authUrl}\n` : ""}👉 Ver/Solicitar ${coreLabel}: ${coreUrl}`;
+  if (hasKbBtns) {
+    await ctx.reply(msg.replace(/\*\*/g, ""), {
+      reply_markup: kb,
+      link_preview_options: { is_disabled: true },
+    });
+    return;
+  }
+  await safeReply(ctx, msg);
 }
 
 async function replyChannelPaywall(
@@ -226,18 +265,21 @@ async function replyChannelPaywall(
   const baseUrl = (PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
   const proUrl = buildPlanCheckoutUrl(baseUrl, userId, "pro_setter");
   const live = isLiveCheckoutEnabled();
+  const showPrices = arePublicPricesVisible();
+  const proLabel = getPlanTierDisplayLabel("pro_setter", showPrices);
+  const suiteLabel = getPlanTierDisplayLabel("suite", showPrices);
   const actionLabel = live
-    ? "🚀 Activar Pro Negocio (49,90 €/mes)"
-    : "📝 Solicitar Pro Negocio (49,90 €/mes · sin cargo aún)";
+    ? `🚀 Activar ${proLabel}`
+    : `📝 Solicitar ${proLabel}`;
   const msgLines = [
-    `🔒 **Función incluida en Silvania Pro Negocio (49,90 €/mes) y Suite Agencia (79 €/mes)**`,
+    `🔒 **Función incluida en ${proLabel} y ${suiteLabel}**`,
     ``,
-    `El acceso a **${featureLabel}** se desbloquea desde **Pro Negocio (49,90 €/mes)** (que añade WhatsApp QR, WhatsApp Jefe, Script Web 24/7 con voz y Setter IA sobre tu CoreAgent).`,
+    `El acceso a **${featureLabel}** se desbloquea desde **${proLabel}** (que añade WhatsApp QR, WhatsApp Jefe, Script Web 24/7 con voz y Setter IA sobre tu CoreAgent Básico / Oficina).`,
     ...(extraHint ? [extraHint] : []),
     live
       ? `👉 Mejora tu plan aquí: ${proUrl}`
-      : `👉 Solicita aquí el alta manual (no salta cobro automático en pasarela por ahora): ${proUrl}`,
-    `ℹ️ Escribe \`/plan\` para comparar CoreAgent (19 €), Pro Negocio (49,90 €) y Suite (79 €).`,
+      : `👉 Solicita aquí el alta asistida (sin cobro automático todavía): ${proUrl}`,
+    `ℹ️ Escribe \`/plan\` para comparar todos los niveles disponibles.`,
   ];
   if (/^https:\/\//i.test(proUrl)) {
     const kb = new InlineKeyboard().url(actionLabel, proUrl);
@@ -258,6 +300,9 @@ async function sendPostAuthQuickActions(
   const baseUrl = checkoutUrl ? checkoutUrl.split("?")[0].replace(/\/checkout$/, "") : (PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
   const proUrl = buildPlanCheckoutUrl(baseUrl, userId, "pro_setter");
   const live = isLiveCheckoutEnabled();
+  const showPrices = arePublicPricesVisible();
+  const coreLabel = getPlanTierDisplayLabel("coreagent", showPrices);
+  const proLabel = getPlanTierDisplayLabel("pro_setter", showPrices);
 
   if (hasExternalChannelsAccess(caps)) {
     const kb = new InlineKeyboard()
@@ -274,13 +319,13 @@ async function sendPostAuthQuickActions(
 
   const isCorePaid = caps.planKey === "coreagent" && caps.billingStatus === "active";
   const statusHint = isCorePaid
-    ? `✅ Plan CoreAgent (19 €/mes) activo con Workspace, YouTube, OCR, Research y Voz.\n🔒 Si quieres añadir WhatsApp QR (/whatsapp), WhatsApp Jefe (/whatsapp jefe), Script Web 24/7 (/widget) y Setter IA, puedes ampliar a Pro Negocio (49,90 €/mes) o ver todos en /plan.`
-    : `💬 Ya puedes hablarme por texto o voz para llenar tu Drive y usar Workspace durante tu prueba.\n🔒 WhatsApp QR (/whatsapp), WhatsApp Jefe y Script Web (/widget) se activan en Pro Negocio (49,90 €/mes). Usa /plan para ver las opciones.`;
+    ? `✅ **${coreLabel}** activo con Workspace, YouTube, OCR, Research y Voz.\n🔒 Si quieres añadir WhatsApp QR (/whatsapp), WhatsApp Jefe (/whatsapp jefe), Script Web 24/7 (/widget) y Setter IA, puedes solicitar **${proLabel}** o ver todos los niveles en /plan.`
+    : `💬 Ya puedes hablarme por texto o voz para llenar tu Drive y usar Workspace durante tus **7 días de prueba gratuita**.\n🔒 WhatsApp QR (/whatsapp), WhatsApp Jefe y Script Web (/widget) forman parte de **${proLabel}**. Usa /plan para ver todos los niveles.`;
 
   if (/^https:\/\//i.test(proUrl)) {
     const btnText = live
-      ? "🚀 Ampliar a Pro Negocio (49,90 €/mes)"
-      : "🚀 Ver / Solicitar Pro Negocio (49,90 €/mes)";
+      ? `🚀 Ampliar a ${proLabel}`
+      : `🚀 Ver / Solicitar ${proLabel}`;
     const kb = new InlineKeyboard().url(btnText, proUrl);
     await bot.api.sendMessage(userId, statusHint, {
       reply_markup: kb,
@@ -288,7 +333,7 @@ async function sendPostAuthQuickActions(
     });
     return;
   }
-  await safeSendMessage(bot, userId, `${statusHint}\n👉 Enlace Pro Negocio (49,90 €/mes): ${proUrl}`);
+  await safeSendMessage(bot, userId, `${statusHint}\n👉 Enlace ${proLabel}: ${proUrl}`);
 }
 
 if (process.env.GOOGLE_CREDS_JSON) {
@@ -942,7 +987,7 @@ app.post("/stripe-webhook", express.raw({ type: "application/json" }), async (re
             await dbService.createOrUpdateSubscription(userId, "canceled", null, stripeSubscriptionId, null);
             trackEvent(ANALYTICS_EVENTS.SUBSCRIPTION_CANCELED, "stripe", userId, { stripeSubscriptionId });
             try {
-              await bot.api.sendMessage(userId, `⚠️ **Suscripción Cancelada**\n\nTu suscripción Premium ha sido cancelada. Tu cuenta se bloqueará al expirar el periodo en curso si no se reactiva.\n\nSi crees que esto es un error, por favor contacta con soporte.`);
+              await bot.api.sendMessage(userId, `⚠️ **Suscripción Cancelada**\n\nTu suscripción ha sido cancelada. Al expirar el periodo en curso tu cuenta pasará automáticamente al Modo Gratuito Conversacional (sin herramientas Workspace ni OCR) salvo que la reactives.\n\nSi crees que esto es un error, contacta con soporte.`);
             } catch (err: any) {
               console.error("❌ Error enviando alerta de cancelación a Telegram:", err.message);
             }
@@ -2910,6 +2955,7 @@ app.get("/auth/google/callback", rateLimiter(10, 60000), async (req: any, res: a
         try { fs.unlinkSync(tempTokenPath); } catch {}
       }
 
+      await dbService.activateTrialOnAuth(userId).catch(() => ({ started: false, trialEndsAt: "" }));
       const caps = await resolveUserCapabilities(userId);
       syncTelegramCommandMenuForUser(userId, caps).catch(() => {});
 
@@ -2950,6 +2996,7 @@ app.get("/auth/google/callback", rateLimiter(10, 60000), async (req: any, res: a
         </html>
       `);
     } else {
+      await dbService.activateTrialOnAuth(userId).catch(() => ({ started: false, trialEndsAt: "" }));
       const caps = await resolveUserCapabilities(userId);
       syncTelegramCommandMenuForUser(userId, caps).catch(() => {});
 
@@ -3276,28 +3323,33 @@ bot.use(async (ctx, next) => {
     return;
   }
 
-  // Permitir siempre comandos básicos: /start, /auth, /help, /plan, /clear y chequeo /metricas
+  // Permitir siempre comandos básicos + conversación natural en Modo Gratuito (sin herramientas ni OCR)
   const text = ctx.message?.text || "";
-  const isBasicCommand = /^\/(?:start|auth|login|help|ayuda|plan|planes|suscripcion|clear|metricas|métricas|metrics|stats)\b/i.test(text.trim());
+  const isBasicCommand = /^\/(?:start|auth|login|help|ayuda|plan|planes|suscripcion|voz|voice|eva|canal|clear|metricas|métricas|metrics|stats)\b/i.test(text.trim());
+  const isCommandAttempt = text.trim().startsWith("/");
 
-  if (!isBasicCommand) {
+  if (isCommandAttempt && !isBasicCommand) {
     try {
-      const billing = await dbService.checkUserBillingStatus(userId);
-      if (billing.isBlocked) {
+      const caps = await resolveUserCapabilities(userId);
+      if (!hasExecutiveToolsAccess(caps)) {
         trackEvent(ANALYTICS_EVENTS.TG_BILLING_BLOCKED, "telegram", userId);
         const baseUrl = (PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
         const coreUrl = buildPlanCheckoutUrl(baseUrl, userId, "coreagent");
         const proUrl = buildPlanCheckoutUrl(baseUrl, userId, "pro_setter");
+        const suiteUrl = buildPlanCheckoutUrl(baseUrl, userId, "suite");
+        const authUrl = getAuthUrl(userId);
         const live = isLiveCheckoutEnabled();
         await ctx.reply(
-          `⚠️ **Cuenta pendiente de activación**\n\n` +
-          `Tu periodo de prueba gratuita ha finalizado o tu suscripción está pausada.\n\n` +
-          `📦 **Opciones disponibles:**\n` +
-          `• **CoreAgent (19 €/mes):** Telegram + Google Workspace, YouTube, OCR, Web Research y Voz → ${coreUrl}\n` +
-          `• **Pro Negocio (49,90 €/mes):** Añade **WhatsApp QR**, **WhatsApp Jefe**, **Script Web 24/7** y **Setter IA** → ${proUrl}\n\n` +
-          `${live ? "👉 Pulsa el enlace del plan que prefieras para activarlo." : "🛡️ _Activación asistida: al abrir el enlace no se cobra tarjeta automáticamente todavía; avisa al equipo para activarte manualmente._"}\n` +
-          `También puedes escribir \`/plan\` para ver todos los detalles.`,
-          { link_preview_options: { is_disabled: true } }
+          `🔒 **Modo Gratuito Conversacional activo**\n\n` +
+          `${caps.isBlocked ? "Tu periodo de prueba de 7 días ha finalizado." : "Aún no has conectado Google Workspace ni activado un plan."}\n` +
+          `Puedes seguir hablando conmigo gratis en lenguaje natural sobre tu negocio o pedir información de Silvania (sin herramientas ni OCR).\n\n` +
+          `📦 **Para desbloquear comandos y herramientas:**\n` +
+          `${authUrl ? `• **Prueba 7 días CoreAgent Básico / Oficina:** [Conectar Google (/auth)](${authUrl})\n` : `• **Prueba 7 días CoreAgent Básico / Oficina:** ejecuta \`/auth\`\n`}` +
+          `• **${getPlanTierDisplayLabel("coreagent")}:** Workspace, OCR, YouTube y Voz → ${coreUrl}\n` +
+          `• **${getPlanTierDisplayLabel("pro_setter")}:** + WhatsApp QR, WhatsApp Jefe, Setter IA y Widget Web → ${proUrl}\n` +
+          `• **${getPlanTierDisplayLabel("suite")}:** + Marketing Studio HITL → ${suiteUrl}\n\n` +
+          `${live ? "👉 Elige la opción que prefieras para activarlo." : "🛡️ _Sin tarifas públicas ni cobro automático todavía: puedes probar 7 días gratis con `/auth` o solicitar activación asistida._"}`,
+          { parse_mode: "Markdown", link_preview_options: { is_disabled: true } }
         );
         return;
       }
@@ -3347,14 +3399,14 @@ async function handleHelpCommand(ctx: any) {
     `🚀 **Inicio y Cuenta**`,
     `• \`/start\` — Presentación o recargar configuración y prompts de Drive`,
     `• \`/auth\` — Vincular Google y crear carpetas según tu plan`,
-    `• \`/plan\` — Tu plan actual, mejoras (19€ / 49,90€ / 79€) y enlace de activación`,
+    `• \`/plan\` — Tu nivel actual, planes disponibles y enlaces de activación`,
     ...(!caps || hasExternalChannelsAccess(caps)
       ? [
           `• \`/whatsapp\` — Conectar WhatsApp QR y \`/whatsapp jefe\` (CoreAgent en tu móvil)`,
           `• \`/widget\` — Tu script web con IA, citas en Calendar y alertas Telegram`,
         ]
       : [
-          `• 🔒 _Canales Pro (\`/whatsapp\`, \`/whatsapp jefe\` y \`/widget\`): disponibles desde **Pro Negocio (49,90 €/mes)**_`,
+          `• 🔒 _Canales Pro (\`/whatsapp\`, \`/whatsapp jefe\` y \`/widget\`): disponibles desde **${getPlanTierDisplayLabel("pro_setter")}**_`,
         ]),
     ``,
     `🧩 **Configuración, Negocio y Prompts**`,
@@ -3443,17 +3495,21 @@ async function handleMetricasCommand(ctx: any, rawArgInput: string = "") {
 bot.command("start", async (ctx) => {
   try {
     const startUserId = ctx.from?.id;
+    const baseUrl = (PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
+    const authUrl = startUserId ? getAuthUrl(startUserId) : null;
+    const coreUrl = startUserId ? buildPlanCheckoutUrl(baseUrl, startUserId, "coreagent") : `${baseUrl}/coreagent`;
+    const proUrl = startUserId ? buildPlanCheckoutUrl(baseUrl, startUserId, "pro_setter") : `${baseUrl}/coreagent`;
+    const suiteUrl = startUserId ? buildPlanCheckoutUrl(baseUrl, startUserId, "suite") : `${baseUrl}/#marketing`;
+    let welcomeKeyboard: InlineKeyboard | undefined;
+
     let welcomeText =
-      `👋 ¡Hola! Soy **Silvania CoreAgent**, tu asistente ejecutivo inteligente con **Google Workspace**, **voz**, **web** y **automatización** en Telegram.\n\n` +
-      `🧠 **¿Qué puedo hacer por ti cuando conectas tu cuenta?**\n` +
-      `• 📁 **Google Drive**: creo y sincronizo tu espacio en \`silvania/\` con las fichas de tu negocio, prompts y plantillas editables.\n` +
-      `• 📅 **Google Calendar**: consulto disponibilidad, agendo citas y coordino tu agenda automáticamente.\n` +
-      `• 📊 **Google Sheets & Docs**: genero presupuestos, facturas, seguimiento CRM de leads e informes profesionales.\n` +
-      `• ✉️ **Gmail (con tu confirmación)**: redacto y preparo correos antes de enviarlos.\n` +
-      `• 🌐 **Web & WhatsApp (\`/whatsapp\` · \`/widget\`)**: atiendo clientes 24/7 por chat y voz en tu web o WhatsApp y te aviso al instante aquí.\n\n` +
-      `🔗 **Primer paso recomendado:** escribe \`/auth\` para vincular tu Google Workspace y crear tus carpetas de configuración inicial en Drive.\n` +
-      `💬 _Después de conectar (o ya mismo si prefieres ir adelantando), hablaremos de forma natural y con unas breves preguntas rellenaré automáticamente tus carpetas de configuración inicial._\n\n` +
-      `_(Pulsa \`/\` o \`/help\` para ver el menú completo, o \`/voz\` para elegir entre Lucía y Álvaro.)_`;
+      `👋 ¡Hola! Soy **Silvania CoreAgent**, tu **oficina digital** modular en Telegram: agentes especializados que impulsan tu trabajo, no lo reemplazan.\n\n` +
+      `🆓 **Modo Gratuito Conversacional ya activo:** puedes hablar conmigo ahora mismo por aquí para resolver dudas sobre tu negocio o conocer qué hace Silvania (*sin herramientas de Google Workspace, sin OCR, sin WhatsApp ni Widget web*).\n\n` +
+      `🚀 **Niveles y herramientas que puedes activar cuando quieras:**\n` +
+      `• 💼 **Básico / Oficina (CoreAgent · 7 días gratis con \`/auth\`):** Google Drive (\`silvania/\`), Calendar, Sheets (presupuestos/facturas/CRM), Docs, Gmail con tu confirmación, YouTube, OCR/documentos, Web Research y Voz Álvaro/Lucía → ${authUrl ? `[Conectar Google (/auth)](${authUrl})` : "ejecuta `/auth`"} · [Ver/Solicitar Básico](${coreUrl})\n` +
+      `• 📲 **Pro Negocio:** Todo lo de Básico/Oficina + **WhatsApp IA QR** (\`/whatsapp\`), **WhatsApp Jefe** en tu móvil (\`/whatsapp jefe\`), **Setter IA** y **Script Web 24/7** (\`/widget\`) → [Ver/Solicitar Pro](${proUrl})\n` +
+      `• 🎨 **Premium (+ Marketing Studio HITL):** Todo lo de Pro + creación de contenidos y vídeos con aprobación humana (\`/marketing\`, acceso anticipado guiado) → [Ver/Solicitar Premium](${suiteUrl})\n\n` +
+      `💬 _Pregúntame lo que necesites en lenguaje natural, o pulsa \`/\` / \`/plan\` para ver opciones y \`/voz\` para elegir entre Lucía y Álvaro._`;
 
     if (startUserId) {
       const isNewUser = !dbService.hasLocalHistory(startUserId);
@@ -3463,6 +3519,24 @@ bot.command("start", async (ctx) => {
       const isLinked = Boolean(token && token.refresh_token);
       const caps = await resolveUserCapabilities(startUserId);
       syncTelegramCommandMenuForUser(startUserId, caps).catch(() => {});
+
+      if (!isLinked) {
+        const kb = new InlineKeyboard();
+        let hasKbBtns = false;
+        if (authUrl && /^https:\/\//i.test(authUrl)) {
+          kb.url("🔐 Conectar Google (/auth · 7 días gratis)", authUrl).row();
+          hasKbBtns = true;
+        }
+        if (/^https:\/\//i.test(baseUrl)) {
+          kb
+            .url("💼 Plan Básico", coreUrl)
+            .url("🚀 Plan Pro (WhatsApp)", proUrl)
+            .row()
+            .url("🎨 Plan Premium (Marketing)", suiteUrl);
+          hasKbBtns = true;
+        }
+        if (hasKbBtns) welcomeKeyboard = kb;
+      }
 
       if (isLinked) {
         const [{ driveMemoryService }, { agentProfilesService }, { userWorkspaceProfile }] = await Promise.all([
@@ -3497,14 +3571,16 @@ bot.command("start", async (ctx) => {
             `🔄 **Configuración y prompts recargados desde Google Drive (\`silvania/\`)**:\n` +
             `• ${contextParts.length > 0 ? `Contexto activo: ${contextParts.join(" · ")}\n• ` : ""}` +
             `Instrucciones en \`silvania/prompts/\`: **${promptsSync.count} archivo(s)** cargados\n` +
-            `• Plan activo: **${activeMods}**\n\n` +
+            `• Plan activo: **${activeMods}** (${caps.planLabel})\n\n` +
             `¿En qué trabajamos hoy? _(Puedes hablarme natural, mandar nota de voz o pulsar \`/\` para ver todos los comandos.)_`;
         } else {
           welcomeText =
             `👋 ¡Hola! Soy **Silvania CoreAgent**, tu asistente ejecutivo en Telegram (tus carpetas y prompts en Drive están sincronizados).\n\n` +
             `Para poder prestarte un mejor servicio y llenar tus carpetas de configuración inicial en \`silvania/\`, cuéntame de forma natural (por texto o nota de voz):\n` +
             `¿**Con quién tengo el gusto**, **cómo se llama tu negocio**, **a qué se dedica exactamente** y **qué horario o servicios principales manejas**?\n\n` +
-            `📲 _También puedes usar \`/whatsapp\` para vincular tu WhatsApp por QR o \`/widget\` para obtener el script IA para tu web._`;
+            (hasExternalChannelsAccess(caps)
+              ? `📲 _También puedes usar \`/whatsapp\` para vincular tu WhatsApp por QR, \`/whatsapp jefe\` para tu móvil personal o \`/widget\` para obtener el script IA para tu web._`
+              : `💡 _Tus 7 días de CoreAgent Básico / Oficina están listos. Usa \`/plan\` si quieres ver Pro (WhatsApp QR + Widget) o Premium (Marketing)._`);
         }
       }
 
@@ -3512,7 +3588,14 @@ bot.command("start", async (ctx) => {
       await dbService.addMessage(startUserId, "assistant", welcomeText);
     }
 
-    await safeReply(ctx, welcomeText);
+    if (welcomeKeyboard) {
+      await ctx.reply(welcomeText.replace(/\*\*/g, ""), {
+        reply_markup: welcomeKeyboard,
+        link_preview_options: { is_disabled: true },
+      });
+    } else {
+      await safeReply(ctx, welcomeText);
+    }
   } catch (err: any) {
     console.error("❌ Error en comando /start:", err.message);
     try {
@@ -4021,7 +4104,7 @@ bot.on("callback_query:data", async (ctx, next) => {
       if (!caps || !hasExternalChannelsAccess(caps)) {
         await ctx
           .answerCallbackQuery({
-            text: "🔒 WhatsApp Jefe requiere Pro Negocio (49,90 €/mes)",
+            text: `🔒 WhatsApp Jefe requiere ${getPlanTierDisplayLabel("pro_setter")}`,
             show_alert: true,
           })
           .catch(() => {});
@@ -4594,9 +4677,9 @@ async function handlePlanCommand(ctx: any, rawArgsInput: string = "") {
       ctx,
       `💳 **Suscripciones Registradas (últimas ${subs.length})**\n\n${rows.join("\n")}\n\n` +
         `🛠️ **Gestión manual:**\n` +
-        `• \`/plan activar <userId> coreagent\` (19€)\n` +
-        `• \`/plan activar <userId> pro\` (49,90€ · WhatsApp + Jefe + Widget + Setter)\n` +
-        `• \`/plan activar <userId> suite\` (79€ · + Marketing Studio)\n` +
+        `• \`/plan activar <userId> coreagent\` (Básico / Oficina)\n` +
+        `• \`/plan activar <userId> pro\` (Pro · WhatsApp + Jefe + Widget + Setter)\n` +
+        `• \`/plan activar <userId> suite\` (Premium · + Marketing Studio)\n` +
         `• \`/plan desconectar <userId>\``
     );
   }
@@ -4604,28 +4687,35 @@ async function handlePlanCommand(ctx: any, rawArgsInput: string = "") {
   const baseUrl = (PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
   const caps = await resolveUserCapabilities(userId);
   const live = isLiveCheckoutEnabled();
+  const showPrices = arePublicPricesVisible();
   const coreUrl = buildPlanCheckoutUrl(baseUrl, userId, "coreagent");
   const proUrl = buildPlanCheckoutUrl(baseUrl, userId, "pro_setter");
   const suiteUrl = buildPlanCheckoutUrl(baseUrl, userId, "suite");
+  const authUrl = getAuthUrl(userId);
 
   const lines: string[] = [
-    `💳 **Tu Plan y Opciones de Silvania AI**`,
+    `💳 **Niveles y Opciones de Silvania AI**`,
     ``,
-    `• **Plan actual:** ${caps.planLabel}`,
-    `• **Canales WhatsApp (/whatsapp, /whatsapp jefe) y Widget Web (/widget):** ${hasExternalChannelsAccess(caps) ? "✅ Activos" : "🔒 Disponibles desde Pro Negocio (49,90 €/mes)"}`,
-    `• **Pasarela:** ${live ? "Stripe automático activo" : "Activación asistida manual (sin cargo automático todavía)"}`,
+    `• **Tu nivel actual:** ${caps.planLabel}`,
+    `• **Herramientas Workspace y OCR:** ${hasExecutiveToolsAccess(caps) ? "✅ Activas" : "🔒 Inactivas en Free (se activan 7 días gratis con `/auth`)"}`,
+    `• **Canales WhatsApp (/whatsapp, /whatsapp jefe) y Widget Web (/widget):** ${hasExternalChannelsAccess(caps) ? "✅ Activos" : `🔒 Disponibles desde ${getPlanTierDisplayLabel("pro_setter", showPrices)}`}`,
+    `• **Pasarela:** ${live ? "Stripe automático activo" : "Fase de validación / activación asistida (sin tarifas públicas ni cobro automático)"}`,
     ``,
-    `1️⃣ **${SILVANIA_PLAN_TIERS.coreagent.shortLabel}**`,
+    `0️⃣ **Plan Gratuito (Free · Conversacional)**`,
+    `   Chat libre por Telegram para resolver dudas sobre Silvania y tu negocio *(sin herramientas Workspace, sin OCR, sin WhatsApp ni Widget web)*.`,
+    ``,
+    `1️⃣ **${getPlanTierDisplayLabel("coreagent", showPrices)}**`,
     `   ${SILVANIA_PLAN_TIERS.coreagent.featuresSummary}`,
-    `   👉 ${live ? "Contratar" : "Solicitar alta"}: ${coreUrl}`,
+    authUrl ? `   🔐 Activar 7 días gratis con Google: [Conectar Google (/auth)](${authUrl})` : `   🔐 Activa 7 días gratis ejecutando \`/auth\``,
+    `   👉 ${live ? "Contratar" : "Solicitar alta asistida"}: ${coreUrl}`,
     ``,
-    `2️⃣ **${SILVANIA_PLAN_TIERS.pro_setter.shortLabel}** _(Recomendado Negocios)_`,
+    `2️⃣ **${getPlanTierDisplayLabel("pro_setter", showPrices)}** _(Recomendado Negocios)_`,
     `   ${SILVANIA_PLAN_TIERS.pro_setter.featuresSummary}`,
-    `   👉 ${live ? "Contratar" : "Solicitar alta"}: ${proUrl}`,
+    `   👉 ${live ? "Contratar" : "Solicitar alta asistida"}: ${proUrl}`,
     ``,
-    `3️⃣ **${SILVANIA_PLAN_TIERS.suite.shortLabel}**`,
+    `3️⃣ **${getPlanTierDisplayLabel("suite", showPrices)}**`,
     `   ${SILVANIA_PLAN_TIERS.suite.featuresSummary}`,
-    `   👉 ${live ? "Contratar" : "Solicitar alta"}: ${suiteUrl}`,
+    `   👉 ${live ? "Contratar" : "Solicitar alta asistida"}: ${suiteUrl}`,
   ];
 
   if (isAdmin) {
@@ -5645,6 +5735,11 @@ bot.on("message:photo", async (ctx) => {
     return await handleTelegramMarketingImageUpload(ctx, userId, photo.file_id, caption, ".jpg");
   }
 
+  const caps = await resolveUserCapabilities(userId);
+  if (!hasExecutiveToolsAccess(caps)) {
+    return await replyFreeOcrPaywall(ctx, userId, "Visión OCR de imágenes y Drive");
+  }
+
   const burst = registerTelegramImageTurn(userId, ctx.message.media_group_id, photo.file_size);
   if (!burst.allowed) {
     if (burst.shouldNotify && burst.assessment.userMessage) {
@@ -5719,6 +5814,11 @@ bot.on("message:document", async (ctx) => {
     const extMatch = docName.match(/\.(png|jpe?g|webp|gif|svg)$/i);
     const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : (docMime.includes("png") ? ".png" : ".jpg");
     return await handleTelegramMarketingImageUpload(ctx, userId, doc.file_id, docCaption, ext);
+  }
+
+  const caps = await resolveUserCapabilities(userId);
+  if (!hasExecutiveToolsAccess(caps)) {
+    return await replyFreeOcrPaywall(ctx, userId, "Lectura OCR de documentos/PDF y Drive");
   }
 
   if (isImageDoc) {

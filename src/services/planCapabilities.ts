@@ -6,6 +6,7 @@ import { isBetaUser } from "./authHelper.js";
 
 export type NormalizedPlanKey =
   | "admin"
+  | "free"
   | "trial"
   | "coreagent"
   | "pro_setter"
@@ -36,41 +37,56 @@ export function formatPriceEur(priceEur: number, withDecimalsOnWhole: boolean = 
 export const SILVANIA_PLAN_TIERS: Record<PaidPlanKey, PlanTierDefinition> = {
   coreagent: {
     key: "coreagent",
-    title: "Silvania CoreAgent",
-    priceEur: 19,
-    unitAmountCents: 1900,
-    shortLabel: "CoreAgent (19 €/mes)",
+    title: "Plan Básico / Oficina (CoreAgent)",
+    priceEur: 19.9,
+    unitAmountCents: 1990,
+    shortLabel: "Básico / Oficina (CoreAgent)",
     stripeDescription: "Asistente ejecutivo en Telegram + Workspace, YouTube, OCR, Web Research y Voz",
     featuresSummary:
-      "Asistente ejecutivo en Telegram + Google Workspace (Drive silvania/, Calendar, Sheets presupuestos/facturas/CRM, Docs, Gmail bajo confirmación), análisis YouTube, OCR/documentos, Web Research, Voz Álvaro/Lucía y personalización en Drive.",
+      "CoreAgent en Telegram + Google Workspace (Drive silvania/, Calendar, Sheets presupuestos/facturas/CRM, Docs, Gmail bajo confirmación), YouTube, OCR/documentos, Web Research, Voz Álvaro/Lucía y personalización en Drive. (Sin WhatsApp ni Widget web; 7 días gratis al hacer /auth.)",
   },
   pro_setter: {
     key: "pro_setter",
-    title: "Silvania Pro Negocio",
+    title: "Plan Pro Negocio",
     priceEur: 49.9,
     unitAmountCents: 4990,
-    shortLabel: "Pro Negocio (49,90 €/mes)",
-    stripeDescription: "Todo CoreAgent + WhatsApp IA QR + WhatsApp Jefe + Script Web 24/7 + Setter IA",
+    shortLabel: "Pro Negocio",
+    stripeDescription: "Todo Básico / Oficina + WhatsApp IA QR + WhatsApp Jefe + Script Web 24/7 + Setter IA",
     featuresSummary:
-      "Todo lo de CoreAgent (19 €) + WhatsApp IA conectado por QR desde Telegram (/whatsapp) + WhatsApp Jefe ejecutivo para ti (/whatsapp jefe) + Script Web IA 24/7 con voz y citas en Calendar (/widget) + Setter IA cualificador de leads (/setter).",
+      "Todo lo de Básico / Oficina + WhatsApp IA conectado por QR desde Telegram (/whatsapp) + WhatsApp Jefe ejecutivo en tu móvil (/whatsapp jefe) + Script Web IA 24/7 con voz y citas en Calendar (/widget) + Setter IA cualificador de leads (/setter).",
   },
   suite: {
     key: "suite",
-    title: "Silvania Suite Agencia",
+    title: "Plan Premium (+ Marketing Studio)",
     priceEur: 79,
     unitAmountCents: 7900,
-    shortLabel: "Suite Agencia (79 €/mes)",
+    shortLabel: "Premium (+ Marketing Studio)",
     stripeDescription: "Todo Pro Negocio + Silvania Marketing Studio (vídeos y campañas HITL)",
     featuresSummary:
-      "Todo lo de Pro Negocio (49,90 €) + Silvania Marketing Studio HITL (/marketing: creación de vídeos cortos, banco visual en Drive, posts y publicación programada).",
+      "Todo lo de Pro Negocio + Silvania Marketing Studio HITL (/marketing: creación de vídeos cortos, banco visual en Drive, copys y publicación programada bajo revisión humana — acceso anticipado guiado).",
   },
 };
+
+export function arePublicPricesVisible(): boolean {
+  return (
+    String(process.env.ENABLE_PUBLIC_PRICES || "")
+      .trim()
+      .toLowerCase() === "true" && isLiveCheckoutEnabled()
+  );
+}
+
+export function getPlanTierDisplayLabel(planKey: PaidPlanKey, forceShowPrice?: boolean): string {
+  const tier = SILVANIA_PLAN_TIERS[planKey];
+  const showPrice = forceShowPrice ?? arePublicPricesVisible();
+  if (!showPrice) return tier.shortLabel;
+  return `${tier.shortLabel} (${formatPriceEur(tier.priceEur, false)} €/mes)`;
+}
 
 export function parseRequestedPaidPlanKey(raw?: string | null): PaidPlanKey {
   const norm = String(raw || "")
     .toLowerCase()
     .trim();
-  if (["suite", "agencia", "agency", "suite_79", "79", "marketing", "full", "all"].includes(norm)) {
+  if (["suite", "agencia", "agency", "suite_79", "79", "69", "premium", "marketing", "full", "all"].includes(norm)) {
     return "suite";
   }
   if (["pro_setter", "pro_setter_49", "pro", "pro_negocio", "pro_49", "49", "49,90", "49.90", "49.9", "49,9", "setter", "setter_ia", "whatsapp", "widget"].includes(norm)) {
@@ -152,33 +168,36 @@ export function normalizePlanKey(rawPlan?: string | null, status?: string): Norm
     .trim();
 
   if (norm === "admin") return "admin";
-  if (["suite", "enterprise", "all", "pro_suite", "full", "agencia", "agency", "suite_79"].includes(norm)) return "suite";
+  if (norm === "free" || status === "free") return "free";
+  if (["suite", "enterprise", "all", "pro_suite", "full", "agencia", "agency", "suite_79", "premium"].includes(norm)) return "suite";
   if (["marketing", "pro_marketing", "marketing_studio", "growth"].includes(norm)) return "marketing";
   if (["pro_setter", "pro_setter_49", "pro", "pro_negocio", "pro_49", "49,90", "49.90", "49.9", "49,9", "setter", "setter_ia"].includes(norm)) return "pro_setter";
-  if (["coreagent", "coreagent_19", "premium"].includes(norm)) return "coreagent";
+  if (["coreagent", "coreagent_19", "basico", "basic", "oficina", "office"].includes(norm)) return "coreagent";
   if (["trial", "coreagent_trial"].includes(norm)) {
     return status === "active" ? "coreagent" : "trial";
   }
-  return status === "active" ? "coreagent" : "trial";
+  return status === "active" ? "coreagent" : "free";
 }
 
 function formatPlanLabel(planKey: NormalizedPlanKey): string {
   switch (planKey) {
     case "admin":
       return "Suite Completa (Administrador)";
+    case "free":
+      return "Plan Gratuito · Modo Conversacional (sin herramientas ni OCR)";
     case "suite":
-      return "Silvania Suite Agencia (€79/mes)";
+      return getPlanTierDisplayLabel("suite");
     case "marketing":
       return "CoreAgent + Marketing Studio";
     case "pro_setter":
-      return "Silvania Pro Negocio (49,90 €/mes)";
+      return getPlanTierDisplayLabel("pro_setter");
     case "coreagent":
-      return "Silvania CoreAgent (€19/mes)";
+      return getPlanTierDisplayLabel("coreagent");
     case "expired":
-      return "Cuenta pendiente de activación";
+      return "Prueba finalizada · Modo Gratuito Conversacional";
     case "trial":
     default:
-      return "Prueba Gratuita CoreAgent (7 días)";
+      return "Prueba Gratuita 7 días · Básico / Oficina (CoreAgent)";
   }
 }
 
@@ -219,6 +238,18 @@ export async function resolveUserCapabilities(
       planLabel: formatPlanLabel("expired"),
       billingStatus: billing.status,
       trialEndsAt: billing.trialEndsAt,
+      oauthTier,
+      modules: { coreagent: false, setter: false, marketing: false },
+    };
+  }
+  if (billing.status === "free" || String(billing.plan || "").toLowerCase() === "free") {
+    return {
+      userId,
+      isAdmin: false,
+      isBlocked: false,
+      planKey: "free",
+      planLabel: formatPlanLabel("free"),
+      billingStatus: "free",
       oauthTier,
       modules: { coreagent: false, setter: false, marketing: false },
     };
@@ -281,13 +312,24 @@ export async function resolveUserCapabilities(
  * (WhatsApp QR vía Unipile y Script Web `/widget`), restringiéndolo a suscriptores
  * activos/Premium, pilotos habilitados o admins para proteger los slots de Unipile.
  */
+export function hasExecutiveToolsAccess(
+  caps?: Pick<UserPlanCapabilities, "isAdmin" | "isBlocked" | "modules"> | null
+): boolean {
+  if (!caps || caps.isBlocked) return false;
+  if (caps.isAdmin) return true;
+  return Boolean(caps.modules?.coreagent);
+}
+
+/**
+ * Determina si el usuario tiene acceso habilitado a canales externos productivos
+ * (WhatsApp QR vía Unipile y Script Web `/widget`), restringiéndolo a suscriptores
+ * de Plan Pro / Premium, pilotos habilitados o admins para proteger los slots de Unipile.
+ */
 export function hasExternalChannelsAccess(
   caps?: Pick<UserPlanCapabilities, "isAdmin" | "isBlocked" | "billingStatus" | "planKey" | "modules"> | null
 ): boolean {
   if (!caps || caps.isBlocked) return false;
   if (caps.isAdmin) return true;
-  // WhatsApp QR, WhatsApp Jefe y Script Web (/widget) están reservados para planes Pro Negocio (49,90€), Suite (79€),
-  // Marketing o pilotos habilitados; CoreAgent básico (19€) y Trial (7 días) operan en Telegram + Workspace.
   return ["pro_setter", "marketing", "suite"].includes(caps.planKey);
 }
 
@@ -306,29 +348,50 @@ export function buildAgentSubscriptionContextBlock(params: {
   const proUrl = buildPlanCheckoutUrl(cleanBase, userId, "pro_setter");
   const suiteUrl = buildPlanCheckoutUrl(cleanBase, userId, "suite");
   const live = isLiveCheckoutEnabled();
+  const showPrices = arePublicPricesVisible();
+  const coreLabel = getPlanTierDisplayLabel("coreagent", showPrices);
+  const proLabel = getPlanTierDisplayLabel("pro_setter", showPrices);
+  const suiteLabel = getPlanTierDisplayLabel("suite", showPrices);
+  const isFreeOrExpired = !hasExecutiveToolsAccess(caps);
 
-  return [
+  const lines = [
     ``,
     `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
     `## 💳 PLAN ACTUAL Y ESCALADO DE SUSCRIPCIONES SILVANIA`,
     `━━━━━━━━━━━━━━━━━━━━━━━━━━━━`,
-    `- **Plan actual del usuario:** ${caps.planLabel} (estado: ${caps.billingStatus}${caps.isBlocked ? ", bloqueado" : ""})`,
-    `- **Canales externos (/whatsapp, /whatsapp jefe y /widget):** ${hasExternalChannelsAccess(caps) ? "ACTIVOS" : "NO INCLUIDOS EN SU PLAN ACTUAL (disponibles desde Pro Negocio lanzamiento 49,90 €/mes)"}`,
-    `- **Modo de pasarela actual:** ${live ? "COBRO AUTOMÁTICO STRIPE EN VIVO" : "ACTIVACIÓN MANUAL ASISTIDA (sin cobro automático en tarjeta por ahora; el enlace envía la solicitud al equipo para activar manualmente)"}`,
+    `- **Plan actual del usuario:** ${caps.planLabel} (estado: ${caps.billingStatus}${caps.isBlocked ? ", bloqueado / expirado" : ""})`,
+    `- **Herramientas Google Workspace y OCR:** ${isFreeOrExpired ? "INACTIVAS EN ESTE MODO FREE CONVERSACIONAL (solo chat informativo; se activan 7 días gratis con /auth o en Básico / Oficina)" : "ACTIVAS"}`,
+    `- **Canales externos (/whatsapp, /whatsapp jefe y /widget):** ${hasExternalChannelsAccess(caps) ? "ACTIVOS" : "NO INCLUIDOS EN SU PLAN ACTUAL (disponibles desde Plan Pro Negocio)"}`,
+    `- **Modo de pasarela actual:** ${live ? "COBRO AUTOMÁTICO EN VIVO" : "FASE DE VALIDACIÓN / ACTIVACIÓN ASISTIDA (sin tarifas públicas ni cobro automático todavía)"}`,
     ``,
-    `📚 **CATÁLOGO OFICIAL SILVANIA (úsalos solo cuando el usuario pregunte qué puede hacer, precios, WhatsApp, Widget web, Marketing o cómo subir de plan):**`,
-    `1. **${SILVANIA_PLAN_TIERS.coreagent.shortLabel}:** ${SILVANIA_PLAN_TIERS.coreagent.featuresSummary}`,
-    `   • Enlace pasarela/activación CoreAgent: ${coreUrl}`,
-    `2. **${SILVANIA_PLAN_TIERS.pro_setter.shortLabel}:** ${SILVANIA_PLAN_TIERS.pro_setter.featuresSummary}`,
-    `   • Enlace pasarela/activación Pro Negocio: ${proUrl}`,
-    `3. **${SILVANIA_PLAN_TIERS.suite.shortLabel}:** ${SILVANIA_PLAN_TIERS.suite.featuresSummary}`,
-    `   • Enlace pasarela/activación Suite Agencia: ${suiteUrl}`,
+    `📚 **NIVELES OFICIALES DE SILVANIA (úsalos cuando el usuario pregunte qué es Silvania, qué posibilidades hay o quiera activar un plan):**`,
+    `0. **Plan Gratuito (Free · Conversacional):** Chat 24/7 con el agente para resolver dudas sobre tu negocio y conocer Silvania (sin herramientas Workspace, sin OCR, sin WhatsApp ni Widget web).`,
+    `1. **${coreLabel}** _(incluye 7 días de prueba gratuita al vincular Google con \`/auth\`)_: ${SILVANIA_PLAN_TIERS.coreagent.featuresSummary}`,
+    `   • Enlace solicitud/activación Básico: ${coreUrl}`,
+    `2. **${proLabel}:** ${SILVANIA_PLAN_TIERS.pro_setter.featuresSummary}`,
+    `   • Enlace solicitud/activación Pro: ${proUrl}`,
+    `3. **${suiteLabel}:** ${SILVANIA_PLAN_TIERS.suite.featuresSummary}`,
+    `   • Enlace solicitud/activación Premium: ${suiteUrl}`,
     ``,
-    `📌 **REGLAS AL HABLAR DE PLANES:**`,
-    `- Si el usuario pide WhatsApp (/whatsapp), WhatsApp Jefe (/whatsapp jefe), Widget web (/widget) o funciones de un plan superior que NO tiene activas: explícale con claridad qué incluye su plan actual, qué capacidades gana exactamente al pasar a Pro Negocio (oferta de lanzamiento 49,90 €/mes con WhatsApp QR, WhatsApp Jefe y Script Web 24/7) o Suite Agencia (69–79 €/mes al activar Marketing Studio completo), y dale **solo el enlace exacto del plan correspondiente** de la lista anterior (o indícale el comando /plan).`,
-    `- ${live ? "El enlace le llevará a la pasarela Stripe del plan elegido." : "Aclárale con total naturalidad que de momento no se le cobrará automáticamente en pasarela: al abrir el enlace queda registrada su solicitud de ese plan para activárselo manualmente."}`,
-    `- Nunca inventes precios, planes o URLs fuera de estos 3.`,
-  ].join("\n");
+    `📌 **REGLAS ABSOLUTAS AL HABLAR DE PLANES Y CAPACIDADES:**`,
+  ];
+
+  if (isFreeOrExpired) {
+    lines.push(
+      `- **ESTÁS EN MODO FREE CONVERSACIONAL (0 HERRAMIENTAS, 0 OCR):** NO puedes ejecutar Calendar, Gmail, Drive, Sheets, Web Research, YouTube ni leer imágenes/PDFs en este turno. PROHIBIDO simular que has ejecutado algo en Google o prometerlo sin \`/auth\`. Si te piden una tarea ejecutiva o analizar un documento/imagen, explícalo con naturalidad e invita al usuario a escribir \`/auth\` (para activar sus 7 días de prueba de CoreAgent Básico / Oficina) o solicitar uno de los planes con su enlace clicable real.`
+    );
+  }
+
+  lines.push(
+    `- Si el usuario pregunta qué es Silvania o qué posibilidades existen: presenta la visión («Tu oficina digital: agentes especializados que impulsan tu trabajo, no lo reemplazan») y explica progresivamente los niveles (Gratuito conversacional -> Básico / Oficina con \`/auth\` 7 días gratis -> Pro con WhatsApp QR/Jefe, Setter IA y Widget Web -> Premium con Marketing Studio HITL).`,
+    `- Si pide funciones fuera de su plan o quiere contratar/probar un plan concreto: entrega **solo el enlace exacto clicable** correspondiente de la lista anterior (\`${coreUrl}\`, \`${proUrl}\` o \`${suiteUrl}\`) y/o indícale el comando \`/auth\` o \`/plan\`.`,
+    showPrices
+      ? `- Usa solo los importes oficiales indicados arriba; no inventes descuentos ni cifras externas.`
+      : `- **PROHIBIDO MENCIONAR PRECIOS, TARIFAS O CIFRAS EN EUROS (€):** estamos en fase de validación previa y activación asistida sin tarifas públicas todavía. Si pregunta por precios, explícalo con transparencia sin dar cifras en euros, recuérdale que puede usar el modo Free conversacional o los 7 días gratis con \`/auth\`, y envíale el enlace de solicitud/activación del plan que prefiera (o contacto oficial Silvania: +34 617 52 48 09).`,
+    `- Nunca inventes planes, promesas fuera de los scopes reales o URLs fuera de estas oficiales.`
+  );
+
+  return lines.join("\n");
 }
 
 /**
@@ -409,12 +472,12 @@ export function buildAuthOnboardingGuide(params: {
 
   const lockedNotes: string[] = [];
   if (!channelsUnlocked) {
-    lockedNotes.push("WhatsApp QR (`/whatsapp`), WhatsApp Jefe (`/whatsapp jefe`), Script Web (`/widget`) y Setter IA (disponibles en **Pro Negocio lanzamiento 49,90 €/mes**)");
+    lockedNotes.push("WhatsApp QR (`/whatsapp`), WhatsApp Jefe (`/whatsapp jefe`), Script Web (`/widget`) y Setter IA (disponibles en **Plan Pro Negocio**)");
   } else if (!caps.modules.setter) {
-    lockedNotes.push("Setter IA (disponible en **Pro Negocio 49,90 €/mes**)");
+    lockedNotes.push("Setter IA (disponible en **Plan Pro Negocio**)");
   }
   if (!caps.modules.marketing) {
-    lockedNotes.push("Marketing Studio (disponible en **Suite Agencia 79 €/mes**)");
+    lockedNotes.push("Marketing Studio HITL (disponible en **Plan Premium + Marketing** · acceso anticipado)");
   }
   if (lockedNotes.length > 0) {
     const cleanCheckoutBase = checkoutUrl ? checkoutUrl.split("?")[0] : "";
@@ -442,18 +505,27 @@ export interface TelegramMenuCommandItem {
 export function buildTelegramCommandsForCapabilities(
   caps?: Pick<UserPlanCapabilities, "isAdmin" | "isBlocked" | "billingStatus" | "planKey" | "modules"> | null
 ): TelegramMenuCommandItem[] {
+  const execEnabled = !caps || hasExecutiveToolsAccess(caps);
   const cmds: TelegramMenuCommandItem[] = [
-    { command: "start", description: "[Inicio] Presentación y recargar config/prompts de Drive" },
-    { command: "auth", description: "[Cuenta] Vincular Google y crear carpetas Drive" },
-    { command: "perfil", description: "[Config] Perfil personal, firma y objetivos" },
-    { command: "negocio", description: "[Config] Ficha de empresa, objetivos y rol activo" },
-    { command: "voz", description: "[Voz] Cambiar voz Álvaro/Lucía (y lectura 'lee')" },
-    { command: "plan", description: "[Cuenta] Tu suscripción actual y mejoras de plan" },
+    { command: "start", description: "[Inicio] Presentación, niveles y recargar Drive" },
+    { command: "auth", description: "[Cuenta] Vincular Google (activar 7 días gratis Básico)" },
   ];
+
+  if (execEnabled) {
+    cmds.push(
+      { command: "perfil", description: "[Config] Perfil personal, firma y objetivos" },
+      { command: "negocio", description: "[Config] Ficha de empresa, objetivos y rol activo" }
+    );
+  }
+
+  cmds.push(
+    { command: "voz", description: "[Voz] Cambiar voz Álvaro/Lucía (y lectura 'lee')" },
+    { command: "plan", description: "[Cuenta] Tu nivel actual y solicitud de planes" }
+  );
 
   if (!caps || hasExternalChannelsAccess(caps)) {
     cmds.push(
-      { command: "whatsapp", description: "[Canales] Conectar o revisar tu WhatsApp (QR)" },
+      { command: "whatsapp", description: "[Canales] Conectar WhatsApp (QR) y /whatsapp jefe" },
       { command: "widget", description: "[Canales] Script del asistente web conectado a tu Drive" }
     );
   }

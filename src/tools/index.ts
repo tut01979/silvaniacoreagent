@@ -712,9 +712,10 @@ export const tools = {
 
     const baseUrl = (process.env.PUBLIC_URL || "").trim().replace(/\/+$/, "") || `https://silvania.ai`;
     if (!isAdmin) {
-      const billing = await dbService.checkUserBillingStatus(uId);
-      if (billing.isBlocked) {
-        return `⚠️ Necesitas un plan o piloto activo para conectar tu WhatsApp.\n👉 [Activar Plan](${baseUrl}/checkout?userId=${uId})`;
+      const { resolveUserCapabilities, hasExternalChannelsAccess } = await import("../services/planCapabilities.js");
+      const caps = await resolveUserCapabilities(uId);
+      if (!hasExternalChannelsAccess(caps)) {
+        return `🔒 El acceso a WhatsApp QR está disponible desde el Plan Pro Negocio.\n👉 [Solicitar Plan Pro Negocio](${baseUrl}/checkout?userId=${uId}&plan=pro_setter)`;
       }
     }
 

@@ -693,15 +693,20 @@ export const dbService = {
     if (userId === 1572946817) {
       return { isBlocked: false, status: "active", trialEndsAt: new Date(Date.now() + 365*24*60*60*1000).toISOString(), plan: "admin" };
     }
-    let sub = await dbService.getSubscription(userId);
+    const sub = await dbService.getSubscription(userId);
     const now = new Date();
     
     if (!sub) {
-      // Registrar un nuevo usuario en periodo de prueba de 7 días
-      const trialEnds = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-      const trialEndsStr = trialEnds.toISOString();
-      await dbService.createOrUpdateSubscription(userId, "trialing", null, null, trialEndsStr, "trial");
-      return { isBlocked: false, status: "trialing", trialEndsAt: trialEndsStr, plan: "trial" };
+      // Compatibilidad retroactiva: si ya vinculó Google previamente (/auth), inicia o mantiene su prueba de 7 días.
+      // Si aún NO ha vinculado Google, entra en Modo Free Conversacional (sin herramientas ni OCR) hasta que haga /auth.
+      const existingTok = await dbService.getUserToken(userId).catch(() => null);
+      if (existingTok && existingTok.refresh_token) {
+        const trialEnds = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+        const trialEndsStr = trialEnds.toISOString();
+        await dbService.createOrUpdateSubscription(userId, "trialing", null, null, trialEndsStr, "trial");
+        return { isBlocked: false, status: "trialing", trialEndsAt: trialEndsStr, plan: "trial" };
+      }
+      return { isBlocked: false, status: "free", trialEndsAt: "", plan: "free" };
     }
     
     if (sub.status === "active") {
@@ -713,13 +718,24 @@ export const dbService = {
       if (now.getTime() < trialEnds.getTime()) {
         return { isBlocked: false, status: "trialing", trialEndsAt: sub.trialEndsAt, plan: sub.plan || "trial" };
       } else {
-        // La prueba ha expirado
+        // La prueba ha expirado: el usuario baja al Modo Gratuito Conversacional salvo que active suscripción
         return { isBlocked: true, status: "trialing", trialEndsAt: sub.trialEndsAt, plan: sub.plan || "trial" };
       }
     }
     
-    // Cualquier otro estado (past_due, canceled) se bloquea
+    // Cualquier otro estado (past_due, canceled)
     return { isBlocked: true, status: sub.status, trialEndsAt: sub.trialEndsAt, plan: sub.plan || null };
+  },
+
+  activateTrialOnAuth: async (userId: number): Promise<{ started: boolean; trialEndsAt: string }> => {
+    if (!userId || userId === 1572946817) return { started: false, trialEndsAt: "" };
+    const existing = await dbService.getSubscription(userId);
+    if (existing) {
+      return { started: false, trialEndsAt: existing.trialEndsAt || "" };
+    }
+    const trialEndsStr = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    await dbService.createOrUpdateSubscription(userId, "trialing", null, null, trialEndsStr, "trial");
+    return { started: true, trialEndsAt: trialEndsStr };
   },
 
   getUserIdByStripeCustomerId: async (stripeCustomerId: string): Promise<number | null> => {

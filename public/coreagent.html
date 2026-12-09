@@ -1092,6 +1092,116 @@
       margin-top: 3px;
     }
 
+    /* Niveles progresivos sin precios públicos */
+    .levels-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
+      gap: 1.35rem;
+      margin-top: 2rem;
+    }
+
+    .level-card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 22px;
+      padding: 1.75rem 1.5rem;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      transition: transform 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+    }
+
+    .level-card:hover {
+      transform: translateY(-4px);
+      border-color: rgba(16, 185, 129, 0.38);
+      box-shadow: 0 20px 40px -15px rgba(0, 0, 0, 0.55);
+    }
+
+    .level-card.level-featured {
+      border-color: rgba(16, 185, 129, 0.45);
+      background: linear-gradient(180deg, rgba(16, 185, 129, 0.08), rgba(15, 23, 42, 0.72));
+    }
+
+    .level-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      font-size: 0.74rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      padding: 0.28rem 0.72rem;
+      border-radius: 999px;
+      width: fit-content;
+      margin-bottom: 0.9rem;
+    }
+
+    .level-pill.free { background: rgba(56, 189, 248, 0.14); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.3); }
+    .level-pill.basic { background: rgba(16, 185, 129, 0.14); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.32); }
+    .level-pill.pro { background: rgba(99, 102, 241, 0.16); color: #a5b4fc; border: 1px solid rgba(99, 102, 241, 0.36); }
+    .level-pill.premium { background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); }
+
+    .level-card h3 {
+      font-family: var(--font-title);
+      font-size: 1.25rem;
+      color: #fff;
+      margin-bottom: 0.45rem;
+    }
+
+    .level-sub {
+      color: #94a3b8;
+      font-size: 0.88rem;
+      line-height: 1.5;
+      margin-bottom: 1.1rem;
+    }
+
+    .level-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+      margin-bottom: 1.35rem;
+    }
+
+    .level-list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.55rem;
+      font-size: 0.86rem;
+      color: #cbd5e1;
+      line-height: 1.45;
+    }
+
+    .level-list li i.fa-check { color: #34d399; margin-top: 3px; }
+    .level-list li i.fa-minus { color: #64748b; margin-top: 3px; }
+
+    .level-cta {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.45rem;
+      padding: 0.72rem 1rem;
+      border-radius: 12px;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 0.86rem;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #f8fafc;
+      transition: all 0.2s ease;
+    }
+
+    .level-cta:hover {
+      border-color: rgba(16, 185, 129, 0.5);
+      background: rgba(16, 185, 129, 0.15);
+    }
+
+    .level-card.level-featured .level-cta {
+      background: linear-gradient(135deg, #10b981, #059669);
+      border-color: transparent;
+      color: #fff;
+    }
+
     /* FAQ */
     .faq-list {
       max-width: 800px;
@@ -1590,10 +1700,11 @@
       <nav id="core-nav">
         <div class="nav-center">
           <a href="#como-funciona" data-i18n="core.nav.how">Cómo funciona</a>
-          <a href="#demo-video" data-i18n="core.nav.video">Vídeo Demo</a>
           <a href="#herramientas" data-i18n="core.nav.tools">Herramientas</a>
+          <a href="#niveles" data-i18n="core.nav.levels">Niveles</a>
+          <a href="#demo-video" data-i18n="core.nav.video">Vídeo Demo</a>
           <a href="#seguridad" data-i18n="core.nav.security">Seguridad</a>
-          <a href="#faq">FAQ</a>
+          <a href="/demo" data-i18n="core.nav.demos">Demos</a>
         </div>
         <div class="nav-right">
           <div class="lang-switcher" role="group" aria-label="Idioma / Language">
@@ -1665,13 +1776,13 @@
     <div class="steps-grid">
       <div class="step-card">
         <div class="step-badge">1</div>
-        <h3 data-i18n="core.step1.title">Inicia en Telegram</h3>
-        <p data-i18n-html="core.step1.desc">Abre el chat con el bot oficial y pulsa <code>/start</code>. El agente te dará la bienvenida y te explicará sus funciones activas.</p>
+        <h3 data-i18n="core.step1.title">Inicia gratis en Telegram</h3>
+        <p data-i18n-html="core.step1.desc">Abre el chat oficial y pulsa <code>/start</code>. Empiezas en <strong>modo Free conversacional</strong> para resolver dudas sobre tu negocio (sin herramientas ni OCR aún).</p>
       </div>
       <div class="step-card">
         <div class="step-badge">2</div>
-        <h3 data-i18n="core.step2.title">Conecta con Google</h3>
-        <p data-i18n-html="core.step2.desc">Escribe <code>/auth</code> para generar tu enlace oficial de OAuth de Google. Autoriza únicamente los permisos acotados que tú decidas.</p>
+        <h3 data-i18n="core.step2.title">Activa tu Oficina con /auth</h3>
+        <p data-i18n-html="core.step2.desc">Escribe <code>/auth</code> cuando quieras conectar Google Workspace con permisos mínimos OAuth 2.0 y activar tus <strong>7 días de prueba de CoreAgent Básico / Oficina</strong>.</p>
       </div>
       <div class="step-card">
         <div class="step-badge">3</div>
@@ -1715,16 +1826,16 @@
         <span class="feature-scope">Scope: gmail.send</span>
       </div>
       <div class="feature-card">
-        <div class="feature-icon f-amber"><i class="fa-solid fa-brain"></i></div>
-        <h3 data-i18n="core.t5.title">Memoria Contextual</h3>
-        <p data-i18n="core.t5.desc">Recuerda acuerdos previos, instrucciones de trabajo y contexto de tu negocio a lo largo de las conversaciones.</p>
-        <span class="feature-scope" data-i18n="core.t5.scope">Persistencia Segura SQLite / Cloud</span>
+        <div class="feature-icon f-amber"><i class="fa-solid fa-magnifying-glass-chart"></i></div>
+        <h3 data-i18n="core.t5.title">YouTube, OCR y Web Research</h3>
+        <p data-i18n="core.t5.desc">Lee fotos y PDFs con OCR, busca y transcribe vídeos de YouTube a Drive, e investiga webs y empresas con fuentes reales y voces Álvaro/Lucía.</p>
+        <span class="feature-scope" data-i18n="core.t5.scope">Visión + Voz Neural + Investigación</span>
       </div>
       <div class="feature-card">
         <div class="feature-icon f-red"><i class="fa-solid fa-puzzle-piece"></i></div>
-        <h3 data-i18n="core.t6.title">Entregables y Vídeos Motion</h3>
-        <p data-i18n="core.t6.desc">Crea documentos listos para presentar y vídeos resumen MP4 animados (16:9 y 9:16) con locución y KPIs, bajo control estricto de carga y capacidad.</p>
-        <span class="feature-scope" data-i18n="core.t6.scope">Skills Modulares + Capacity Guard</span>
+        <h3 data-i18n="core.t6.title">Entregables, WhatsApp y Web 24/7</h3>
+        <p data-i18n="core.t6.desc">Crea PDFs, PPTX y vídeos resumen, atiende leads por WhatsApp QR/Jefe y widget web conectado a tu Drive y Calendar bajo control humano.</p>
+        <span class="feature-scope" data-i18n="core.t6.scope">Pro Negocio + Marketing HITL</span>
       </div>
     </div>
   </section>
@@ -1988,6 +2099,79 @@
     </div>
   </section>
 
+  <!-- Niveles de Acceso Progresivo (Sin tarifas públicas durante validación) -->
+  <section class="section-container" id="niveles">
+    <div class="section-title">
+      <h2 data-i18n-html="core.levels.head">Niveles de Acceso: <span>crece a tu ritmo</span></h2>
+      <p data-i18n="core.levels.sub">Empieza gratis conversando con Silvania y activa herramientas, WhatsApp o Marketing solo cuando tu negocio lo necesite (activación asistida en fase de validación).</p>
+    </div>
+    <div class="levels-grid">
+      <div class="level-card">
+        <div>
+          <span class="level-pill free" data-i18n="core.lvl0.pill">Nivel 0 · Siempre Gratis</span>
+          <h3 data-i18n="core.lvl0.title">Free · Conversacional</h3>
+          <p class="level-sub" data-i18n="core.lvl0.sub">Habla libremente con Silvania desde Telegram sin conectar cuentas ni compromisos.</p>
+          <ul class="level-list">
+            <li data-i18n-html="core.lvl0.li1"><i class="fa-solid fa-check"></i> Chat conversacional inteligente sobre tu negocio y Silvania</li>
+            <li data-i18n-html="core.lvl0.li2"><i class="fa-solid fa-check"></i> Orientación paso a paso de planes y enlace directo a <code>/auth</code></li>
+            <li data-i18n-html="core.lvl0.li3"><i class="fa-solid fa-minus"></i> Sin herramientas Workspace, OCR, WhatsApp ni Widget web</li>
+          </ul>
+        </div>
+        <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" rel="noopener noreferrer" class="level-cta" data-i18n-html="core.lvl0.cta">
+          <i class="fa-brands fa-telegram"></i> Hablar gratis en Telegram
+        </a>
+      </div>
+
+      <div class="level-card">
+        <div>
+          <span class="level-pill basic" data-i18n="core.lvl1.pill">7 días gratis con /auth</span>
+          <h3 data-i18n="core.lvl1.title">Básico / Oficina</h3>
+          <p class="level-sub" data-i18n="core.lvl1.sub">Tu asistente ejecutivo completo sobre Telegram y Google Workspace.</p>
+          <ul class="level-list">
+            <li data-i18n-html="core.lvl1.li1"><i class="fa-solid fa-check"></i> Drive (<code>drive.file</code>), Calendar, Sheets y <code>gmail.send</code> confirmado</li>
+            <li data-i18n-html="core.lvl1.li2"><i class="fa-solid fa-check"></i> Documentos (PDF, Word, PPTX), OCR, YouTube, Research y Voz</li>
+            <li data-i18n-html="core.lvl1.li3"><i class="fa-solid fa-minus"></i> No incluye WhatsApp Setter/Jefe ni Script Web 24/7</li>
+          </ul>
+        </div>
+        <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" rel="noopener noreferrer" class="level-cta" data-i18n-html="core.lvl1.cta">
+          <i class="fa-solid fa-key"></i> Probar 7 días con /auth
+        </a>
+      </div>
+
+      <div class="level-card level-featured">
+        <div>
+          <span class="level-pill pro" data-i18n="core.lvl2.pill">Recomendado Pymes</span>
+          <h3 data-i18n="core.lvl2.title">Pro · Negocio y Canales</h3>
+          <p class="level-sub" data-i18n="core.lvl2.sub">Todo lo de Básico / Oficina sumando atención y captación multicanal 24/7.</p>
+          <ul class="level-list">
+            <li data-i18n-html="core.lvl2.li1"><i class="fa-solid fa-check"></i> Todo CoreAgent + WhatsApp QR conectado desde Telegram (<code>/whatsapp</code>)</li>
+            <li data-i18n-html="core.lvl2.li2"><i class="fa-solid fa-check"></i> WhatsApp Jefe ejecutivo para operar desde tu móvil (<code>/whatsapp jefe</code>)</li>
+            <li data-i18n-html="core.lvl2.li3"><i class="fa-solid fa-check"></i> Setter IA cualificador (HITL/Autónomo) + Script Web IA (<code>/widget</code>)</li>
+          </ul>
+        </div>
+        <a href="/demo" class="level-cta" data-i18n-html="core.lvl2.cta">
+          <i class="fa-solid fa-layer-group"></i> Ver Demos Web y Canales
+        </a>
+      </div>
+
+      <div class="level-card">
+        <div>
+          <span class="level-pill premium" data-i18n="core.lvl3.pill">Acceso Anticipado HITL</span>
+          <h3 data-i18n="core.lvl3.title">Premium · + Marketing</h3>
+          <p class="level-sub" data-i18n="core.lvl3.sub">Oficina digital + canales + estudio de contenidos supervisado en 1 clic.</p>
+          <ul class="level-list">
+            <li data-i18n-html="core.lvl3.li1"><i class="fa-solid fa-check"></i> Todo lo incluido en Básico / Oficina y Pro Negocio</li>
+            <li data-i18n-html="core.lvl3.li2"><i class="fa-solid fa-check"></i> Silvania Marketing Studio (<code>/marketing</code>): vídeos, guiones y copys</li>
+            <li data-i18n-html="core.lvl3.li3"><i class="fa-solid fa-check"></i> Banco visual en Drive y publicación controlada siempre HITL</li>
+          </ul>
+        </div>
+        <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20acceso%20anticipado%20al%20nivel%20Premium%20con%20Marketing%20Studio" data-wa-kind="marketing" target="_blank" rel="noopener noreferrer" class="level-cta" data-i18n-html="core.lvl3.cta">
+          <i class="fa-brands fa-whatsapp"></i> Solicitar acceso guiado
+        </a>
+      </div>
+    </div>
+  </section>
+
   <!-- FAQ -->
   <section class="section-container" id="faq">
     <div class="section-title">
@@ -2008,8 +2192,8 @@
         <p data-i18n="core.faq.a3">Sí. CoreAgent organiza agenda en Calendar, pasa fotos de facturas a Sheets, genera PDFs, presentaciones (.pptx/Slides) o vídeos resumen animados, y apoya la atención por Telegram o WhatsApp bajo control humano.</p>
       </div>
       <div class="faq-item">
-        <h4 data-i18n="core.faq.q4">¿Cómo puedo probar el bot o ampliar más adelante a otros módulos?</h4>
-        <p data-i18n-html="core.faq.a4">Empiezas directamente en <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" rel="noopener noreferrer" style="color: #34d399; text-decoration: underline;">Telegram</a> con <code>/start</code> y <code>/auth</code>. Si además quieres acceso anticipado a Marketing Studio o un diagnóstico de 20–30 minutos para tu negocio, <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20una%20asesor%C3%ADa%20de%20implementaci%C3%B3n%20IA" data-wa-kind="asesoria" target="_blank" rel="noopener noreferrer" style="color: #25D366; text-decoration: underline;">escríbenos por WhatsApp</a>.</p>
+        <h4 data-i18n="core.faq.q4">¿Cómo empiezo a probar el bot y qué incluye cada nivel?</h4>
+        <p data-i18n-html="core.faq.a4">Empiezas en <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" rel="noopener noreferrer" style="color: #34d399; text-decoration: underline;">Telegram</a> con <code>/start</code> en modo Free conversacional y, al conectar <code>/auth</code>, activas 7 días gratis de Básico / Oficina. También puedes explorar las <a href="/demo" style="color: #38bdf8; text-decoration: underline;">demos por sector</a> o escribirnos por <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20una%20asesor%C3%ADa%20de%20implementaci%C3%B3n%20IA" data-wa-kind="asesoria" target="_blank" rel="noopener noreferrer" style="color: #25D366; text-decoration: underline;">WhatsApp</a>.</p>
       </div>
       <div class="faq-item">
         <h4 data-i18n="core.faq.q5">¿Puedo desvincular mi cuenta en cualquier momento?</h4>

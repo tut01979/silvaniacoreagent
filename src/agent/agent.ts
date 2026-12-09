@@ -12,6 +12,7 @@ import { agentProfilesService } from "../services/agentProfiles.js";
 import { userWorkspaceProfile } from "../services/userWorkspaceProfile.js";
 import {
   resolveUserCapabilities,
+  hasExecutiveToolsAccess,
   buildAgentSubscriptionContextBlock,
 } from "../services/planCapabilities.js";
 
@@ -514,8 +515,10 @@ export async function runAgent(
       ? await parseUserTasks(userMessage)
       : [userMessage];
 
-    // 2. Obtener resumen de habilidades instaladas (filtrado por usuario)
-    const skillsSummary = await loadSkillsSummary(userId);
+    // 2. Obtener capacidades/plan y resumen de habilidades instaladas (filtrado por usuario)
+    const userCaps = await resolveUserCapabilities(userId);
+    const hasExecTools = hasExecutiveToolsAccess(userCaps);
+    const skillsSummary = hasExecTools ? await loadSkillsSummary(userId) : "";
 
     // Runtime Google OAuth Tier y Scopes
     const userIsBeta = isBetaUser(userId);
@@ -523,8 +526,8 @@ export async function runAgent(
     const creds = getGoogleCredentials(userId);
     const effectiveScopes = creds?.scopes || (userIsBeta ? config.oauth.betaScopes : config.oauth.prodScopes);
 
-    // Detección proactiva en producción para peticiones de lectura/listado de Gmail (scope insuficiente)
-    if (userTier === "prod") {
+    // Detección proactiva en producción para peticiones de lectura/listado de Gmail (scope insuficiente cuando tiene tools activas)
+    if (userTier === "prod" && hasExecTools) {
       const asksGmailRead = /(?:lista|listar|busca|buscar|lee|leer|muestra|mostrar|ver|mira|mirar|qu[eé]\s+hay|tengo|consultar)\s+(?:mis\s+|los\s+)?(?:correos|emails|mails|mensajes|bandeja|inbox)/i.test(userMessage) ||
                             /^(?:mis\s+)?(?:correos|emails|mails|mensajes|bandeja)(?:\s+recibidos|\s+de\s+hoy)?\??$/i.test(userMessage.trim());
       const asksGmailSend = /(?:envia|envía|mandar|manda|redacta|escribe)\s+(?:un\s+)?(?:correo|email|mail|mensaje)/i.test(userMessage);
@@ -1047,11 +1050,15 @@ Siempre que el usuario solicite una acción que involucre Google Workspace (Shee
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ## 🧬 HERRAMIENTAS DISPONIBLES EN ESTE TURNO
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-**Google Workspace:** ${googleToolsStr}
-
-**Memoria e Historial:** \`memory_get_summary\`, \`memory_update_summary\`, \`memory_list_history\`, \`memory_read_day\`, \`memory_search_by_topic\`, \`memory_list_folder\`
-
-**Internet, Canales & Sistema:** \`web_search\`, \`read_url\`, \`calendar_find_free_slots\`, \`user_profile_update\`, \`unipile_whatsapp_qr\`, \`execute_command\`, \`analyze_image\`, \`google_workspace\`, \`search_skills\`, \`get_skill\`, \`install_skill\`, \`create_skill\`, \`load_skills\`, \`generate_authorization_link\`
+${
+  hasExecTools
+    ? `**Google Workspace:** ${googleToolsStr}\n\n` +
+      `**Memoria e Historial:** \`memory_get_summary\`, \`memory_update_summary\`, \`memory_list_history\`, \`memory_read_day\`, \`memory_search_by_topic\`, \`memory_list_folder\`\n\n` +
+      `**Internet, Canales & Sistema:** \`web_search\`, \`read_url\`, \`calendar_find_free_slots\`, \`user_profile_update\`, \`unipile_whatsapp_qr\`, \`execute_command\`, \`analyze_image\`, \`google_workspace\`, \`search_skills\`, \`get_skill\`, \`install_skill\`, \`create_skill\`, \`load_skills\`, \`generate_authorization_link\``
+    : `**NINGUNA HERRAMIENTA EJECUTIVA NI OCR ACTIVA EN ESTE TURNO (Modo Gratuito Conversacional Free):**\n` +
+      `- Este turno opera exclusivamente como asistente conversacional informativo y comercial honesto.\n` +
+      `- NO ejecutas acciones en Google Workspace, Drive, Calendar, Gmail, Sheets, Web Research, YouTube ni OCR de imágenes/PDFs hasta que el usuario conecte su cuenta con \`/auth\` (7 días gratis de CoreAgent Básico / Oficina) o active un plan.`
+}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ${skillsSummary}
@@ -1089,14 +1096,15 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
       console.error("Error leyendo prompts locales de caché:", e.message);
     }
 
-    const userCaps = await resolveUserCapabilities(userId);
-    const unifiedProfileStr = userWorkspaceProfile.getPromptInjectionBlock(userId);
-    const coreProfileStr = agentProfilesService.getCoreAgentProfilePromptBlock(userId);
-    const planCustomStr = agentProfilesService.getPlanAwareCustomizationPromptBlock(
-      userId,
-      userCaps.modules,
-      userCaps.planLabel
-    );
+    const unifiedProfileStr = hasExecTools ? userWorkspaceProfile.getPromptInjectionBlock(userId) : "";
+    const coreProfileStr = hasExecTools ? agentProfilesService.getCoreAgentProfilePromptBlock(userId) : "";
+    const planCustomStr = hasExecTools
+      ? agentProfilesService.getPlanAwareCustomizationPromptBlock(
+          userId,
+          userCaps.modules,
+          userCaps.planLabel
+        )
+      : "";
     const publicBaseRaw =
       process.env.PUBLIC_URL ||
       (process.env.RAILWAY_STATIC_URL ? `https://${process.env.RAILWAY_STATIC_URL}` : "") ||
@@ -1117,6 +1125,19 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
       ...(await dbService.getHistory(userId))
     ];
     const turnStartIdx = history.length; // Inicio del turno actual (para guards acotados al turno)
+
+    // MODO GRATUITO CONVERSACIONAL (Free / prueba expirada sin herramientas ni OCR):
+    // Regla dura en código: nunca enviar herramientas ni ejecutar bucle de tool calls al LLM.
+    if (!hasExecTools) {
+      console.log(`🆓 [Agent] Modo Free Conversacional (0 herramientas, 0 OCR) para usuario ${userId} (plan=${userCaps.planKey}).`);
+      const responseText = await llmService.chatWithoutTools(history, targetModel);
+      const finalContent = filterFinalOutput(
+        enforceHardLimit(sanitizeAlucinatedLinks(responseText || "No tengo una respuesta en este momento.", history)),
+        history
+      );
+      await dbService.addMessage(userId, "assistant", finalContent);
+      return finalContent;
+    }
 
     if (tasks.length <= 1) {
       // Usar chat sin herramientas si la consulta no menciona palabras clave de herramientas, búsqueda, navegación o memoria
