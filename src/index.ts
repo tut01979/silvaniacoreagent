@@ -1118,6 +1118,9 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
       console.log(`ℹ️ [Unipile Webhook] Auto-eco saliente ignorado (account=${parsed.accountId || "-"} chat=${parsed.chatId})`);
       return res.json({ ignored: true, reason: "self_echo" });
     }
+    console.log(
+      `💬 [Unipile Webhook] Inbound ${parsed.provider} chat=${parsed.chatId} sender=${parsed.senderProviderId || parsed.senderId || "-"} voice=${Boolean(parsed.isVoiceMessage)}`
+    );
 
     const mappedUserId = parsed.accountId ? dbService.getUserIdByUnipileAccount(parsed.accountId) : null;
     const queryUserId = req.query.userId ? Number(req.query.userId) : 0;
@@ -1166,6 +1169,54 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
       effectiveText = parsed.messageText
         ? `${parsed.messageText}\n${sttRes.text}`
         : sttRes.text;
+    }
+
+    const isOwnerWa =
+      parsed.provider === "WHATSAPP" &&
+      dbService.isAuthorizedWhatsAppOwner(targetUserId, parsed.chatId, parsed.senderProviderId);
+
+    if (isOwnerWa) {
+      const [{ whatsappVoiceService, formatWhatsAppReplyText }] = await Promise.all([
+        import("./services/whatsappVoice.js"),
+      ]);
+      const agentReply = await runAgent(targetUserId, effectiveText, {
+        inboundWasAudio,
+        channel: "whatsapp",
+      });
+      const formattedText = formatWhatsAppReplyText(agentReply || "Listo.");
+      const forceVoice =
+        /\b(?:con\s+voz|nota\s+de\s+voz|m[aá]ndame\s+(?:un\s+)?audio|env[ií]a(?:me)?\s+(?:un\s+)?audio|d[ií]melo\s+(?:por|con)\s+(?:voz|audio)|responde\s+con\s+(?:voz|audio))\b/i.test(
+          effectiveText
+        );
+      const userVoice = await dbService.getUserVoice(targetUserId).catch(() => "Alvaro");
+      const waRes = await whatsappVoiceService.sendReplyWithOptionalVoice({
+        chatId: parsed.chatId,
+        text: formattedText,
+        channel: "WHATSAPP",
+        accountId: parsed.accountId,
+        inboundWasAudio,
+        forceVoice,
+        userId: targetUserId,
+        voiceName: userVoice,
+      });
+      console.log(
+        `👑 [Unipile Webhook] CoreAgent dueño respondió en WhatsApp chat=${parsed.chatId} textSent=${waRes.textSent} voiceSent=${waRes.voiceSent}`
+      );
+      if (!waRes.textSent) {
+        await safeSendMessage(
+          bot,
+          targetUserId,
+          `⚠️ **CoreAgent procesó tu orden de WhatsApp, pero falló el envío por Unipile (${waRes.textError}):**\n\n${agentReply}`
+        ).catch(() => {});
+      }
+      return res.json({
+        success: waRes.textSent,
+        mode: "owner_coreagent",
+        userId: targetUserId,
+        channel: "WHATSAPP",
+        inboundWasAudio,
+        voiceSent: waRes.voiceSent,
+      });
     }
 
     const pilotLeoncioAccountId = (process.env.TALLER_LEONCIO_UNIPILE_ACCOUNT_ID || "").trim();
@@ -3909,6 +3960,28 @@ bot.on("callback_query:data", async (ctx, next) => {
     return;
   }
 
+  if (data.startsWith("wa_promote_")) {
+    const adminId = ctx.from?.id || 0;
+    if (!isMetricsAdminUser(adminId)) {
+      await ctx.answerCallbackQuery({ text: "⛔ Solo administradores", show_alert: true }).catch(() => {});
+      return;
+    }
+    const targetChatId = data.replace("wa_promote_", "").trim();
+    if (!targetChatId) {
+      await ctx.answerCallbackQuery({ text: "Chat inválido" }).catch(() => {});
+      return;
+    }
+    dbService.addWhatsAppOwnerIdentifier(adminId, targetChatId, "Chat WhatsApp Dueño");
+    await ctx.answerCallbackQuery({ text: "⚡ CoreAgent activado en ese chat" }).catch(() => {});
+    await ctx.reply(
+      `👑 **Modo CoreAgent Ejecutivo activado** para el chat WhatsApp \`${targetChatId}\`.\n\n` +
+        `A partir de tu siguiente mensaje desde ese chat podrás ejecutar herramientas reales de Workspace (\`gmail_send\`, Calendar, Drive, Sheets, OCR, Web Research).\n` +
+        `_(Para revocarlo cuando quieras: \`/whatsapp quitarjefe ${targetChatId}\`.)_`,
+      { parse_mode: "Markdown" }
+    ).catch(() => {});
+    return;
+  }
+
   await next();
 });
 
@@ -3993,12 +4066,46 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
       msg += `\n🛠️ **Comandos Admin:**\n` +
         `• \`/whatsapp nuevo\` — Forzar QR nuevo (sin reconectar ID antiguo)\n` +
         `• \`/whatsapp sync\` — Sincronizar cuentas reales y limpiar fantasma locales\n` +
+        `• \`/whatsapp jefe [teléfono|chatId]\` / \`/whatsapp jefes\` — Autorizar tu móvil personal para ejecutar CoreAgent (Gmail, Calendar, Drive, Sheets) desde WhatsApp\n` +
         `• \`/whatsapp webhook\` / \`/whatsapp webhook registrar\` — Ver o activar webhooks en Unipile\n` +
         `• \`/whatsapp vincular [accountId] [userId] [WHATSAPP|LINKEDIN]\` — Asignar manualmente\n` +
         `• \`/whatsapp desvincular [accountId]\` — Liberar plaza en Unipile y BD\n` +
         `• \`/whatsapp linkedin\` — Generar enlace Hosted Auth para tu LinkedIn`;
     }
     return await safeReply(ctx, msg);
+  }
+
+  // 1A. Autorizar / listar / revocar números o chatId de dueño para CoreAgent por WhatsApp [solo admin]
+  if (["jefe", "owner", "adminchat", "jefes", "owners", "quitarjefe", "revocarjefe"].includes(sub)) {
+    if (!isAdmin) return await ctx.reply("Comando solo para administradores.");
+    if (sub === "jefes" || sub === "owners") {
+      const saved = dbService.listWhatsAppOwnerIdentifiers(userId);
+      const envList = String(process.env.WHATSAPP_OWNER_PHONES || "").trim();
+      const lines = saved.map((s) => `• \`${s.identifier}\`${s.label ? ` (${s.label})` : ""}`);
+      if (envList) lines.push(`• Env \`WHATSAPP_OWNER_PHONES\`: \`${envList}\``);
+      return await safeReply(
+        ctx,
+        `👑 **Números / Chats autorizados para CoreAgent por WhatsApp**\n\n` +
+          (lines.length > 0 ? lines.join("\n") : "_Aún no hay ninguno autorizado._") +
+          `\n\n👉 Para añadir tu móvil: \`/whatsapp jefe 34600111222\`\n👉 Para quitar: \`/whatsapp quitarjefe <id>\``
+      );
+    }
+    if (sub === "quitarjefe" || sub === "revocarjefe") {
+      const target = parts.slice(1).join("").trim();
+      if (!target) return await safeReply(ctx, "Uso: `/whatsapp quitarjefe [teléfono o chatId]`");
+      const ok = dbService.removeWhatsAppOwnerIdentifier(userId, target);
+      return await safeReply(ctx, ok ? `🧹 Eliminado de dueños WhatsApp: \`${target}\`` : `ℹ️ No estaba registrado \`${target}\`.`);
+    }
+    const rawTarget = parts.slice(1).join(" ").trim();
+    if (!rawTarget) {
+      return await safeReply(ctx, "Uso: `/whatsapp jefe 34600111222` (o el `chatId` de WhatsApp) para ejecutar CoreAgent completo desde ese móvil.");
+    }
+    const savedId = dbService.addWhatsAppOwnerIdentifier(userId, rawTarget, "Móvil/Chat Dueño");
+    return await safeReply(
+      ctx,
+      `👑 **WhatsApp Dueño autorizado:** \`${savedId}\`\n\n` +
+        `Desde ahora, cuando escribas a tu WhatsApp de Silvania desde ese número/chat, se ejecutará **CoreAgent completo** (envío real de emails con confirmación, Drive, Calendar, Sheets) — y solo responderá con audio completo si envías nota de voz.`
+    );
   }
 
   // 1B. Comprobar / registrar webhooks de mensajería y estado en Unipile [solo admin]

@@ -88,11 +88,16 @@ export function buildVoiceSpeechSummary(text: string, maxChars: number = 480): s
 }
 
 export const voiceService = {
-  async textToSpeech(text: string, userId: number, voiceChoice?: string): Promise<string[]> {
+  async textToSpeech(
+    text: string,
+    userId: number,
+    voiceChoice?: string,
+    maxChunkChars: number = 1000
+  ): Promise<string[]> {
     if (!fs.existsSync(config.tempDir)) fs.mkdirSync(config.tempDir, { recursive: true });
     
-    // Cortamos en fragmentos de unos 1000 caracteres para máxima velocidad y estabilidad sin timeouts
-    const chunks = splitTextIntoChunks(text, 1000); 
+    // Cortamos en fragmentos manejables para velocidad/estabilidad sin perder contenido
+    const chunks = splitTextIntoChunks(text, Math.max(400, maxChunkChars || 1000)); 
     const generatedFiles: string[] = [];
 
     for (let i = 0; i < chunks.length; i++) {

@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import { config } from "../config/config.js";
 import { llmService } from "./llm.js";
-import { buildVoiceSpeechSummary, correctTranscription, voiceService } from "./voice.js";
+import { correctTranscription, voiceService } from "./voice.js";
 import { unipileService, type UnipileAudioAttachment, type UnipileSendResult } from "./unipileService.js";
 
 export interface WhatsAppInboundTranscriptionResult {
@@ -32,7 +32,12 @@ export interface WhatsAppVoiceDeps {
     directUrl?: string;
   }) => Promise<{ ok: boolean; buffer?: Buffer; mimeType?: string; error?: string }>;
   transcribe?: (filePath: string) => Promise<string>;
-  textToSpeech?: (text: string, userId: number, voiceChoice?: string) => Promise<string[]>;
+  textToSpeech?: (
+    text: string,
+    userId: number,
+    voiceChoice?: string,
+    maxChunkChars?: number
+  ) => Promise<string[]>;
   sendText?: (chatId: string, text: string, accountId?: string) => Promise<UnipileSendResult>;
   sendVoiceNote?: (
     chatId: string,
@@ -41,9 +46,43 @@ export interface WhatsAppVoiceDeps {
   ) => Promise<UnipileSendResult>;
 }
 
+/**
+ * Por defecto WhatsApp solo envía nota de voz cuando el usuario entra con nota de voz (o la pide).
+ * Si se configura WHATSAPP_VOICE_REPLIES=always|siempre, enviará audio también en mensajes de texto.
+ */
 export function isWhatsAppVoiceRepliesEnabled(): boolean {
-  const raw = String(process.env.WHATSAPP_VOICE_REPLIES ?? "true").trim().toLowerCase();
-  return !["false", "0", "off", "no"].includes(raw);
+  const raw = String(process.env.WHATSAPP_VOICE_REPLIES ?? "").trim().toLowerCase();
+  return ["always", "all", "siempre", "force"].includes(raw);
+}
+
+/** Convierte Markdown básico de Telegram/LLM a formato limpio de WhatsApp. */
+export function formatWhatsAppReplyText(text: string): string {
+  if (!text) return "";
+  return text
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1: $2")
+    .replace(/\*\*([^*]+)\*\*/g, "*$1*")
+    .replace(/__([^_]+)__/g, "*$1*")
+    .replace(/^#{1,6}\s+(.+)$/gm, "*$1*")
+    .trim();
+}
+
+/** Limpia el texto completo para locución íntegra por WhatsApp (sin recortes ni frases de "en pantalla"). */
+export function buildFullWhatsAppSpeechText(text: string): string {
+  if (!text) return "";
+  let clean = text
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1")
+    .replace(/\b(?:https?:\/\/|www\.)\S+/gi, " el enlace indicado en el mensaje ")
+    .replace(/([a-zA-Z0-9._%+-]+)@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g, "$1 arroba $2")
+    .replace(/[━─═─_-]{3,}/g, ". ")
+    .replace(/[\u2700-\u27BF]|[\uE000-\uF8FF]|\uD83C[\uDC00-\uDFFF]|\uD83D[\uDC00-\uDFFF]|[\u2011-\u26FF]|\uD83E[\uDD10-\uDDFF]/g, " ")
+    .replace(/^\s*[-*•]\s+/gm, ", ")
+    .replace(/[*_#`~<>|=+[\]]/g, " ")
+    .replace(/(\d{1,2}):(\d{2})/g, "$1 y $2")
+    .replace(/\n+/g, ". ")
+    .replace(/\s*\.\s*\./g, ".")
+    .replace(/\s+/g, " ")
+    .trim();
+  return clean;
 }
 
 export function getWhatsAppVoiceMaxSeconds(): number {
@@ -173,8 +212,8 @@ export const whatsappVoiceService = {
   },
 
   /**
-   * Envía siempre la respuesta escrita en WhatsApp y, si procede (nota de voz entrante o WHATSAPP_VOICE_REPLIES=true),
-   * sintetiza y envía la nota de voz usando la misma voz Lucía del widget web, borrando los temporales al instante.
+   * Envía siempre la respuesta escrita en WhatsApp y, cuando el usuario envió nota de voz
+   * (o se solicita explícitamente), sintetiza y envía el audio COMPLETO del texto.
    */
   async sendReplyWithOptionalVoice(
     opts: {
@@ -183,8 +222,10 @@ export const whatsappVoiceService = {
       channel?: string;
       accountId?: string;
       inboundWasAudio?: boolean;
+      forceVoice?: boolean;
       skipVoice?: boolean;
       voiceName?: string;
+      userId?: number;
     },
     deps: WhatsAppVoiceDeps = {}
   ): Promise<WhatsAppVoiceSendOutcome> {
@@ -204,7 +245,7 @@ export const whatsappVoiceService = {
     const shouldVoice =
       upperChannel === "WHATSAPP" &&
       !opts.skipVoice &&
-      (Boolean(opts.inboundWasAudio) || isWhatsAppVoiceRepliesEnabled());
+      (Boolean(opts.inboundWasAudio) || Boolean(opts.forceVoice) || isWhatsAppVoiceRepliesEnabled());
 
     if (!shouldVoice) {
       return {
@@ -216,7 +257,7 @@ export const whatsappVoiceService = {
       };
     }
 
-    const speechText = buildVoiceSpeechSummary(opts.text, 480);
+    const speechText = buildFullWhatsAppSpeechText(opts.text);
     if (!speechText) {
       return {
         ok: true,
@@ -227,14 +268,16 @@ export const whatsappVoiceService = {
       };
     }
 
-    const tts = deps.textToSpeech || ((txt, uId, voice) => voiceService.textToSpeech(txt, uId, voice));
+    const tts =
+      deps.textToSpeech ||
+      ((txt, uId, voice, maxChars) => voiceService.textToSpeech(txt, uId, voice, maxChars));
     const voiceSender =
       deps.sendVoiceNote ||
       ((cId, audioIn, sendOpts) => unipileService.sendWhatsAppVoiceNote(cId, audioIn, sendOpts));
 
     let generatedFiles: string[] = [];
     try {
-      generatedFiles = await tts(speechText, 0, opts.voiceName || "Lucia");
+      generatedFiles = await tts(speechText, opts.userId || 0, opts.voiceName || "Lucia", 2400);
       if (!generatedFiles || generatedFiles.length === 0) {
         console.warn(`⚠️ [WA-Voice] event=tts_fail chatId=${opts.chatId} reason=no_audio_files`);
         return {

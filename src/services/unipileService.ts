@@ -93,6 +93,8 @@ export interface UnipileIncomingMessage {
   messageId?: string;
   accountId?: string;
   provider: string;
+  senderId?: string;
+  senderProviderId?: string;
   senderName: string;
   senderRole?: string;
   senderProfileUrl?: string;
@@ -191,7 +193,18 @@ export const unipileService = {
       return null;
     }
 
-    const sender = body.sender || body.attendee || {};
+    const fallbackAttendee = Array.isArray(body.attendees) ? body.attendees[0] || {} : {};
+    const sender = body.sender || body.attendee || fallbackAttendee || {};
+    const senderProviderId =
+      String(
+        sender.attendee_provider_id ||
+        sender.provider_id ||
+        body.from ||
+        body.chat_info?.attendee_provider_id ||
+        fallbackAttendee.attendee_provider_id ||
+        ""
+      ).trim() || undefined;
+    const senderId = String(sender.attendee_id || sender.id || "").trim() || undefined;
     const isSelf = Boolean(
       body.is_sender === true ||
       body.is_sender === 1 ||
@@ -289,6 +302,8 @@ export const unipileService = {
       messageId,
       accountId: body.account_id || body.accountId || process.env.UNIPILE_ACCOUNT_ID || undefined,
       provider,
+      senderId,
+      senderProviderId,
       senderName,
       senderRole,
       senderProfileUrl,

@@ -202,6 +202,21 @@ const migrations: { [version: number]: () => void } = {
     } catch (e: any) {
       console.warn("⚠️ Columna plan ya existía en user_subscriptions:", e.message);
     }
+  },
+  10: () => {
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS whatsapp_owner_chats (
+          userId INTEGER NOT NULL,
+          identifier TEXT NOT NULL,
+          label TEXT,
+          createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (userId, identifier)
+        )
+      `);
+    } catch (e: any) {
+      console.warn("⚠️ Error creando tabla whatsapp_owner_chats:", e.message);
+    }
   }
 };
 
@@ -1132,6 +1147,71 @@ export const dbService = {
     } catch {
       return false;
     }
+  },
+
+  addWhatsAppOwnerIdentifier: (userId: number, rawIdentifier: string, label?: string): string => {
+    const clean = String(rawIdentifier || "").trim();
+    if (!clean) return "";
+    const digitsOnly = clean.replace(/@.+$/, "").replace(/\D/g, "");
+    const normalized = !clean.includes("chat") && /^\+?[\d\s()-]{8,18}(?:@s\.whatsapp\.net)?$/i.test(clean) && digitsOnly.length >= 8
+      ? digitsOnly
+      : clean;
+    db.prepare(`
+      INSERT INTO whatsapp_owner_chats (userId, identifier, label)
+      VALUES (?, ?, ?)
+      ON CONFLICT(userId, identifier) DO UPDATE SET label = COALESCE(excluded.label, whatsapp_owner_chats.label)
+    `).run(userId, normalized, label || null);
+    return normalized;
+  },
+
+  removeWhatsAppOwnerIdentifier: (userId: number, rawIdentifier: string): boolean => {
+    const clean = String(rawIdentifier || "").trim();
+    const digitsOnly = clean.replace(/@.+$/, "").replace(/\D/g, "");
+    try {
+      const r1 = db.prepare("DELETE FROM whatsapp_owner_chats WHERE userId = ? AND identifier = ?").run(userId, clean);
+      const r2 = digitsOnly.length >= 8
+        ? db.prepare("DELETE FROM whatsapp_owner_chats WHERE userId = ? AND identifier = ?").run(userId, digitsOnly)
+        : { changes: 0 };
+      return r1.changes + r2.changes > 0;
+    } catch {
+      return false;
+    }
+  },
+
+  listWhatsAppOwnerIdentifiers: (userId: number): Array<{ identifier: string; label: string | null }> => {
+    try {
+      return db
+        .prepare("SELECT identifier, label FROM whatsapp_owner_chats WHERE userId = ? ORDER BY createdAt DESC")
+        .all(userId) as Array<{ identifier: string; label: string | null }>;
+    } catch {
+      return [];
+    }
+  },
+
+  isAuthorizedWhatsAppOwner: (userId: number, chatId?: string, senderProviderId?: string): boolean => {
+    if (!userId) return false;
+    const cleanChat = String(chatId || "").trim();
+    const senderDigits = String(senderProviderId || "").replace(/@.+$/, "").replace(/\D/g, "");
+
+    const envPhones = String(process.env.WHATSAPP_OWNER_PHONES || "")
+      .split(/[,\s;]+/)
+      .map((p) => p.replace(/\D/g, ""))
+      .filter((p) => p.length >= 8);
+
+    const saved = dbService.listWhatsAppOwnerIdentifiers(userId).map((r) => r.identifier);
+    const allAllowed = [...saved, ...envPhones];
+
+    for (const item of allAllowed) {
+      if (!item) continue;
+      if (cleanChat && item === cleanChat) return true;
+      const itemDigits = item.replace(/\D/g, "");
+      if (itemDigits.length >= 8 && senderDigits.length >= 8) {
+        if (itemDigits === senderDigits || itemDigits.endsWith(senderDigits.slice(-9)) || senderDigits.endsWith(itemDigits.slice(-9))) {
+          return true;
+        }
+      }
+    }
+    return false;
   },
 
   setSetterMode: (userId: number, mode: "hitl" | "auto"): void => {

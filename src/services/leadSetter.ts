@@ -394,6 +394,13 @@ export function sanitizeUnverifiedMeetingText(text: string, verifiedMeetLink?: s
       clean = `${clean} Para poder confirmarte la reserva y enviarte el enlace real de Google Meet, ¿me facilitas tu correo electrónico?`.trim();
     }
   }
+  const fakeEmailSentRegex = /\b(?:ya\s+he\s+enviado|te\s+acabo\s+de\s+enviar|he\s+enviado)\s+(?:el\s+|un\s+)?(?:correo|e-?mail|mail)(?:\s+de\s+prueba)?(?:\s+a\s+[^\s.,!?]+)?[^.!\n]*[.!]?/gi;
+  if (!verifiedMeetLink && fakeEmailSentRegex.test(clean)) {
+    clean = clean
+      .replace(fakeEmailSentRegex, "Desde este canal comercial de WhatsApp no puedo enviar correos libres ni ejecutar acciones privadas de Workspace; para ello usa CoreAgent en Telegram (@Silvania_Core_Agent_Bot) o habilita este chat como Dueño.")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+  }
   return clean;
 }
 
@@ -1027,7 +1034,8 @@ export const leadSetter = {
           `- Hueco de interés: ${extra?.chosenSlot ? `"${extra.chosenSlot.label}"` : "ninguno todavía"}\n` +
           `- Email escrito: ${extra?.leadEmail || "ninguno todavía"}${extra?.emailPendingConfirmation && extra?.leadEmail ? ` (PENDIENTE DE CONFIRMAR: repite "${extra.leadEmail}" y pregunta "¿Envío la invitación a ${extra.leadEmail}?")` : ""}\n` +
           `- GUÍA OFICIAL RESUMIDA:\n${SILVANIA_PRODUCT_GUIDE}\n` +
-          `- IMPORTANTE VOZ: Tu respuesta se enviará en texto Y nota de voz (Lucía). Usa 1 a 3 frases/párrafos breves, tono cercano y sin asteriscos/Markdown (máx. 500 caracteres).`;
+          `- PROHIBICIÓN ANTI-ALUCINACIÓN DE HERRAMIENTAS: En este modo comercial NO tienes herramienta para enviar correos libres (gmail_send) ni acceder a Drive/Sheets privados. NUNCA digas "Ya he enviado el correo" ni simules envíos de emails; si piden enviar un email libre o acciones privadas de Workspace, indícales que se hace desde CoreAgent en Telegram (@Silvania_Core_Agent_Bot).\n` +
+          `- FORMATO: 1 a 3 frases/párrafos breves, tono cercano y sin asteriscos/Markdown.`;
 
         const formattedHist = priorHistory.map((m) => ({
           role: (m.sender === "me" ? "assistant" : "user") as "assistant" | "user",
@@ -1279,10 +1287,20 @@ export const leadSetter = {
 
     const isWa = (reply.channel || "").toUpperCase() === "WHATSAPP";
     const keyboard = new InlineKeyboard()
-      .text(hasUnipile ? (isWa ? "✅ Aprobar (Texto + Voz)" : "✅ Aprobar y Enviar") : "✅ Aprobar Respuesta", `setter_app_${reply.id}`)
+      .text(hasUnipile ? (isWa && reply.inboundWasAudio ? "✅ Aprobar (Texto + Voz)" : "✅ Aprobar y Enviar") : "✅ Aprobar Respuesta", `setter_app_${reply.id}`)
       .text("📅 Enviar + Agendar Cita", `setter_appmeet_${reply.id}`);
-    if (hasUnipile && isWa) {
+    if (hasUnipile && isWa && reply.inboundWasAudio) {
       keyboard.row().text("📝 Enviar Solo Texto", `setter_app_txt_${reply.id}`);
+    }
+    if (
+      hasUnipile &&
+      isWa &&
+      reply.unipileChatId &&
+      !reply.unipileChatId.startsWith("sim_") &&
+      agentProfilesService.isAdminUser(chatId) &&
+      !dbService.isAuthorizedWhatsAppOwner(chatId, reply.unipileChatId)
+    ) {
+      keyboard.row().text("⚡ Activar CoreAgent en este chat", `wa_promote_${reply.unipileChatId}`);
     }
     keyboard
       .row()
@@ -1646,9 +1664,22 @@ export const leadSetter = {
             : waRes.voiceAttempted
               ? `\n📝 *Audio:* Solo texto enviado (falló audio: ${waRes.voiceError || "TTS"})`
               : "";
-          const kb = reply.bookedRecord?.ok
-            ? undefined
-            : new InlineKeyboard().text("📅 Agendar Cita en Calendar", `setter_meet_${reply.id}`);
+          const canPromoteOwner =
+            reply.unipileChatId &&
+            !reply.unipileChatId.startsWith("sim_") &&
+            agentProfilesService.isAdminUser(chatId) &&
+            !dbService.isAuthorizedWhatsAppOwner(chatId, reply.unipileChatId);
+          const kb = new InlineKeyboard();
+          let hasButtons = false;
+          if (!reply.bookedRecord?.ok) {
+            kb.text("📅 Agendar Cita en Calendar", `setter_meet_${reply.id}`);
+            hasButtons = true;
+          }
+          if (canPromoteOwner) {
+            if (hasButtons) kb.row();
+            kb.text("⚡ Activar CoreAgent en este chat", `wa_promote_${reply.unipileChatId}`);
+            hasButtons = true;
+          }
           const inboundPrefix = reply.inboundWasAudio ? "🎙️ *Audio del lead (transcrito):*" : "💬 *Mensaje del lead:*";
           const safeMsg =
             `🤖 *[MODO AUTÓNOMO] Respuesta enviada a ${reply.leadName}* (WHATSAPP · ${badge})\n\n` +
@@ -1659,12 +1690,12 @@ export const leadSetter = {
             await bot.api.sendMessage(chatId, safeMsg, {
               parse_mode: "Markdown",
               link_preview_options: { is_disabled: true },
-              ...(kb ? { reply_markup: kb } : {}),
+              ...(hasButtons ? { reply_markup: kb } : {}),
             });
           } catch {
             await bot.api.sendMessage(chatId, safeMsg.replace(/[*_`]/g, ""), {
               link_preview_options: { is_disabled: true },
-              ...(kb ? { reply_markup: kb } : {}),
+              ...(hasButtons ? { reply_markup: kb } : {}),
             }).catch(() => {});
           }
           return;
