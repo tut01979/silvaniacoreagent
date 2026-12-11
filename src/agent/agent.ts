@@ -318,7 +318,7 @@ export function classifyRequiresTools(
 ): { requiresTools: boolean; forcedReason?: string } {
   const baseToolsRegex = /crea|crear|agendar|apunta|apuntar|anota|anotar|lista|listar|busca|buscar|envia|envía|envias|envías|manda|mandar|lee|leer|open|genera|generar|sube|subir|mueve|mover|borra|borrar|investiga|investigar|resume|resumir|transcribe|transcribir|factura|presupuesto|presupuestos|proforma|proformas|cotizacion|cotizaciones|plantilla|rectifica|rectificar|modifica|modificar|cambia|cambiar|actualiza|actualizar|edita|editar|corrige|corregir|añade|añadir|anade|anadir|agrega|agregar|quita|quitar|rellena|rellenar|evento|correo|\bmail\b|email|gmail|mensaje|recibido|bandeja|drive|carpeta|archivo|subir|descargar|mkdir|calendar|calendario|cita|reunion|reunión|agenda|programar|youtube|video|transcripcion|transcripción|sheets|excel|hoja|celda|fila|columna|campos|web_search|read_url|noticia|noticias|memoria|historial|resumen|recordar|recuerdas|ayer|hablamos|primera|conversacion|conversación|dijiste|dije|skill|skills|habilidad|habilidades|entra|entrar|visita|visitar|accede|acceder|mira|mirar|consulta|consultar|url|urls|web|sitio|pagina|página|portal|internet|link|enlace|silvania|sylvania|https?:\/\/|[a-zA-Z0-9-]+\.(ai|com|es|org|net|io|co|dev|app)\b/i;
 
-  const antiFastPathRegex = /factura|facturas|invoice|iva|investig|protocolo|empresa|paleplast|maps|correo|gmail|drive|list|enlace|intent|ejecut|autoriz|gmail_list|drive_list|read_url|web_search|whatsapp|wasap|wsp|unipile|vincular|conectar|\bqr\b|hueco|huecos|disponibilidad|disponible|libre|libres|me dedico|mi negocio|mi objetivo|cliente ideal|p[uú]blico objetivo|tono preferido|objetivo principal|modo\s+(ejecutivo|marketing|soporte|investigador)|rol\s+(ejecutivo|marketing|soporte|investigador)|firma|slogan|lema|redes sociales|instagram|linkedin|invitaci[oó]n|invitaciones|propuesta de valor|icp|objeci[oó]n|objeciones|excluir|exclusiones|\bcta\b|remitente|personaliz|configur|setter|marketing|ficha|perfil|mi nombre es|me llamo|prefiero tono|\bprompt\b|prompts|instrucciones|carpeta|recargar|cargar config|\bleads?\b|\bcrm\b|handoff|silvania leads|\bobservaciones\b|\bguion\b|en\s+voz\s+alta|l[eé]e(?:me|lo|la)?|respuesta\s+anterior|publica|publicar|\bshort\b|campa[ñn]a|sitio\s+web|difund|programar|redes|añade texto|anade texto|ponle texto|pon texto|cop[yi]/i;
+  const antiFastPathRegex = /factura|facturas|invoice|iva|investig|protocolo|empresa|paleplast|maps|correo|gmail|drive|list|enlace|intent|ejecut|autoriz|gmail_list|drive_list|read_url|web_search|whatsapp|wasap|wsp|unipile|vincular|conectar|\bqr\b|hueco|huecos|disponibilidad|disponible|libre|libres|me dedico|mi negocio|mi objetivo|cliente ideal|p[uú]blico objetivo|tono preferido|objetivo principal|modo\s+(ejecutivo|marketing|soporte|investigador)|rol\s+(ejecutivo|marketing|soporte|investigador)|firma|slogan|lema|redes sociales|instagram|linkedin|invitaci[oó]n|invitaciones|propuesta de valor|icp|objeci[oó]n|objeciones|excluir|exclusiones|\bcta\b|remitente|personaliz|configur|setter|marketing|ficha|perfil|mi nombre es|me llamo|prefiero tono|\bprompt\b|prompts|instrucciones|carpeta|recargar|cargar config|\bleads?\b|\bcrm\b|handoff|silvania leads|\bobservaciones\b|plataforma|origen|b[uú]scal[oa]|encu[eé]ntral[oa]|no inventes|arregl[ae]|corrig|\bguion\b|en\s+voz\s+alta|l[eé]e(?:me|lo|la)?|respuesta\s+anterior|publica|publicar|\bshort\b|campa[ñn]a|sitio\s+web|difund|programar|redes|añade texto|anade texto|ponle texto|pon texto|cop[yi]/i;
 
   const hasDriveFileId = /\b[a-zA-Z0-9_-]{25,65}\b/.test(userMessage);
   const isDocOrFile = /\b(pdf|documento|documentos|doc|docx|word|gdoc|md|markdown|archivo|archivos|analiza|analizar|analisis|análisis|analyze|adjunto|adjuntos|pptx|ppt|powerpoint|presentaci[oó]n|presentaciones|diapositivas|slides|informe|propuesta|contrato|sentencia|convierte|convertir|convertirlo|edita|editar|imagen|im[aá]genes|foto|fotos|ticket|recibo|albar[aá]n|v[ií]deo|video|motion|mp4)\b/i.test(userMessage);
@@ -671,8 +671,8 @@ export async function runAgent(
     const { calendarText, offsetStr, todayIso: isoLocal, nowStr } = getMadridRelativeCalendar(now);
 
     const googleToolsStr = userTier === "prod"
-      ? `\`gmail_send\`, \`drive_list\`, \`drive_search\`, \`drive_mkdir\`, \`drive_move\`, \`drive_upload\`, \`drive_remove\`, \`drive_create_text_file\`, \`drive_read_file\`, \`create_document\`, \`create_presentation\`, \`convert_or_edit_drive_document\`, \`create_motion_summary_video\`, \`calendar_list\`, \`calendar_create\`, \`calendar_delete\`, \`calendar_update\`, \`sheets_list\`, \`sheets_create\`, \`sheets_read\`, \`sheets_write\`, \`sheets_append\`, \`sheets_create_invoice\`, \`sheets_create_budget\``
-      : `\`gmail_list\`, \`gmail_search\`, \`gmail_thread\`, \`gmail_send\`, \`drive_list\`, \`drive_search\`, \`drive_mkdir\`, \`drive_move\`, \`drive_upload\`, \`drive_remove\`, \`drive_create_text_file\`, \`drive_read_file\`, \`create_document\`, \`create_presentation\`, \`convert_or_edit_drive_document\`, \`create_motion_summary_video\`, \`calendar_list\`, \`calendar_create\`, \`calendar_delete\`, \`calendar_update\`, \`sheets_list\`, \`sheets_create\`, \`sheets_read\`, \`sheets_write\`, \`sheets_append\`, \`sheets_create_invoice\`, \`sheets_create_budget\`, \`google_workspace\``;
+      ? `\`gmail_send\`, \`drive_list\`, \`drive_search\`, \`drive_mkdir\`, \`drive_move\`, \`drive_upload\`, \`drive_remove\`, \`drive_create_text_file\`, \`drive_read_file\`, \`create_document\`, \`create_presentation\`, \`convert_or_edit_drive_document\`, \`create_motion_summary_video\`, \`calendar_list\`, \`calendar_create\`, \`calendar_delete\`, \`calendar_update\`, \`sheets_list\`, \`sheets_create\`, \`sheets_read\`, \`sheets_write\`, \`sheets_add_column\`, \`sheets_append\`, \`sheets_create_invoice\`, \`sheets_create_budget\``
+      : `\`gmail_list\`, \`gmail_search\`, \`gmail_thread\`, \`gmail_send\`, \`drive_list\`, \`drive_search\`, \`drive_mkdir\`, \`drive_move\`, \`drive_upload\`, \`drive_remove\`, \`drive_create_text_file\`, \`drive_read_file\`, \`create_document\`, \`create_presentation\`, \`convert_or_edit_drive_document\`, \`create_motion_summary_video\`, \`calendar_list\`, \`calendar_create\`, \`calendar_delete\`, \`calendar_update\`, \`sheets_list\`, \`sheets_create\`, \`sheets_read\`, \`sheets_write\`, \`sheets_add_column\`, \`sheets_append\`, \`sheets_create_invoice\`, \`sheets_create_budget\`, \`google_workspace\``;
 
     const gmailHandlingStr = userTier === "prod"
       ? `━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -741,7 +741,7 @@ export async function runAgent(
       ? `\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n## 🗂️ CRM NATIVO DE LEADS (GOOGLE SHEETS) Y HANDOFF ANTI-BOT\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
         `- Hoja base CRM: **"${config.crm.title}"** (y separada automáticamente por negocio/vertical si aplica: e.g. \`clinica_dental\` → *"${config.crm.title} — Clínica Dental"*, \`taller\` → *"${config.crm.title} — Taller"*, \`reformas\` → *"${config.crm.title} — Reformas"*, o en la carpeta \`silvania/\` privada del Drive de cada cliente). Columnas (\`A..J\`): \`Fecha | Nombre | Canal | Tipo | Empresa_Headline | Estado | Proximo_paso | Notas | Link_o_contacto | Observaciones\`.\n` +
         `- Regla **\`Observaciones\` (Col J)**: guarda en \`observaciones\` las necesidades concretas del lead para presupuestar (vehículo/avería en taller, tratamiento en clínica dental, m²/partidas en reformas, etc.) y deja \`notas\` para eventos del pipeline.\n` +
-        `- Herramientas reales: \`leads_crm_ensure\` (admite \`vertical\` o \`title\`) y \`leads_crm_upsert\` (inserta/actualiza fila en un batch).\n` +
+        `- Herramientas reales: \`leads_crm_ensure\` (admite \`vertical\` o \`title\`) y \`leads_crm_upsert\` (inserta/actualiza fila en un batch). Si el usuario pide el CRM de un negocio o vertical concreto (ej. "crm de clínica dental", "crm de reformas", "crm del taller"), llama SIEMPRE a \`leads_crm_ensure\` con \`vertical\` para crear/reparar el formato visual homogéneo y devolver su enlace real.\n` +
         `- Estados válidos obligatorios: \`nuevo | en_conversacion | demo_propuesta | demo_agendada | no_interesado | partner | follow_up\`.\n` +
         `- Handoff anti-bot del Setter IA (WhatsApp/LinkedIn): si un lead detecta o señala bot/IA, el Setter envía como máximo 1 mensaje humano de traspaso, marca \`handoff_pending\` en SQLite y avisa al admin (${config.crm.handoffAdminId}) por Telegram frenando más respuestas automáticas.\n` +
         `- REGLA ANTI-ALUCINACIÓN CRM: **PROHIBIDO afirmar que guardaste/actualizaste en CRM (\`✅ guardado\`) o enviaste respuesta sin haber recibido output \`role=tool\` exitoso sin error.** Si Sheets devuelve error o falta \`/auth\`, informa el error real sin simular guardado.`
@@ -986,6 +986,7 @@ ${activeSheetsBlock}- **REGLA OBLIGATORIA DE EDICIÓN IN-PLACE (PROHIBIDO CREAR 
   * **ESTÁ TERMINANTEMENTE PROHIBIDO** crear una nueva hoja duplicada.
   * Identifica el \`spreadsheet_id\` desde las **HOJAS ACTIVAS DEL USUARIO EN MEMORIA** (o con \`sheets_read\` / \`sheets_list\` si no está arriba): presupuesto/proforma -> Último presupuesto activo; factura -> Última factura activa; otra tabla -> Última hoja activa.
   * Para presupuestos/facturas, pasa SIEMPRE \`spreadsheet_id\` a \`sheets_create_budget\` / \`sheets_create_invoice\` (o usa \`sheets_read\` + \`sheets_write\` sobre ESE MISMO \`spreadsheet_id\`). Omitir \`spreadsheet_id\` solo está permitido si pide explícitamente crear un documento nuevo ("nuevo presupuesto", "crea otro desde cero").
+  * **AÑADIR COLUMNAS A UNA HOJA EXISTENTE:** Si el usuario pide añadir una columna nueva (por ejemplo *"añade la columna Observaciones"* a \`"Leads y Citas Agendadas"\` u otra hoja), usa **SIEMPRE \`sheets_add_column\`** (que lee la fila 1, añade al final sin sobrescribir \`Link Meet\` u otras cabeceras existentes y aplica automáticamente el estilo azul marino corporativo uniforme a toda la cabecera). NO escribas a ciegas sobre una letra suposición (\`I1\`/\`J1\`) con \`sheets_write\`.
 - Para crear hojas (\`sheets_create\` o \`sheets_create_invoice\`): NO busques ni crees carpetas previas en Drive (como 'silvania'). Llama directamente a la herramienta correspondiente con el título pedido. El sistema se encarga de crearla y organizarla automáticamente dentro de la carpeta canónica \`silvania/\`.
 - Recuerda siempre al usuario que las hojas de cálculo creadas viven organizadas dentro de su carpeta \`silvania/\` en Google Drive.
 - Crear hoja → confirmar spreadsheetId y webViewLink reales devueltos por la herramienta.
@@ -1457,6 +1458,56 @@ No afirmes que el correo se ha enviado sin haber ejecutado gmail_send en este tu
               iterations++;
               continue;
             }
+          }
+
+          // Guard de promesa vacía o consulta de leads/hoja sin ejecutar herramienta real en el turno
+          const trimmedReplyText = String(response.content || "").trim();
+          const hasAnyToolCallInTurn = turnMsgs.some(
+            (m) => Array.isArray((m as any).tool_calls) && (m as any).tool_calls.length > 0
+          );
+          const hasSheetsReadInTurn = turnMsgs.some(
+            (m) =>
+              Array.isArray((m as any).tool_calls) &&
+              (m as any).tool_calls.some((tc: any) =>
+                tc?.function?.name === "sheets_read" || tc?.function?.name === "leads_crm_ensure"
+              )
+          );
+          const promisedSheetActionWithoutExec =
+            Boolean(trimmedReplyText) &&
+            /(?:voy\s+a\s+(?:leer|consultar|revisar|comprobar|buscar|abrir|actualizar|a[ñn]adir|corregir)|necesito\s+consultar\s+(?:el\s+contenido|la\s+hoja)|procedo\s+a\s+(?:leer|consultar|revisar|actualizar|a[ñn]adir|corregir))/i.test(
+              trimmedReplyText
+            ) &&
+            /(?:hoja|leads|crm|sheet|observaciones|presupuesto|columna|fila|archivo)/i.test(trimmedReplyText);
+          const asksLeadSourceOrBudgetFromTable =
+            /\b(?:presupuesto|proforma|cotizaci[oó]n|origen|plataforma|observaciones|b[uú]scal[oa]|encu[eé]ntral[oa])\b/i.test(
+              userMessage
+            ) &&
+            /\b(?:lead|leads|crm|agendadas|tabla\s+de\s+leads|de\s+qu[eé]\s+plataforma|seg[uú]n\s+(?:el\s+crm|la\s+tabla))\b/i.test(
+              userMessage
+            );
+          const emptySelectionFollowUp = !trimmedReplyText && !hasAnyToolCallInTurn && iterations === 0;
+
+          if (
+            iterations < MAX_ITERATIONS - 1 &&
+            (promisedSheetActionWithoutExec ||
+              emptySelectionFollowUp ||
+              (asksLeadSourceOrBudgetFromTable && !hasSheetsReadInTurn && iterations === 0))
+          ) {
+            console.warn(
+              `⚠️ [Agent Guard] Respuesta sin ejecución real de tool (promised=${promisedSheetActionWithoutExec}, leadRead=${asksLeadSourceOrBudgetFromTable && !hasSheetsReadInTurn}, empty=${emptySelectionFollowUp}). Forzando ejecución inmediata.`
+            );
+            history.push(response);
+            history.push({
+              role: "user" as const,
+              content:
+                `⚠️ ACCIÓN OBLIGATORIA INMEDIATA: NO expliques lo que "vas a hacer" ni devuelvas respuesta vacía.\n` +
+                `Ejecuta AHORA la herramienta real en este mismo turno:\n` +
+                `- Si buscas un lead o necesitas ver \`Canal\` / \`Observaciones\` para presupuestar: llama a \`sheets_list\` / \`leads_crm_ensure\` y luego \`sheets_read\` (rango \`A1:J100\`) antes de crear nada.\n` +
+                `- Si te pidieron añadir una columna a una hoja existente: usa \`sheets_add_column\`.\n` +
+                `- Si seleccionaron un elemento de la lista anterior ("el primero", "léelo", etc.): llama directamente a la herramienta de lectura correspondiente.`,
+            });
+            iterations++;
+            continue;
           }
 
           let rawContent = response.content || "No tengo una respuesta en este momento.";

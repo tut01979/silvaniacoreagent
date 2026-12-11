@@ -845,6 +845,21 @@ export const llmService = {
       {
         type: "function",
         function: {
+          name: "sheets_add_column",
+          description: "Añade una nueva columna al final de la fila de cabeceras (Fila 1) de una hoja de Google Sheets existente SIN sobrescribir ninguna columna existente (ej: sin pisar Link Meet) y aplica automáticamente la cabecera corporativa homogénea (#1a365d, texto blanco negrita centrado, bordes y wrap si es Observaciones/Notas). Úsala SIEMPRE que el usuario pida añadir una columna nueva (como 'Observaciones') a una hoja ya creada.",
+          parameters: {
+            type: "object",
+            properties: {
+              spreadsheet_id: { type: "string", description: "ID real de la hoja de cálculo" },
+              column_name: { type: "string", description: "Nombre exacto de la columna nueva a añadir (ej: 'Observaciones')" }
+            },
+            required: ["spreadsheet_id", "column_name"]
+          }
+        }
+      },
+      {
+        type: "function",
+        function: {
           name: "sheets_append",
           description: "Añade una o más filas de datos al final de una hoja de cálculo existente. Para Taller_Partes el orden de columnas es ESTRICTO (15 campos): [ID, Fecha, Cliente, Teléfono, Matrícula, Marca/Modelo, Km, Avería, Diagnóstico, Presupuesto_neto, IVA, Total, Estado, Notas, Link_fotos]. PROHIBIDO meter combustible o año en Avería o Diagnóstico; deben ir en Notas. Tras crear Taller_Partes formateado, añadir partes solo con append/write en la siguiente fila vacía; no volver a escribir cabeceras (solo la fila de datos 1x15).",
           parameters: {

@@ -1688,9 +1688,16 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
     }
 
     // Sincronizar también en CRM del negocio/vertical correspondiente con Observaciones dedicadas (Col J)
+    let verticalCrmTitle = "";
+    let verticalCrmLink = "";
+    let verticalCrmRow: number | undefined;
     try {
-      const { leadsCrmService } = await import("./services/leadsCrm.js");
-      await leadsCrmService.upsertLeadRow(
+      const { leadsCrmService, resolveLeadsCrmTitle } = await import("./services/leadsCrm.js");
+      verticalCrmTitle = resolveLeadsCrmTitle({
+        pilotAgentId: pilot.agentId,
+        businessName: pilot.isPilotClient ? pilot.displayName : undefined,
+      });
+      const crmRes = await leadsCrmService.upsertLeadRow(
         ownerUserId,
         {
           nombre: leadName,
@@ -1706,6 +1713,10 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
           businessName: pilot.isPilotClient ? pilot.displayName : undefined,
         }
       );
+      if (crmRes.ok && crmRes.sheetLink) {
+        verticalCrmLink = crmRes.sheetLink;
+        verticalCrmRow = crmRes.rowNumber;
+      }
     } catch (crmErr: any) {
       console.warn("⚠️ [Widget Book] No se pudo sincronizar CRM por negocio:", crmErr?.message || crmErr);
     }
@@ -1748,6 +1759,9 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
     const sheetLine = sheetRes.ok
       ? `\n📊 **Sheet Leads:** [Leads y Citas Agendadas](${sheetRes.sheetLink})${sheetRes.deduplicated ? " *(ya existía)*" : ""}`
       : `\n⚠️ **Aviso:** Cita OK en Calendar; falló registro en Sheet (${sheetRes.error || "error"})`;
+    const verticalCrmLine = verticalCrmLink
+      ? `\n🗂️ **CRM Vertical:** [${verticalCrmTitle}](${verticalCrmLink})${verticalCrmRow ? ` (fila ${verticalCrmRow})` : ""}`
+      : "";
     const notesLine = combinedObservations ? `\n${pilot.extraNotesPrefix || "📝 **Observaciones:**"} ${combinedObservations}` : "";
 
     const notifyMessage =
@@ -1760,7 +1774,8 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
       `${notesLine}\n` +
       `🔗 **Evento Calendar:** [${calRes.eventTitle}](${calRes.eventLink})` +
       `${meetLine}` +
-      `${sheetLine}\n` +
+      `${sheetLine}` +
+      `${verticalCrmLine}\n` +
       `🆔 **ID Evento:** \`${calRes.eventId}\``;
 
     const tgRecipients = Array.from(new Set([ownerUserId, defaultAdminId].filter((id) => Number.isFinite(id) && id > 0)));

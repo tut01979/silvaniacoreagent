@@ -337,13 +337,15 @@ export function buildLeadObservationsSummary(opts: {
   messages?: Array<{ role?: string; sender?: string; text?: string; content?: string }>;
   maxLength?: number;
 }): string {
-  const maxLen = opts.maxLength ?? 240;
+  const maxLen = opts.maxLength ?? 220;
   const cleanExplicit = String(opts.explicitNotes || "").replace(/\s+/g, " ").trim();
 
   const snippets: string[] = [];
   const seen = new Set<string>();
   const noiseOnlyRegex =
     /^(?:hola+|buen[oa]s(?:\s+(?:d[ií]as|tardes|noches))?|ok(?:ay)?|s[ií]|no|vale|perfecto|genial|gracias|muchas gracias|adelante|dale|de acuerdo|confirm[oa]|eso es|el\s+primer[oa]|la\s+primer[oa]|el\s+segund[oa]|la\s+segund[oa]|el\s+\d{1,2}|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})$/i;
+  const metaChatterRegex =
+    /(?:ha\s+contestado\s+tu\s+bot|eres\s+un\s+bot|eres\s+una\s+ia|gusto\s+en\s+saludarte|gracias\s+por\s+conectar\b|encantad[oa]\s+de\s+conocerte)/i;
 
   for (const m of opts.messages || []) {
     const role = String(m?.role || m?.sender || "").toLowerCase();
@@ -351,14 +353,14 @@ export function buildLeadObservationsSummary(opts: {
     const rawText = String(m?.text ?? m?.content ?? "").replace(/\s+/g, " ").trim();
     if (!rawText || rawText.length < 4) continue;
     const stripped = rawText.replace(/[.!?¡¿,]+$/g, "").trim();
-    if (noiseOnlyRegex.test(stripped)) continue;
+    if (noiseOnlyRegex.test(stripped) || metaChatterRegex.test(stripped)) continue;
     const key = stripped.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    snippets.push(rawText.slice(0, 140));
+    snippets.push(rawText.slice(0, 120));
   }
 
-  const chatSummary = snippets.slice(-3).join(" | ");
+  const chatSummary = snippets.slice(-2).join(" · ");
   if (cleanExplicit && chatSummary) {
     if (chatSummary.toLowerCase().includes(cleanExplicit.toLowerCase())) {
       return chatSummary.slice(0, maxLen);
@@ -366,7 +368,7 @@ export function buildLeadObservationsSummary(opts: {
     if (cleanExplicit.toLowerCase().includes(chatSummary.toLowerCase())) {
       return cleanExplicit.slice(0, maxLen);
     }
-    return `${cleanExplicit} · Chat: ${chatSummary}`.slice(0, maxLen);
+    return `${cleanExplicit} · ${chatSummary}`.slice(0, maxLen);
   }
   return (cleanExplicit || chatSummary).slice(0, maxLen);
 }

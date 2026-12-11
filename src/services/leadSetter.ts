@@ -50,6 +50,10 @@ async function syncSetterLeadToCrm(
 ): Promise<{ ok: boolean; line: string }> {
   try {
     const crmTitle = resolveLeadsCrmTitle({ pilotAgentId: reply.pilotAgentId });
+    const resolvedObs =
+      opts.observaciones !== undefined
+        ? opts.observaciones
+        : reply.observaciones || buildLeadObservationsSummary({ messages: [{ sender: "lead", text: reply.messageText }] });
     const res = await leadsCrmService.upsertLeadRow(
       userId,
       {
@@ -60,7 +64,7 @@ async function syncSetterLeadToCrm(
         estado: opts.estado,
         proximoPaso: opts.proximoPaso,
         notas: opts.notas || "",
-        observaciones: opts.observaciones || reply.observaciones || reply.messageText.slice(0, 320),
+        observaciones: resolvedObs,
         linkOrContact: reply.leadProfileUrl || reply.leadEmail || reply.unipileChatId || "",
         pilotAgentId: reply.pilotAgentId,
       },
@@ -69,7 +73,7 @@ async function syncSetterLeadToCrm(
     if (res.ok && res.sheetLink) {
       return {
         ok: true,
-        line: `\n📊 *CRM Leads:* [${crmTitle}](${res.sheetLink}) (${res.estado}, fila ${res.rowNumber || "-"})`,
+        line: `\n📊 *CRM Leads:* [${crmTitle}](${res.sheetLink}) (\`${res.estado}\`, fila ${res.rowNumber || "-"})`,
       };
     }
     return {
@@ -1811,6 +1815,7 @@ export const leadSetter = {
         estado: "follow_up",
         proximoPaso: "Responder personalmente (hilo en handoff_pending)",
         notas: `Nuevo mensaje tras handoff: ${reply.messageText.slice(0, 180)}`,
+        observaciones: "",
       });
       await sendHandoffAlert(
         `🤫 *Handoff pendiente (Setter frenado — 0 envíos)*\n\n` +
@@ -1865,6 +1870,7 @@ export const leadSetter = {
         estado: "follow_up",
         proximoPaso: "Atender personalmente (detectó asistente)",
         notas: `Handoff anti-bot (${handoffDet.reason}): ${reply.messageText.slice(0, 150)}`,
+        observaciones: "",
       });
 
       await sendHandoffAlert(

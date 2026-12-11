@@ -11,6 +11,7 @@ import { getGoogleAuthForUser } from "../tools/googleAuth.js";
 import {
   sheetsCreate,
   sheetsWrite,
+  getSheetGridAndClient,
   extractSpreadsheetIdFromCreateOutput,
   isValidSpreadsheetId,
   isSpreadsheetTrashedOrMissing,
@@ -133,6 +134,216 @@ export interface UpsertLeadCrmResult {
   error?: string;
 }
 
+export const LEADS_CRM_COL_WIDTHS = [105, 175, 130, 95, 220, 130, 195, 240, 215, 340];
+const CRM_BORDER_COLOR = { red: 203 / 255, green: 213 / 255, blue: 225 / 255 };
+const CRM_BORDER = { style: "SOLID", width: 1, color: CRM_BORDER_COLOR };
+
+/**
+ * Genera peticiones batchUpdate homogéneas para Silvania Leads CRM (mismo nivel visual que Leads y Citas Agendadas):
+ * - Cabecera corporativa #1a365d con texto blanco Arial 10pt negrita, altura 38px y fila 1 congelada.
+ * - Anchos adaptados por columna (Observaciones 340px, Notas 240px, Link 215px, etc.).
+ * - WRAP en campos descriptivos (B, E, G, H, J) para que NUNCA desborden horizontalmente hacia K..V.
+ * - CLIP en URL (Col I, conservando color de hipervínculo) y columnas cortas (A, C, D, F).
+ * - Filas cebra #FFFFFF / #F7FAFC, altura homogénea 48px y bordes limpios #CBD5E1 en toda la tabla.
+ */
+export function buildLeadsCrmVisualStyleRequests(sheetId: number, totalRows: number): any[] {
+  const safeRows = Math.max(totalRows, 2);
+  const colCount = LEADS_CRM_HEADERS.length; // 10 (A..J)
+
+  const requests: any[] = [
+    {
+      updateSheetProperties: {
+        properties: { sheetId, gridProperties: { frozenRowCount: 1 } },
+        fields: "gridProperties.frozenRowCount",
+      },
+    },
+    // Fila 1 (A1:J1): cabecera corporativa Silvania uniforme (#1a365d, blanco negrita centrado)
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: colCount },
+        cell: {
+          userEnteredFormat: {
+            backgroundColor: { red: 26 / 255, green: 54 / 255, blue: 93 / 255 },
+            horizontalAlignment: "CENTER",
+            verticalAlignment: "MIDDLE",
+            wrapStrategy: "WRAP",
+            textFormat: {
+              foregroundColor: { red: 1, green: 1, blue: 1 },
+              fontFamily: "Arial",
+              fontSize: 10,
+              bold: true,
+            },
+          },
+        },
+        fields: "userEnteredFormat(backgroundColor,horizontalAlignment,verticalAlignment,wrapStrategy,textFormat)",
+      },
+    },
+    {
+      updateDimensionProperties: {
+        range: { sheetId, dimension: "ROWS", startIndex: 0, endIndex: 1 },
+        properties: { pixelSize: 38 },
+        fields: "pixelSize",
+      },
+    },
+    // Datos base A..H y J: Arial 10pt #1e293b, vertical MIDDLE, sin negrita
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: safeRows, startColumnIndex: 0, endColumnIndex: 8 },
+        cell: {
+          userEnteredFormat: {
+            horizontalAlignment: "LEFT",
+            verticalAlignment: "MIDDLE",
+            wrapStrategy: "CLIP",
+            textFormat: {
+              foregroundColor: { red: 30 / 255, green: 41 / 255, blue: 59 / 255 },
+              fontFamily: "Arial",
+              fontSize: 10,
+              bold: false,
+            },
+          },
+        },
+        fields: "userEnteredFormat(horizontalAlignment,verticalAlignment,wrapStrategy,textFormat)",
+      },
+    },
+    // Columnas descriptivas con WRAP limpio dentro de su ancho: Nombre (B=1), Empresa_Headline (E=4), Proximo_paso..Notas (G..H=6..7)
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: safeRows, startColumnIndex: 1, endColumnIndex: 2 },
+        cell: { userEnteredFormat: { wrapStrategy: "WRAP" } },
+        fields: "userEnteredFormat.wrapStrategy",
+      },
+    },
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: safeRows, startColumnIndex: 4, endColumnIndex: 5 },
+        cell: { userEnteredFormat: { wrapStrategy: "WRAP" } },
+        fields: "userEnteredFormat.wrapStrategy",
+      },
+    },
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: safeRows, startColumnIndex: 6, endColumnIndex: 8 },
+        cell: { userEnteredFormat: { wrapStrategy: "WRAP" } },
+        fields: "userEnteredFormat.wrapStrategy",
+      },
+    },
+    // Columna I (Link_o_contacto): CLIP y Arial 10pt conservando color azul de hipervínculo
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: safeRows, startColumnIndex: 8, endColumnIndex: 9 },
+        cell: {
+          userEnteredFormat: {
+            horizontalAlignment: "LEFT",
+            verticalAlignment: "MIDDLE",
+            wrapStrategy: "CLIP",
+            textFormat: {
+              fontFamily: "Arial",
+              fontSize: 10,
+              bold: false,
+            },
+          },
+        },
+        fields: "userEnteredFormat(horizontalAlignment,verticalAlignment,wrapStrategy,textFormat.fontFamily,textFormat.fontSize,textFormat.bold)",
+      },
+    },
+    // Columna J (Observaciones): WRAP en 340px para necesidad del lead (cero desborde hacia K..V)
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: safeRows, startColumnIndex: 9, endColumnIndex: colCount },
+        cell: {
+          userEnteredFormat: {
+            horizontalAlignment: "LEFT",
+            verticalAlignment: "MIDDLE",
+            wrapStrategy: "WRAP",
+            textFormat: {
+              foregroundColor: { red: 30 / 255, green: 41 / 255, blue: 59 / 255 },
+              fontFamily: "Arial",
+              fontSize: 10,
+              bold: false,
+            },
+          },
+        },
+        fields: "userEnteredFormat(horizontalAlignment,verticalAlignment,wrapStrategy,textFormat)",
+      },
+    },
+    // Columna A: Fecha YYYY-MM-DD centrada
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: safeRows, startColumnIndex: 0, endColumnIndex: 1 },
+        cell: {
+          userEnteredFormat: {
+            horizontalAlignment: "CENTER",
+            numberFormat: { type: "DATE", pattern: "yyyy-mm-dd" },
+          },
+        },
+        fields: "userEnteredFormat(horizontalAlignment,numberFormat)",
+      },
+    },
+    // Columnas C, D, F (Canal, Tipo, Estado): centradas
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: safeRows, startColumnIndex: 2, endColumnIndex: 4 },
+        cell: { userEnteredFormat: { horizontalAlignment: "CENTER" } },
+        fields: "userEnteredFormat.horizontalAlignment",
+      },
+    },
+    {
+      repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: safeRows, startColumnIndex: 5, endColumnIndex: 6 },
+        cell: { userEnteredFormat: { horizontalAlignment: "CENTER" } },
+        fields: "userEnteredFormat.horizontalAlignment",
+      },
+    },
+    // Altura homogénea 48px para filas de datos (evita aplastamiento sin inflar URLs)
+    {
+      updateDimensionProperties: {
+        range: { sheetId, dimension: "ROWS", startIndex: 1, endIndex: safeRows },
+        properties: { pixelSize: 48 },
+        fields: "pixelSize",
+      },
+    },
+    // Bordes homogéneos en toda la tabla A1:J{safeRows}
+    {
+      updateBorders: {
+        range: { sheetId, startRowIndex: 0, endRowIndex: safeRows, startColumnIndex: 0, endColumnIndex: colCount },
+        top: CRM_BORDER,
+        bottom: CRM_BORDER,
+        left: CRM_BORDER,
+        right: CRM_BORDER,
+        innerHorizontal: CRM_BORDER,
+        innerVertical: CRM_BORDER,
+      },
+    },
+  ];
+
+  // Cebra alterna limpia (#FFFFFF / #F7FAFC)
+  for (let r = 1; r < safeRows; r++) {
+    const bg = r % 2 === 1
+      ? { red: 1, green: 1, blue: 1 }
+      : { red: 247 / 255, green: 250 / 255, blue: 252 / 255 };
+    requests.push({
+      repeatCell: {
+        range: { sheetId, startRowIndex: r, endRowIndex: r + 1, startColumnIndex: 0, endColumnIndex: colCount },
+        cell: { userEnteredFormat: { backgroundColor: bg } },
+        fields: "userEnteredFormat.backgroundColor",
+      },
+    });
+  }
+
+  // Anchos de columna proporcionados (A..J)
+  for (let c = 0; c < LEADS_CRM_COL_WIDTHS.length; c++) {
+    requests.push({
+      updateDimensionProperties: {
+        range: { sheetId, dimension: "COLUMNS", startIndex: c, endIndex: c + 1 },
+        properties: { pixelSize: LEADS_CRM_COL_WIDTHS[c] },
+        fields: "pixelSize",
+      },
+    });
+  }
+
+  return requests;
+}
+
 export interface LeadsCrmBackendAdapter {
   hasSheetsAccess(userId: number): Promise<boolean>;
   getCachedSpreadsheetId(userId: number, cacheKey: string): Promise<string | null>;
@@ -143,6 +354,7 @@ export interface LeadsCrmBackendAdapter {
   createSpreadsheet(title: string, userId: number): Promise<{ ok: boolean; spreadsheetId?: string; error?: string }>;
   readRows(spreadsheetId: string, userId: number): Promise<{ ok: boolean; tabTitle: string; rows: any[][]; error?: string }>;
   batchWriteRange(spreadsheetId: string, range: string, values: any[][], userId: number, skipStyle?: boolean): Promise<{ ok: boolean; error?: string }>;
+  applyVisualStyle?(spreadsheetId: string, tabTitle: string, totalRows: number, userId: number): Promise<void>;
 }
 
 function escapeTabName(title: string): string {
@@ -184,14 +396,30 @@ function normalizeContactToken(val?: string): string {
     .replace(/\/+$/, "");
 }
 
-function mergeNotes(existingNote: string, newNote: string): string {
-  const prev = String(existingNote || "").trim();
-  const next = String(newNote || "").trim();
+function mergeNotes(existingNote: string, newNote: string, maxLen: number = 320): string {
+  const prev = String(existingNote || "").replace(/\s+/g, " ").trim();
+  const next = String(newNote || "").replace(/\s+/g, " ").trim();
   if (!next) return prev;
-  if (!prev) return next.slice(0, 450);
+  if (!prev) return next.slice(0, maxLen);
   if (prev.toLowerCase().includes(next.toLowerCase())) return prev;
-  const combined = `${prev} | ${next}`;
-  return combined.length <= 450 ? combined : combined.slice(combined.length - 450);
+  const combined = `${prev} · ${next}`;
+  return combined.length <= maxLen ? combined : combined.slice(combined.length - maxLen);
+}
+
+const BOT_META_OR_GREETING_RE =
+  /(?:ha\s+contestado\s+tu\s+bot|eres\s+un\s+bot|eres\s+una\s+ia|gusto\s+en\s+saludarte|gracias\s+por\s+conectar\b)/i;
+
+function mergeObservaciones(existingObs: string, newObs: string): string {
+  const cleanPrev = String(existingObs || "")
+    .split(/\s*\|\s*|\s*·\s*/)
+    .map((s) => s.trim())
+    .filter((s) => s && !BOT_META_OR_GREETING_RE.test(s))
+    .join(" · ");
+  const cleanNext = String(newObs || "").replace(/\s+/g, " ").trim();
+  if (!cleanNext || BOT_META_OR_GREETING_RE.test(cleanNext)) {
+    return cleanPrev.slice(0, 260);
+  }
+  return mergeNotes(cleanPrev, cleanNext, 260);
 }
 
 const defaultAdapter: LeadsCrmBackendAdapter = {
@@ -310,9 +538,43 @@ const defaultAdapter: LeadsCrmBackendAdapter = {
     }
     return { ok: true };
   },
+
+  async applyVisualStyle(
+    spreadsheetId: string,
+    _tabTitle: string,
+    totalRows: number,
+    userId: number
+  ): Promise<void> {
+    try {
+      const ctx = await getSheetGridAndClient(spreadsheetId, userId);
+      if (!ctx) return;
+      const requests = buildLeadsCrmVisualStyleRequests(ctx.sheetId, totalRows);
+      await ctx.sheets.spreadsheets.batchUpdate({
+        spreadsheetId,
+        requestBody: { requests },
+      });
+    } catch (styleErr: any) {
+      console.warn("⚠️ [LeadsCRM] No se pudo aplicar formato visual homogéneo:", styleErr?.message || styleErr);
+    }
+  },
 };
 
 export function createLeadsCrmService(adapter: LeadsCrmBackendAdapter = defaultAdapter) {
+  const styledVersions = new Map<string, number>();
+
+  async function ensureVisualStyle(
+    spreadsheetId: string,
+    tabTitle: string,
+    totalRows: number,
+    userId: number,
+    force: boolean = false
+  ): Promise<void> {
+    if (!adapter.applyVisualStyle) return;
+    const prevRows = styledVersions.get(spreadsheetId);
+    if (!force && prevRows !== undefined && prevRows >= totalRows) return;
+    await adapter.applyVisualStyle(spreadsheetId, tabTitle, totalRows, userId);
+    styledVersions.set(spreadsheetId, Math.max(prevRows ?? 0, totalRows));
+  }
   function getTitle(opts?: {
     title?: string;
     vertical?: string;
@@ -346,7 +608,9 @@ export function createLeadsCrmService(adapter: LeadsCrmBackendAdapter = defaultA
     const title = getTitle(opts);
     const cacheKey = `crm:leads:${title.toLowerCase()}`;
 
-    const ensureHeadersIfMissing = async (spreadsheetId: string): Promise<{ ok: boolean; error?: string }> => {
+    const ensureHeadersAndStyle = async (
+      spreadsheetId: string
+    ): Promise<{ ok: boolean; tabTitle?: string; rowCount?: number; error?: string }> => {
       const readRes = await adapter.readRows(spreadsheetId, userId);
       if (!readRes.ok) {
         return { ok: false, error: readRes.error || "No se pudo leer cabecera del CRM." };
@@ -356,24 +620,28 @@ export function createLeadsCrmService(adapter: LeadsCrmBackendAdapter = defaultA
         firstRow.length >= 2 &&
         String(firstRow[0] || "").trim().toLowerCase() === "fecha" &&
         String(firstRow[1] || "").trim().toLowerCase() === "nombre";
+      let headersUpdated = false;
       if (!hasHeader || firstRow.length < LEADS_CRM_HEADERS.length || !String(firstRow[9] || "").trim()) {
         const w = await adapter.batchWriteRange(
           spreadsheetId,
           `${escapeTabName(readRes.tabTitle)}!A1:J1`,
           [[...LEADS_CRM_HEADERS]],
           userId,
-          hasHeader
+          true
         );
         if (!w.ok) return { ok: false, error: w.error };
+        headersUpdated = true;
       }
-      return { ok: true };
+      const rowCount = Math.max(readRes.rows.length, 2);
+      await ensureVisualStyle(spreadsheetId, readRes.tabTitle || "Hoja 1", rowCount, userId, headersUpdated);
+      return { ok: true, tabTitle: readRes.tabTitle, rowCount };
     };
 
     const cachedId = await adapter.getCachedSpreadsheetId(userId, cacheKey);
     if (cachedId) {
       const alive = await adapter.isSpreadsheetAlive(cachedId, userId);
       if (alive) {
-        const hdrCheck = await ensureHeadersIfMissing(cachedId);
+        const hdrCheck = await ensureHeadersAndStyle(cachedId);
         if (!hdrCheck.ok) {
           return { ok: false, error: hdrCheck.error };
         }
@@ -389,7 +657,7 @@ export function createLeadsCrmService(adapter: LeadsCrmBackendAdapter = defaultA
 
     const existingRemoteId = await adapter.findSpreadsheetByTitle(title, userId);
     if (existingRemoteId) {
-      const hdrCheck = await ensureHeadersIfMissing(existingRemoteId);
+      const hdrCheck = await ensureHeadersAndStyle(existingRemoteId);
       if (!hdrCheck.ok) {
         return { ok: false, error: hdrCheck.error };
       }
@@ -411,7 +679,7 @@ export function createLeadsCrmService(adapter: LeadsCrmBackendAdapter = defaultA
     }
 
     const newId = createdRes.spreadsheetId;
-    const writeHdr = await adapter.batchWriteRange(newId, "A1:J1", [[...LEADS_CRM_HEADERS]], userId, false);
+    const writeHdr = await adapter.batchWriteRange(newId, "A1:J1", [[...LEADS_CRM_HEADERS]], userId, true);
     if (!writeHdr.ok) {
       return {
         ok: false,
@@ -419,6 +687,7 @@ export function createLeadsCrmService(adapter: LeadsCrmBackendAdapter = defaultA
       };
     }
 
+    await ensureVisualStyle(newId, "Hoja 1", 2, userId, true);
     await adapter.saveCachedSpreadsheetId(userId, cacheKey, newId);
     return {
       ok: true,
@@ -496,7 +765,7 @@ export function createLeadsCrmService(adapter: LeadsCrmBackendAdapter = defaultA
       String(input.proximoPaso ?? existingRow[6] ?? "").trim(),
       mergeNotes(String(existingRow[7] || ""), String(input.notas || "")),
       String(input.linkOrContact || existingRow[8] || "").trim(),
-      mergeNotes(String(existingRow[9] || ""), String(input.observaciones || "")),
+      mergeObservaciones(String(existingRow[9] || ""), String(input.observaciones || "")),
     ];
 
     const writeRes = await adapter.batchWriteRange(
@@ -509,6 +778,9 @@ export function createLeadsCrmService(adapter: LeadsCrmBackendAdapter = defaultA
     if (!writeRes.ok) {
       return { ok: false, spreadsheetId, sheetLink, error: writeRes.error || "Error escribiendo fila CRM." };
     }
+
+    const finalTotalRows = Math.max(rows.length, targetRowNum, 2);
+    await ensureVisualStyle(spreadsheetId, readRes.tabTitle || "Hoja 1", finalTotalRows, userId, true);
 
     return {
       ok: true,

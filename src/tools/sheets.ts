@@ -447,7 +447,7 @@ const SILVANIA_BORDER = {
   color: { red: 203 / 255, green: 213 / 255, blue: 224 / 255 }
 };
 
-async function getSheetGridAndClient(spreadsheetId: string, userId: number) {
+export async function getSheetGridAndClient(spreadsheetId: string, userId: number) {
   const authClient = await getGoogleAuthForUser(userId);
   if (!authClient) return null;
   const sheets = google.sheets({ version: "v4", auth: authClient });
@@ -1232,13 +1232,192 @@ export const sheetsCreate = async (title: string, userId?: number) => {
   }
 };
 
+export function indexToColumnLetter(colIdxZeroBased: number): string {
+  let n = Math.max(0, Math.floor(colIdxZeroBased)) + 1;
+  let letters = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    letters = String.fromCharCode(65 + rem) + letters;
+    n = Math.floor((n - 1) / 26);
+  }
+  return letters;
+}
+
+/**
+ * Añade de forma atómica una columna al final de la fila 1 de una hoja sin sobrescribir cabeceras existentes
+ * y reaplica el estilo corporativo Silvania a toda la cabecera (A1:{lastCol}1) + ancho/wrap de la nueva columna.
+ */
+export async function sheetsAddColumn(
+  spreadsheetId: string,
+  columnName: string,
+  userId?: number
+): Promise<string> {
+  if (!isValidSpreadsheetId(spreadsheetId)) {
+    return `❌ Error: spreadsheet_id inválido o alucinado.`;
+  }
+  const cleanColName = String(columnName || "").trim();
+  if (!cleanColName) {
+    return `❌ Error: debes indicar un nombre de columna válido.`;
+  }
+  const uId = userId || userContextStore.getStore()?.userId || 0;
+
+  try {
+    const ctx = await getSheetGridAndClient(spreadsheetId, uId);
+    if (!ctx) {
+      return `❌ Error: No hay acceso OAuth a Google Sheets para añadir columna.`;
+    }
+    const { sheets, sheetId } = ctx;
+    const meta = await sheets.spreadsheets.get({
+      spreadsheetId,
+      fields: "sheets(properties(sheetId,title,gridProperties(columnCount,rowCount)))",
+    });
+    const firstSheet = meta.data.sheets?.[0];
+    const tabTitle = firstSheet?.properties?.title || "Hoja 1";
+    const escapedTab = `'${tabTitle.replace(/'/g, "''")}'`;
+
+    const valsRes = await sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${escapedTab}!A1:Z`,
+      valueRenderOption: "UNFORMATTED_VALUE",
+    });
+    const allRows: any[][] = Array.isArray(valsRes.data.values) ? valsRes.data.values : [];
+    const headerRow: any[] = Array.isArray(allRows[0]) ? allRows[0] : [];
+
+    // Idempotencia: comprobar si ya existe esa cabecera (case-insensitive)
+    const existingIdx = headerRow.findIndex(
+      (cell) => String(cell ?? "").trim().toLowerCase() === cleanColName.toLowerCase()
+    );
+
+    let lastNonEmptyCol = -1;
+    for (let c = 0; c < headerRow.length; c++) {
+      if (String(headerRow[c] ?? "").trim() !== "") {
+        lastNonEmptyCol = c;
+      }
+    }
+
+    const targetColIdx = existingIdx >= 0 ? existingIdx : Math.max(0, lastNonEmptyCol + 1);
+    const totalOccupiedCols = Math.max(targetColIdx + 1, lastNonEmptyCol + 1);
+    const totalOccupiedRows = Math.max(allRows.length, 2);
+    const colLetter = indexToColumnLetter(targetColIdx);
+
+    if (existingIdx < 0) {
+      await sheets.spreadsheets.values.update({
+        spreadsheetId,
+        range: `${escapedTab}!${colLetter}1:${colLetter}1`,
+        valueInputOption: "USER_ENTERED",
+        requestBody: { values: [[cleanColName]] },
+      });
+    }
+
+    // Reaplicar cabecera corporativa homogénea sobre A1:{totalOccupiedCols}1 + bordes y formato columna destino
+    const isLongCol = /observaciones|notas|descrip|comentarios|detalle|necesidad/i.test(cleanColName);
+    const colWidth = isLongCol ? 340 : /link|url|meet|web|correo|email/i.test(cleanColName) ? 230 : 170;
+    const requests: any[] = [
+      {
+        updateSheetProperties: {
+          properties: { sheetId, gridProperties: { frozenRowCount: 1 } },
+          fields: "gridProperties.frozenRowCount",
+        },
+      },
+      {
+        repeatCell: {
+          range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: totalOccupiedCols },
+          cell: {
+            userEnteredFormat: {
+              backgroundColor: { red: 26 / 255, green: 54 / 255, blue: 93 / 255 },
+              horizontalAlignment: "CENTER",
+              verticalAlignment: "MIDDLE",
+              wrapStrategy: "WRAP",
+              textFormat: {
+                foregroundColor: { red: 1, green: 1, blue: 1 },
+                fontFamily: "Arial",
+                fontSize: 10,
+                bold: true,
+              },
+            },
+          },
+          fields: "userEnteredFormat(backgroundColor,horizontalAlignment,verticalAlignment,wrapStrategy,textFormat)",
+        },
+      },
+      {
+        updateDimensionProperties: {
+          range: { sheetId, dimension: "ROWS", startIndex: 0, endIndex: 1 },
+          properties: { pixelSize: 38 },
+          fields: "pixelSize",
+        },
+      },
+      {
+        repeatCell: {
+          range: {
+            sheetId,
+            startRowIndex: 1,
+            endRowIndex: totalOccupiedRows,
+            startColumnIndex: targetColIdx,
+            endColumnIndex: targetColIdx + 1,
+          },
+          cell: {
+            userEnteredFormat: {
+              horizontalAlignment: "LEFT",
+              verticalAlignment: "MIDDLE",
+              wrapStrategy: isLongCol ? "WRAP" : "CLIP",
+              textFormat: {
+                foregroundColor: { red: 30 / 255, green: 41 / 255, blue: 59 / 255 },
+                fontFamily: "Arial",
+                fontSize: 10,
+                bold: false,
+              },
+            },
+          },
+          fields: "userEnteredFormat(horizontalAlignment,verticalAlignment,wrapStrategy,textFormat)",
+        },
+      },
+      {
+        updateDimensionProperties: {
+          range: { sheetId, dimension: "COLUMNS", startIndex: targetColIdx, endIndex: targetColIdx + 1 },
+          properties: { pixelSize: colWidth },
+          fields: "pixelSize",
+        },
+      },
+      {
+        updateBorders: {
+          range: {
+            sheetId,
+            startRowIndex: 0,
+            endRowIndex: totalOccupiedRows,
+            startColumnIndex: 0,
+            endColumnIndex: totalOccupiedCols,
+          },
+          top: SILVANIA_BORDER,
+          bottom: SILVANIA_BORDER,
+          left: SILVANIA_BORDER,
+          right: SILVANIA_BORDER,
+          innerHorizontal: SILVANIA_BORDER,
+          innerVertical: SILVANIA_BORDER,
+        },
+      },
+    ];
+
+    await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests } });
+
+    const link = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
+    return (
+      `✅ Columna "${cleanColName}" ${existingIdx >= 0 ? "verificada y formateada" : "añadida"} en ${colLetter}1 (${tabTitle}) con cabecera corporativa homogénea.\n` +
+      `🔗 [Abrir en Google Sheets](${link})`
+    );
+  } catch (err: any) {
+    return `❌ **Error al añadir columna en la hoja:** ${err?.message || String(err)}`;
+  }
+}
+
 export const sheetsRead = async (spreadsheetId: string, range: string, userId?: number) => {
   if (!isValidSpreadsheetId(spreadsheetId)) {
     return `❌ Error: spreadsheet_id inválido o alucinado.`;
   }
   try {
     const result = await runGog(`sheets get ${spreadsheetId} "${range}"`, userId);
-    if (!result || result.includes("error")) throw new Error(result);
+    if (!result || /^\s*(?:❌|error[:\s]|\{"error")/i.test(result.trim())) {
+      throw new Error(result || "Sin respuesta de Google Sheets");
+    }
     return `📊 **DATOS DE LA HOJA**\n${SEP}\n\n${result}`;
   } catch (error: any) {
     if (range.includes("!")) {
@@ -1246,12 +1425,38 @@ export const sheetsRead = async (spreadsheetId: string, range: string, userId?: 
       console.log(`⚠️ Falló sheets get con rango ${range}. Reintentando con rango simplificado ${fallbackRange}...`);
       try {
         const result = await runGog(`sheets get ${spreadsheetId} "${fallbackRange}"`, userId);
-        if (!result || result.includes("error")) throw new Error(result);
+        if (!result || /^\s*(?:❌|error[:\s]|\{"error")/i.test(result.trim())) {
+          throw new Error(result || "Sin respuesta de Google Sheets");
+        }
         return `📊 **DATOS DE LA HOJA**\n${SEP}\n\n${result} *(fallback de rango aplicado)*`;
       } catch (fallbackErr: any) {
-        return `❌ **Error al leer la hoja:** ${fallbackErr.message}`;
+        console.warn("⚠️ [Sheets Read] Fallback CLI falló, intentando lectura directa API v4:", fallbackErr.message);
       }
     }
+
+    try {
+      const authClient = await getGoogleAuthForUser(userId || 0);
+      if (authClient) {
+        const sheets = google.sheets({ version: "v4", auth: authClient });
+        const meta = await sheets.spreadsheets.get({
+          spreadsheetId,
+          fields: "sheets(properties(title))",
+        });
+        const firstTab = meta.data.sheets?.[0]?.properties?.title || "Hoja 1";
+        const cleanRange = range.includes("!") ? range : `'${firstTab.replace(/'/g, "''")}'!${range}`;
+        const vals = await sheets.spreadsheets.values.get({
+          spreadsheetId,
+          range: cleanRange,
+          valueRenderOption: "UNFORMATTED_VALUE",
+        });
+        const rows = Array.isArray(vals.data.values) ? vals.data.values : [];
+        const formatted = rows.map((r, i) => `Fila ${i + 1}: ${r.map((c) => String(c ?? "")).join(" | ")}`).join("\n");
+        return `📊 **DATOS DE LA HOJA (${firstTab})**\n${SEP}\n\n${formatted || "(Hoja vacía)"}`;
+      }
+    } catch (apiErr: any) {
+      return `❌ **Error al leer la hoja:** ${apiErr?.message || error.message}`;
+    }
+
     return `❌ **Error al leer la hoja:** ${error.message}`;
   }
 };

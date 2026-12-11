@@ -11,7 +11,7 @@ import { linkedinAutoService } from "../services/linkedinAuto.js";
 import { leadsCrmService } from "../services/leadsCrm.js";
 import { calendarList, calendarCreate, calendarDelete, calendarUpdate, calendarFindFreeSlots } from "./calendar.js";
 import { userContextStore } from "../services/context.js";
-import { sheetsList, sheetsCreate, sheetsRead, sheetsWrite, sheetsAppend, sheetsCreateInvoice, sheetsCreateBudget } from "./sheets.js";
+import { sheetsList, sheetsCreate, sheetsRead, sheetsWrite, sheetsAppend, sheetsAddColumn, sheetsCreateInvoice, sheetsCreateBudget } from "./sheets.js";
 import { runGog } from "./gogWrapper.js";
 import { searchSkills, getSkill, installSkill, createSkill, loadSkills, loadSkillsSummary, loadSkill } from "./skills.js";
 import { webSearch, readUrl } from "./webSearch.js";
@@ -267,6 +267,10 @@ export const tools = {
   sheets_append: async ({ spreadsheet_id, range, values, userId }: { spreadsheet_id: string; range?: string; values: string | any[][]; userId?: number }) => {
     const uId = userId || userContextStore.getStore()?.userId;
     return await sheetsAppend(spreadsheet_id, range || "A:O", values, uId);
+  },
+  sheets_add_column: async ({ spreadsheet_id, column_name, userId }: { spreadsheet_id: string; column_name: string; userId?: number }) => {
+    const uId = userId || userContextStore.getStore()?.userId;
+    return await sheetsAddColumn(spreadsheet_id, column_name, uId);
   },
   sheets_create_invoice: async (params: {
     spreadsheet_id?: string;
