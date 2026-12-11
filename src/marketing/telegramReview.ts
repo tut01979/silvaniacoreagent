@@ -34,6 +34,9 @@ export const telegramReview = {
     if (draft.format === "youtube_long" || draft.format === "youtube_short" || draft.format === "tiktok" || draft.format === "whatsapp_video") {
       keyboard.text("📜 Ver Guión Detallado", `mkt_scr_${draft.id}`);
     }
+    if (draft.format === "youtube_long") {
+      keyboard.row().text("📱 Convertir Motion a 9:16 (WhatsApp)", `mkt_wa916_${draft.id}`);
+    }
 
     const techFooter = `\n\n⚙️ _Stack: LLM: ${draft.llmModel || "gemini"} | Voz: ${draft.voiceProvider || "edge-free"} | Img: ${draft.imageProvider || "flux-free"}_`;
 
@@ -616,6 +619,9 @@ export const telegramReview = {
             .text("📦 Ver Pack Multirredes (1-Click)", `mkt_pack_${draftId}`)
             .row()
             .text("💚 Generar Vídeo WhatsApp 30s + Copy", `mkt_wa_${draftId}`);
+          if (draft.format === "youtube_long") {
+            followUpKeyboard.row().text("📱 Convertir a Motion 9:16 (WhatsApp)", `mkt_wa916_${draftId}`);
+          }
           if (youtubeNeedsReconnect) {
             followUpKeyboard.row().text("🔗 Reconectar YouTube (@silvania_ai)", "mkt_ytauth");
           }
@@ -657,9 +663,29 @@ export const telegramReview = {
           .text("📦 Ver Pack Multirredes (1-Click)", `mkt_pack_${draftId}`)
           .row()
           .text("💚 Generar Vídeo WhatsApp 30s + Copy", `mkt_wa_${draftId}`);
+        if (draft.format === "youtube_long") {
+          followUpKeyboard.row().text("📱 Convertir a Motion 9:16 (WhatsApp)", `mkt_wa916_${draftId}`);
+        }
         await ctx.reply(reportText, { parse_mode: "Markdown", reply_markup: followUpKeyboard });
         return true;
       }
+    }
+
+    if (action === "wa916") {
+      await ctx.answerCallbackQuery({ text: "📱 Convirtiendo Motion a 9:16..." }).catch(() => {});
+      await ctx.reply(
+        `📱 *Convirtiendo a Motion 2D vertical (9:16) para WhatsApp / Shorts...*\n📌 _${draft.videoScript?.title || draft.topic}_`,
+        { parse_mode: "Markdown" }
+      );
+      try {
+        const convRes = await convertMotionDraftToVertical916({ userId: draft.userId, bot, draft });
+        if (!convRes.ok) {
+          await ctx.reply(`❌ No se pudo convertir el Motion a 9:16: ${convRes.error || "error desconocido"}`);
+        }
+      } catch (convErr: any) {
+        await ctx.reply(`❌ Error convirtiendo Motion a 9:16: ${convErr?.message || convErr}`);
+      }
+      return true;
     }
 
     if (action === "wa") {
@@ -777,4 +803,129 @@ function cleanupDraftTempMedia(draft: MarketingDraft): void {
       // ignore temp cleanup errors
     }
   }
+}
+
+export async function convertMotionDraftToVertical916(opts: {
+  userId: number;
+  bot: Bot;
+  draft?: MarketingDraft | null;
+  fallbackTitle?: string;
+}): Promise<{ ok: boolean; draftId?: string; error?: string }> {
+  const { userId, bot, draft } = opts;
+  const { createMotionSummaryVideoTool, getLastMotionVideoForUser } = await import("../tools/motionVideo.js");
+  const { clearPendingTelegramVideos } = await import("../tools/documents.js");
+  const { marketingManager } = await import("./manager.js");
+
+  const lastMotion = getLastMotionVideoForUser(userId);
+  const rawTitle =
+    draft?.videoScript?.title ||
+    lastMotion?.title ||
+    opts.fallbackTitle ||
+    draft?.topic ||
+    "";
+
+  const cleanTitle = rawTitle.replace(/\s*\(9:16\)\s*$/i, "").trim();
+  if (!cleanTitle && !lastMotion) {
+    return {
+      ok: false,
+      error: "No encontré ningún vídeo Motion reciente para convertir. Genera primero uno o pídemelo directamente.",
+    };
+  }
+
+  const draftScenes = (draft?.videoScript?.scenes || []).filter(
+    (s) => s && !/Vídeo MP4 externo/i.test(String(s.visualPrompt || ""))
+  );
+  const useLastScenes =
+    Boolean(lastMotion?.scenes?.length) &&
+    (!draftScenes.length || (lastMotion!.scenes.length >= draftScenes.length));
+
+  const scenes = useLastScenes
+    ? lastMotion!.scenes.map((s) => ({
+        title: s.title,
+        subtitle: s.subtitle,
+        narration: s.narration,
+      }))
+    : draftScenes.length > 0
+      ? draftScenes.map((s) => ({
+          title: s.onScreenText || `Escena ${s.sceneNumber}`,
+          subtitle: s.timestamp,
+          narration: s.narration,
+        }))
+      : [
+          {
+            title: cleanTitle || "Silvania AI",
+            subtitle: "Automatización Ejecutiva 24/7",
+            narration: draft?.videoScript?.hook || draft?.socialContent?.copy || cleanTitle,
+          },
+          {
+            title: "Pruébalo en silvania.ai",
+            bullets: ["Telegram + WhatsApp + Web 24/7", "Control total de precios y CRM"],
+            narration: draft?.socialContent?.callToAction || "Descubre cómo automatizar tu negocio en silvania.ai.",
+          },
+        ];
+
+  const narrationScript =
+    (useLastScenes ? lastMotion?.narrationScript : undefined) ||
+    scenes.map((s) => s.narration).filter(Boolean).join(" ") ||
+    draft?.socialContent?.copy ||
+    cleanTitle;
+
+  const sourceDuration = Math.max(
+    20,
+    Math.round(
+      draft?.realDurationSeconds ||
+        lastMotion?.durationSeconds ||
+        draft?.videoScript?.totalEstimatedDurationSeconds ||
+        45
+    )
+  );
+
+  const renderRes = await createMotionSummaryVideoTool({
+    userId,
+    title: cleanTitle || "Silvania Motion Vertical",
+    subtitle: "Formato Vertical WhatsApp / Shorts (9:16)",
+    aspect_ratio: "9:16",
+    theme: "dark_executive",
+    scenes,
+    narration_script: narrationScript,
+    include_voiceover: true,
+    include_music: true,
+    target_duration_seconds: sourceDuration,
+    send_telegram: false,
+  });
+
+  if (/^⏳|^❌/.test(renderRes.trim())) {
+    return { ok: false, error: renderRes };
+  }
+
+  const verticalMotion = getLastMotionVideoForUser(userId);
+  if (!verticalMotion?.filePath || !fs.existsSync(verticalMotion.filePath)) {
+    return { ok: false, error: "No se pudo localizar el MP4 vertical recién generado." };
+  }
+
+  clearPendingTelegramVideos(userId);
+  const waCopy =
+    draft?.socialContent?.copy ||
+    `${cleanTitle}\n\n${narrationScript.slice(0, 320)}\n\n👉 Descúbrelo en https://silvania.ai`;
+
+  const bridgeRes = await marketingManager.createDraftFromExternalVideo({
+    userId,
+    bot,
+    videoPath: verticalMotion.filePath,
+    filename: verticalMotion.filename,
+    title: `${cleanTitle} (9:16)`.slice(0, 90),
+    topic: draft?.topic || cleanTitle,
+    customCopy: waCopy,
+    aspectRatio: "9:16",
+    durationSeconds: verticalMotion.durationSeconds,
+    driveLink: verticalMotion.driveLink,
+    narrationScript: verticalMotion.narrationScript,
+    scenes: verticalMotion.scenes,
+  });
+
+  if (!bridgeRes.ok || !bridgeRes.draft) {
+    return { ok: false, error: bridgeRes.error || "Error enviando versión 9:16 a HITL" };
+  }
+
+  return { ok: true, draftId: bridgeRes.draft.id };
 }

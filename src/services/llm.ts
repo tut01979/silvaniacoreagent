@@ -673,9 +673,10 @@ export const llmService = {
               target_duration_seconds: { type: "number", description: "Duración objetivo en segundos (entre 10 y 330; p.ej. 300 para 5 minutos, default 25)" },
               filename: { type: "string", description: "Nombre de archivo MP4 personalizado (opcional)" },
               parent_id: { type: "string", description: "Carpeta de Google Drive (opcional, por defecto silvania/presentaciones)" },
-              send_telegram: { type: "boolean", description: "Enviar el MP4 directamente en Telegram (default true; usa false si en el mismo turno llamas a send_video_to_marketing_hitl para no enviarlo dos veces)" }
+              send_telegram: { type: "boolean", description: "Enviar el MP4 directamente en Telegram (default true; usa false si en el mismo turno llamas a send_video_to_marketing_hitl para no enviarlo dos veces)" },
+              source_last_motion: { type: "boolean", description: "Si es true, reutiliza automáticamente título, escenas y guion del último vídeo Motion del usuario (ideal para convertir el último Motion 16:9 a vertical 9:16 sin reescribir ni usar fotos)." }
             },
-            required: ["title", "scenes"]
+            required: ["title"]
           }
         }
       },

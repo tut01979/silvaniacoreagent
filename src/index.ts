@@ -5218,6 +5218,29 @@ bot.command(["setter", "prospecting", "leads"], async (ctx) => {
   }
 });
 
+bot.command("motion916", async (ctx) => {
+  const userId = ctx.from!.id;
+  const caps = await resolveUserCapabilities(userId);
+  if (!caps.modules.marketing) {
+    return ctx.reply("🔒 Silvania Marketing Studio no está habilitado en tu plan actual.");
+  }
+  const { marketingDb } = await import("./marketing/database.js");
+  const { convertMotionDraftToVertical916 } = await import("./marketing/telegramReview.js");
+  const recent = marketingDb.listUserDrafts(userId, 10);
+  const lastHorizontal = recent.find((d) => d.format === "youtube_long") || recent[0] || null;
+  await ctx.reply("📱 *Convirtiendo tu último vídeo Motion a vertical 9:16 (WhatsApp / Shorts)...*", { parse_mode: "Markdown" });
+  void (async () => {
+    try {
+      const res = await convertMotionDraftToVertical916({ userId, bot, draft: lastHorizontal });
+      if (!res.ok) {
+        await ctx.api.sendMessage(userId, `❌ ${res.error || "No se pudo convertir el vídeo Motion a 9:16."}`).catch(() => {});
+      }
+    } catch (err: any) {
+      await ctx.api.sendMessage(userId, `❌ Error convirtiendo Motion a 9:16: ${err?.message || err}`).catch(() => {});
+    }
+  })();
+});
+
 bot.command(["marketing", "marketin", "marketingstudio"], async (ctx) => {
   const userId = ctx.from!.id;
   const adminIds = config.marketing?.adminIds || [1572946817];
@@ -5251,6 +5274,7 @@ bot.command(["marketing", "marketin", "marketingstudio"], async (ctx) => {
       "• `/marketing video [youtube] [tema]` - Vídeo horizontal 16:9 extendido\n" +
       "• `/marketing short [tiktok] [tema]` - Vídeo vertical 9:16 ágil\n" +
       "• `/marketing whatsapp [tema]` - Vídeo vertical 9:16 de 30s para WhatsApp\n" +
+      "• `/marketing motion916` (o `/motion916`) - Convertir último Motion 16:9 a vertical 9:16\n" +
       "• `/marketing post [linkedin|x|telegram] [tema]` - Post adaptado con imagen y audio\n" +
       "• `/marketing setup` - Revisar/crear carpetas visuales de marca en Drive\n" +
       (isAdmin
@@ -5444,6 +5468,25 @@ bot.command(["marketing", "marketin", "marketingstudio"], async (ctx) => {
     } catch (err: any) {
       return ctx.reply(`❌ Error en LeadSetter: ${err.message}`);
     }
+  }
+
+  if (subCmd === "motion916" || subCmd === "vertical" || subCmd === "9:16") {
+    const { marketingDb } = await import("./marketing/database.js");
+    const { convertMotionDraftToVertical916 } = await import("./marketing/telegramReview.js");
+    const recent = marketingDb.listUserDrafts(userId, 10);
+    const lastHorizontal = recent.find((d) => d.format === "youtube_long") || recent[0] || null;
+    await ctx.reply("📱 *Convirtiendo tu último vídeo Motion a vertical 9:16 (WhatsApp / Shorts)...*", { parse_mode: "Markdown" });
+    void (async () => {
+      try {
+        const res = await convertMotionDraftToVertical916({ userId, bot, draft: lastHorizontal });
+        if (!res.ok) {
+          await ctx.api.sendMessage(userId, `❌ ${res.error || "No se pudo convertir el vídeo Motion a 9:16."}`).catch(() => {});
+        }
+      } catch (err: any) {
+        await ctx.api.sendMessage(userId, `❌ Error convirtiendo Motion a 9:16: ${err?.message || err}`).catch(() => {});
+      }
+    })();
+    return;
   }
 
   // Subcomando de Campaña Omnicanal

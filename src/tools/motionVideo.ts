@@ -52,6 +52,7 @@ export interface CreateMotionSummaryVideoParams {
   filename?: string;
   parent_id?: string;
   send_telegram?: boolean;
+  source_last_motion?: boolean;
   userId?: number;
 }
 
@@ -872,7 +873,11 @@ export async function createMotionSummaryVideoTool(
   params: CreateMotionSummaryVideoParams
 ): Promise<string> {
   const userId = params.userId || 0;
-  const title = String(params.title || "").trim() || "Resumen Ejecutivo Silvania";
+  const sourceLast = params.source_last_motion && userId ? getLastMotionVideoForUser(userId) : null;
+  const title =
+    String(params.title || "").trim() ||
+    (sourceLast?.title ? `${sourceLast.title} (9:16)` : "") ||
+    "Resumen Ejecutivo Silvania";
 
   if (isMotionRenderActive()) {
     return (
@@ -891,12 +896,21 @@ export async function createMotionSummaryVideoTool(
   const sendToTelegram = params.send_telegram !== false;
   const targetDur = Math.max(
     MOTION_LIMITS.MIN_DURATION_SEC,
-    Math.min(MOTION_LIMITS.MAX_DURATION_SEC, Number(params.target_duration_seconds || MOTION_LIMITS.DEFAULT_DURATION_SEC))
+    Math.min(
+      MOTION_LIMITS.MAX_DURATION_SEC,
+      Number(params.target_duration_seconds || sourceLast?.durationSeconds || MOTION_LIMITS.DEFAULT_DURATION_SEC)
+    )
   );
 
-  const rawScenes = Array.isArray(params.scenes)
+  const paramScenes = Array.isArray(params.scenes)
     ? params.scenes.filter((s) => s && (s.title || s.on_screen_text || s.metrics?.length || s.bullets?.length))
     : [];
+  const rawScenes: MotionSummarySceneInput[] =
+    paramScenes.length > 0
+      ? paramScenes
+      : sourceLast?.scenes?.length
+        ? sourceLast.scenes.map((s) => ({ title: s.title, subtitle: s.subtitle, narration: s.narration }))
+        : [];
   const normalizedScenes: MotionSummarySceneInput[] =
     rawScenes.length === 0
       ? [
@@ -910,7 +924,10 @@ export async function createMotionSummaryVideoTool(
           ]
         : rawScenes.slice(0, MOTION_LIMITS.MAX_SCENES);
 
-  const combinedNarration = resolveMotionNarration(params.narration_script, normalizedScenes);
+  const combinedNarration = resolveMotionNarration(
+    params.narration_script || sourceLast?.narrationScript,
+    normalizedScenes
+  );
 
   const intermediatePaths: string[] = [];
   let outputMp4Path = "";
