@@ -318,7 +318,7 @@ export function classifyRequiresTools(
 ): { requiresTools: boolean; forcedReason?: string } {
   const baseToolsRegex = /crea|crear|agendar|apunta|apuntar|anota|anotar|lista|listar|busca|buscar|envia|envía|envias|envías|manda|mandar|lee|leer|open|genera|generar|sube|subir|mueve|mover|borra|borrar|investiga|investigar|resume|resumir|transcribe|transcribir|factura|presupuesto|presupuestos|proforma|proformas|cotizacion|cotizaciones|plantilla|rectifica|rectificar|modifica|modificar|cambia|cambiar|actualiza|actualizar|edita|editar|corrige|corregir|añade|añadir|anade|anadir|agrega|agregar|quita|quitar|rellena|rellenar|evento|correo|\bmail\b|email|gmail|mensaje|recibido|bandeja|drive|carpeta|archivo|subir|descargar|mkdir|calendar|calendario|cita|reunion|reunión|agenda|programar|youtube|video|transcripcion|transcripción|sheets|excel|hoja|celda|fila|columna|campos|web_search|read_url|noticia|noticias|memoria|historial|resumen|recordar|recuerdas|ayer|hablamos|primera|conversacion|conversación|dijiste|dije|skill|skills|habilidad|habilidades|entra|entrar|visita|visitar|accede|acceder|mira|mirar|consulta|consultar|url|urls|web|sitio|pagina|página|portal|internet|link|enlace|silvania|sylvania|https?:\/\/|[a-zA-Z0-9-]+\.(ai|com|es|org|net|io|co|dev|app)\b/i;
 
-  const antiFastPathRegex = /factura|facturas|invoice|iva|investig|protocolo|empresa|paleplast|maps|correo|gmail|drive|list|enlace|intent|ejecut|autoriz|gmail_list|drive_list|read_url|web_search|whatsapp|wasap|wsp|unipile|vincular|conectar|\bqr\b|hueco|huecos|disponibilidad|disponible|libre|libres|me dedico|mi negocio|mi objetivo|cliente ideal|p[uú]blico objetivo|tono preferido|objetivo principal|modo\s+(ejecutivo|marketing|soporte|investigador)|rol\s+(ejecutivo|marketing|soporte|investigador)|firma|slogan|lema|redes sociales|instagram|linkedin|propuesta de valor|icp|objeci[oó]n|objeciones|excluir|exclusiones|\bcta\b|remitente|personaliz|configur|setter|marketing|ficha|perfil|mi nombre es|me llamo|prefiero tono|\bprompt\b|prompts|instrucciones|carpeta|recargar|cargar config|\bleads?\b|\bcrm\b|\bobservaciones\b|\bguion\b|en\s+voz\s+alta|l[eé]e(?:me|lo|la)?|respuesta\s+anterior|publica|publicar|\bshort\b|campa[ñn]a|sitio\s+web|difund|programar|redes|añade texto|anade texto|ponle texto|pon texto|cop[yi]/i;
+  const antiFastPathRegex = /factura|facturas|invoice|iva|investig|protocolo|empresa|paleplast|maps|correo|gmail|drive|list|enlace|intent|ejecut|autoriz|gmail_list|drive_list|read_url|web_search|whatsapp|wasap|wsp|unipile|vincular|conectar|\bqr\b|hueco|huecos|disponibilidad|disponible|libre|libres|me dedico|mi negocio|mi objetivo|cliente ideal|p[uú]blico objetivo|tono preferido|objetivo principal|modo\s+(ejecutivo|marketing|soporte|investigador)|rol\s+(ejecutivo|marketing|soporte|investigador)|firma|slogan|lema|redes sociales|instagram|linkedin|invitaci[oó]n|invitaciones|propuesta de valor|icp|objeci[oó]n|objeciones|excluir|exclusiones|\bcta\b|remitente|personaliz|configur|setter|marketing|ficha|perfil|mi nombre es|me llamo|prefiero tono|\bprompt\b|prompts|instrucciones|carpeta|recargar|cargar config|\bleads?\b|\bcrm\b|\bobservaciones\b|\bguion\b|en\s+voz\s+alta|l[eé]e(?:me|lo|la)?|respuesta\s+anterior|publica|publicar|\bshort\b|campa[ñn]a|sitio\s+web|difund|programar|redes|añade texto|anade texto|ponle texto|pon texto|cop[yi]/i;
 
   const hasDriveFileId = /\b[a-zA-Z0-9_-]{25,65}\b/.test(userMessage);
   const isDocOrFile = /\b(pdf|documento|documentos|doc|docx|word|gdoc|md|markdown|archivo|archivos|analiza|analizar|analisis|análisis|analyze|adjunto|adjuntos|pptx|ppt|powerpoint|presentaci[oó]n|presentaciones|diapositivas|slides|informe|propuesta|contrato|sentencia|convierte|convertir|convertirlo|edita|editar|imagen|im[aá]genes|foto|fotos|ticket|recibo|albar[aá]n|v[ií]deo|video|motion|mp4)\b/i.test(userMessage);
@@ -726,6 +726,16 @@ export async function runAgent(
     } catch {}
 
     const activeSheetsBlock = await buildActiveSheetsContextBlock(userId);
+    const isMarketingAdmin = (config.marketing?.adminIds || [1572946817]).includes(userId);
+    const linkedinAutoContextBlock = isMarketingAdmin
+      ? config.linkedinAuto.enabled
+        ? `\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n## 💼 LINKEDIN AUTÓNOMO P0 (UNIPILE — SOLO ADMIN)\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+          `- Estado: ACTIVO (tope diario ${config.linkedinAuto.maxAcceptPerDay} aceptaciones, ${config.linkedinAuto.maxMessagePerDay} mensajes, includeBDefault=${config.linkedinAuto.includeBDefault}).\n` +
+          `- Herramientas reales: \`linkedin_run_invite_batch\`, \`linkedin_list_invitations\`, \`linkedin_classify_profile\`, \`linkedin_accept_invitation\`, \`linkedin_send_message\`.\n` +
+          `- REGLA ANTI-ALUCINACIÓN OBLIGATORIA: **PROHIBIDO afirmar que se listó, aceptó una invitación o envió un mensaje en LinkedIn sin haber recibido un output \`role=tool\` exitoso en este turno.** Si Unipile falla o LinkedIn está STOPPED, informa del error real sin fingir éxito ni inventar perfiles. Nunca incluyas precios en mensajes de LinkedIn.`
+        : `\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n## 💼 LINKEDIN AUTÓNOMO P0 (UNIPILE — DESACTIVADO)\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+          `- Estado: DESACTIVADO (\`LINKEDIN_AUTO_ENABLED=false\`). PROHIBIDO simular que aceptas invitaciones o envías mensajes en LinkedIn; si el admin pide ejecutar el flujo autónomo de LinkedIn, indícale que active \`LINKEDIN_AUTO_ENABLED=true\`.`
+      : "";
 
     // 4. Configurar System Prompt
     const systemPrompt = `Eres Silvania CoreAgent, el asistente ejecutivo modular de Silvania.ai que opera desde Telegram.
@@ -736,7 +746,7 @@ Formato ISO local: ${isoLocal}
 Zona horaria: Europe/Madrid (${offsetStr}). Usa estas fechas y offset para crear eventos o calcular fechas. NO llames a get_current_time.
 
 ${calendarText}
-${marketingContextBlock}
+${marketingContextBlock}${linkedinAutoContextBlock}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ## 🔷 IDENTIDAD DEL AGENTE (SILVANIA COREAGENT)

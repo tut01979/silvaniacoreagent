@@ -217,6 +217,34 @@ const migrations: { [version: number]: () => void } = {
     } catch (e: any) {
       console.warn("⚠️ Error creando tabla whatsapp_owner_chats:", e.message);
     }
+  },
+  11: () => {
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS linkedin_daily_actions (
+          date TEXT PRIMARY KEY,
+          accepts INTEGER NOT NULL DEFAULT 0,
+          messages INTEGER NOT NULL DEFAULT 0,
+          updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS linkedin_action_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          date TEXT NOT NULL,
+          userId INTEGER NOT NULL,
+          targetId TEXT NOT NULL,
+          actionType TEXT NOT NULL,
+          profileClass TEXT,
+          result TEXT NOT NULL,
+          detail TEXT,
+          createdAt DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      db.exec("CREATE INDEX IF NOT EXISTS idx_linkedin_logs_date ON linkedin_action_logs(date)");
+    } catch (e: any) {
+      console.warn("⚠️ Error creando tablas linkedin_daily_actions / logs:", e.message);
+    }
   }
 };
 
@@ -1267,6 +1295,94 @@ export const dbService = {
     } catch {
       return "hitl";
     }
+  },
+
+  getLinkedInDailyCounts: (dateStr: string): { date: string; accepts: number; messages: number } => {
+    try {
+      const row = db
+        .prepare("SELECT date, accepts, messages FROM linkedin_daily_actions WHERE date = ?")
+        .get(dateStr) as { date: string; accepts: number; messages: number } | undefined;
+      return row || { date: dateStr, accepts: 0, messages: 0 };
+    } catch {
+      return { date: dateStr, accepts: 0, messages: 0 };
+    }
+  },
+
+  incrementLinkedInDailyAction: (
+    dateStr: string,
+    kind: "accept" | "message",
+    delta: number = 1
+  ): { date: string; accepts: number; messages: number } => {
+    const incAccept = kind === "accept" ? Math.max(0, delta) : 0;
+    const incMessage = kind === "message" ? Math.max(0, delta) : 0;
+    db.prepare(`
+      INSERT INTO linkedin_daily_actions (date, accepts, messages, updatedAt)
+      VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(date) DO UPDATE SET
+        accepts = accepts + excluded.accepts,
+        messages = messages + excluded.messages,
+        updatedAt = CURRENT_TIMESTAMP
+    `).run(dateStr, incAccept, incMessage);
+    return dbService.getLinkedInDailyCounts(dateStr);
+  },
+
+  logLinkedInAction: (entry: {
+    date: string;
+    userId: number;
+    targetId: string;
+    actionType: string;
+    profileClass?: string;
+    result: string;
+    detail?: string;
+  }): void => {
+    try {
+      db.prepare(`
+        INSERT INTO linkedin_action_logs (date, userId, targetId, actionType, profileClass, result, detail)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        entry.date,
+        entry.userId,
+        entry.targetId,
+        entry.actionType,
+        entry.profileClass || null,
+        entry.result,
+        entry.detail || null
+      );
+    } catch (e: any) {
+      console.warn("⚠️ Error guardando log LinkedIn en SQLite:", e.message);
+    }
+  },
+
+  listLinkedInActionLogs: (dateStr?: string, limit: number = 50): Array<{
+    id: number;
+    date: string;
+    userId: number;
+    targetId: string;
+    actionType: string;
+    profileClass: string | null;
+    result: string;
+    detail: string | null;
+    createdAt: string;
+  }> => {
+    try {
+      if (dateStr) {
+        return db
+          .prepare("SELECT * FROM linkedin_action_logs WHERE date = ? ORDER BY id DESC LIMIT ?")
+          .all(dateStr, limit) as any;
+      }
+      return db
+        .prepare("SELECT * FROM linkedin_action_logs ORDER BY id DESC LIMIT ?")
+        .all(limit) as any;
+    } catch {
+      return [];
+    }
+  },
+
+  resetLinkedInDailyCountsForDate: (dateStr: string): void => {
+    try {
+      db.prepare("DELETE FROM linkedin_daily_actions WHERE date = ?").run(dateStr);
+      db.prepare("DELETE FROM linkedin_action_logs WHERE date = ?").run(dateStr);
+    } catch {}
   },
 
   close: (): void => {

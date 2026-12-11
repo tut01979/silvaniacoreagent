@@ -7,6 +7,7 @@ import { driveList, driveSearch, driveMkdir, driveMove, driveUpload, driveRemove
 import { createDocumentTool, createPresentationTool, convertOrEditDriveDocumentTool } from "./documents.js";
 import { createMotionSummaryVideoTool, getLastMotionVideoForUser } from "./motionVideo.js";
 import { classifyWorkload } from "../services/capacityManager.js";
+import { linkedinAutoService } from "../services/linkedinAuto.js";
 import { calendarList, calendarCreate, calendarDelete, calendarUpdate, calendarFindFreeSlots } from "./calendar.js";
 import { userContextStore } from "../services/context.js";
 import { sheetsList, sheetsCreate, sheetsRead, sheetsWrite, sheetsAppend, sheetsCreateInvoice, sheetsCreateBudget } from "./sheets.js";
@@ -1140,6 +1141,119 @@ export const tools = {
         try { fs.unlinkSync(tempDownloadPath); } catch {}
       }
     }
+  },
+
+  linkedin_list_invitations: async (params: { userId?: number; limit?: number; cursor?: string }) => {
+    const res = await linkedinAutoService.listInvitations({
+      userId: params.userId,
+      limit: params.limit,
+      cursor: params.cursor,
+    });
+    if (!res.ok) {
+      return res.error || "❌ No se pudieron listar invitaciones de LinkedIn.";
+    }
+    return JSON.stringify(
+      {
+        ok: true,
+        count: res.invitations.length,
+        nextCursor: res.nextCursor || null,
+        invitations: res.invitations.map((inv) => ({
+          invitationId: inv.invitationId,
+          providerId: inv.providerId,
+          name: inv.name,
+          headline: inv.headline,
+          profileUrl: inv.profileUrl,
+          mutuals: inv.mutualCount ?? null,
+          invitationText: inv.invitationText || null,
+        })),
+      },
+      null,
+      2
+    );
+  },
+
+  linkedin_classify_profile: async (params: {
+    userId?: number;
+    name: string;
+    headline: string;
+    invitation_text?: string;
+  }) => {
+    const cls = await linkedinAutoService.classifyProfile({
+      name: params.name,
+      headline: params.headline,
+      invitationText: params.invitation_text,
+    });
+    return JSON.stringify(cls, null, 2);
+  },
+
+  linkedin_accept_invitation: async (params: {
+    userId?: number;
+    invitation_id?: string;
+    invitationId?: string;
+    includeB?: boolean;
+    name?: string;
+    headline?: string;
+  }) => {
+    const invId = String(params.invitation_id || params.invitationId || "").trim();
+    const res = await linkedinAutoService.acceptInvitation({
+      userId: params.userId,
+      invitationId: invId,
+      includeB: params.includeB,
+      name: params.name,
+      headline: params.headline,
+    });
+    return JSON.stringify(res, null, 2);
+  },
+
+  linkedin_send_message: async (params: {
+    userId?: number;
+    profile_id?: string;
+    profileId?: string;
+    text?: string;
+    name?: string;
+    headline?: string;
+  }) => {
+    const pId = String(params.profile_id || params.profileId || "").trim();
+    const res = await linkedinAutoService.sendMessage({
+      userId: params.userId,
+      profileId: pId,
+      text: params.text,
+      name: params.name,
+      headline: params.headline,
+    });
+    return JSON.stringify(res, null, 2);
+  },
+
+  linkedin_run_invite_batch: async (params: {
+    userId?: number;
+    maxAccept?: number;
+    maxMessage?: number;
+    includeB?: boolean;
+  }) => {
+    const res = await linkedinAutoService.runInviteBatch({
+      userId: params.userId,
+      maxAccept: params.maxAccept,
+      maxMessage: params.maxMessage,
+      includeB: params.includeB,
+    });
+    return JSON.stringify(
+      {
+        ok: res.ok,
+        stopped: Boolean(res.stopped),
+        error: res.error || null,
+        date: res.date,
+        accepted: res.accepted,
+        messaged: res.messaged,
+        ignoredC: res.ignoredC,
+        skippedB: res.skippedB,
+        errors: res.errors,
+        dailyCounts: res.dailyCounts,
+        capReached: res.capReached,
+        summaryText: res.summaryText,
+      },
+      null,
+      2
+    );
   }
 };
 
@@ -1158,12 +1272,22 @@ export async function executeTool(name: string, args: any, userId?: number): Pro
     }
   }
 
-  // 1. Restricción de seguridad de execute_command a nivel de administrador
+  // 1. Restricción de seguridad de execute_command y LinkedIn autónomo a nivel de administrador
   if (name === "execute_command") {
     const adminId = config.telegram.allowedUsers[0] || 1572946817;
     if (!userId || userId !== adminId) {
       const warning = await handleSecurityAlert(userId || 0, "Usuario de Telegram", "Intento no autorizado de usar execute_command (consola remota).");
       return warning;
+    }
+  }
+
+  if (name.startsWith("linkedin_")) {
+    const admins = config.marketing?.adminIds || [1572946817];
+    if (!userId || !admins.includes(userId)) {
+      return "⛔ Acceso denegado: la gestión autónoma de LinkedIn está restringida a MARKETING_ADMIN_IDS.";
+    }
+    if (!config.linkedinAuto.enabled) {
+      return "⏸️ LinkedIn autónomo está desactivado (`LINKEDIN_AUTO_ENABLED=false`). Configura `LINKEDIN_AUTO_ENABLED=true` para habilitarlo.";
     }
   }
 

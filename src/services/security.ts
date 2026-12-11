@@ -12,6 +12,17 @@ export function setAdminTelegramNotifier(notifier: (message: string) => Promise<
   telegramNotifier = notifier;
 }
 
+export async function notifyAdminTelegram(message: string): Promise<boolean> {
+  if (!telegramNotifier) return false;
+  try {
+    await telegramNotifier(message);
+    return true;
+  } catch (err: any) {
+    console.warn("⚠️ Error enviando notificación Telegram al admin:", err?.message || err);
+    return false;
+  }
+}
+
 /**
  * Escribe un evento en el archivo de registro físico data/security.log
  */

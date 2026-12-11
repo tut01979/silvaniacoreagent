@@ -103,6 +103,16 @@ export const config = {
     sheetId: (process.env.LEADS_SHEET_ID || "1ElTMzyrxuj0oyLZKW5U0iq6T-9GGx7OqaZmExQZ9eFo").trim(),
     sheetTitle: "Leads y Citas Agendadas"
   },
+  linkedinAuto: {
+    enabled: process.env.LINKEDIN_AUTO_ENABLED === "true",
+    maxAcceptPerDay: Math.max(1, parseInt(process.env.LINKEDIN_MAX_ACCEPT_PER_DAY || "5", 10) || 5),
+    maxMessagePerDay: Math.max(1, parseInt(process.env.LINKEDIN_MAX_MESSAGE_PER_DAY || "5", 10) || 5),
+    includeBDefault: process.env.LINKEDIN_INCLUDE_B_DEFAULT === "true",
+    minDelaySec: Math.max(0, parseInt(process.env.LINKEDIN_MIN_DELAY_SEC || "30", 10) || 30),
+    maxDelaySec: Math.max(0, parseInt(process.env.LINKEDIN_MAX_DELAY_SEC || "90", 10) || 90),
+    unipileAccountId: (process.env.UNIPILE_LINKEDIN_ACCOUNT_ID || "").trim(),
+    timezone: process.env.LINKEDIN_DAILY_TZ || "Europe/Madrid",
+  },
   tempDir: "./temp"
 };
 

@@ -223,6 +223,8 @@ export const llmService = {
     const targetModel = resolveActiveModel(model, config.llm.openRouterModel);
     const adminId = config.telegram.allowedUsers[0] || 1572946817;
     const isAdmin = userId === adminId;
+    const marketingAdmins = config.marketing?.adminIds || [1572946817];
+    const isMarketingAdmin = Boolean(userId && marketingAdmins.includes(userId));
     const userIsBeta = isBetaUser(userId);
     const userCaps = userId ? await resolveUserCapabilities(userId) : null;
     const targetModulesEnum = ["auto", "coreagent", "negocio"];
@@ -1372,6 +1374,95 @@ export const llmService = {
                 thread_id: { type: "string", description: "ID del hilo/mensaje" }
               },
               required: ["thread_id"]
+            }
+          }
+        }
+      );
+    }
+
+    if (isMarketingAdmin && config.linkedinAuto.enabled) {
+      tools.push(
+        {
+          type: "function",
+          function: {
+            name: "linkedin_list_invitations",
+            description:
+              "Lista las invitaciones pendientes recibidas en LinkedIn vía Unipile (nombre, headline, profileUrl/id, mutuals si existen, invitationId). NUNCA inventes invitaciones: usa solo el resultado real role=tool; si Unipile falla o LinkedIn está STOPPED devuelve el error.",
+            parameters: {
+              type: "object",
+              properties: {
+                limit: { type: "number", description: "Máximo de invitaciones a listar (1-100, default 20)." },
+                cursor: { type: "string", description: "Cursor de paginación opcional." }
+              }
+            }
+          }
+        },
+        {
+          type: "function",
+          function: {
+            name: "linkedin_classify_profile",
+            description:
+              "Clasifica un perfil de LinkedIn en clase A (pyme operativa con citas), B (partner IA/automatización/productividad B2B) o C (resto/spam/inmobiliario individual masivo) con decisión ACEPTAR/IGNORAR/SOLO_AGRADECER y motivo.",
+            parameters: {
+              type: "object",
+              properties: {
+                name: { type: "string", description: "Nombre del perfil." },
+                headline: { type: "string", description: "Titular o descripción del perfil en LinkedIn." },
+                invitation_text: { type: "string", description: "Nota opcional incluida en la invitación." }
+              },
+              required: ["name", "headline"]
+            }
+          }
+        },
+        {
+          type: "function",
+          function: {
+            name: "linkedin_accept_invitation",
+            description:
+              "Acepta una invitación recibida en LinkedIn vía Unipile SOLO si el perfil es clase A (o B si includeB=true). NUNCA acepta clase C ni supera el tope diario. PROHIBIDO afirmar que se aceptó sin output role=tool exitoso.",
+            parameters: {
+              type: "object",
+              properties: {
+                invitation_id: { type: "string", description: "ID de la invitación recibida." },
+                includeB: { type: "boolean", description: "Si true, permite aceptar también clase B (partner IA). Default false." },
+                name: { type: "string", description: "Nombre del invitador (opcional si se listó antes)." },
+                headline: { type: "string", description: "Headline del invitador (opcional si se listó antes)." }
+              },
+              required: ["invitation_id"]
+            }
+          }
+        },
+        {
+          type: "function",
+          function: {
+            name: "linkedin_send_message",
+            description:
+              "Envía el primer mensaje directo de LinkedIn (máx. 520 caracteres, SIN precios) SOLO tras aceptar en esta tanda o si ya es contacto de 1er grado, respetando tope diario. PROHIBIDO afirmar que se envió sin output role=tool exitoso.",
+            parameters: {
+              type: "object",
+              properties: {
+                profile_id: { type: "string", description: "providerId / profileId del contacto en LinkedIn." },
+                text: { type: "string", description: "Texto del mensaje (opcional: si se omite genera plantilla sin precios <=520 chars)." },
+                name: { type: "string", description: "Nombre del contacto para personalizar plantilla si no se pasa text." },
+                headline: { type: "string", description: "Titular/sector del contacto para personalizar plantilla." }
+              },
+              required: ["profile_id"]
+            }
+          }
+        },
+        {
+          type: "function",
+          function: {
+            name: "linkedin_run_invite_batch",
+            description:
+              "Orquesta un lote autónomo anti-ban de LinkedIn vía Unipile: lista invitaciones recibidas, clasifica A/B/C, acepta A (y B solo si includeB=true), envía primer mensaje sin precios, aplica retardos entre acciones y topes diarios en SQLite y envía resumen al admin en Telegram. PROHIBIDO afirmar éxito sin output role=tool.",
+            parameters: {
+              type: "object",
+              properties: {
+                maxAccept: { type: "number", description: "Máximo de aceptaciones en este lote (capado al límite diario, default 5)." },
+                maxMessage: { type: "number", description: "Máximo de mensajes en este lote (capado al límite diario, default 5)." },
+                includeB: { type: "boolean", description: "Si true incluye perfiles B (partners IA). Default false." }
+              }
             }
           }
         }

@@ -120,6 +120,27 @@ export interface UnipileLinkedInProspect {
   networkDistance: string;
 }
 
+export interface UnipileLinkedInInvitation {
+  invitationId: string;
+  providerId: string;
+  publicId?: string;
+  name: string;
+  headline: string;
+  profileUrl: string;
+  invitationText?: string;
+  mutualCount?: number;
+  sharedSecret?: string;
+  receivedAt?: string;
+}
+
+export interface UnipileLinkedInAccountStatusResult {
+  ok: boolean;
+  accountId?: string;
+  status?: string;
+  stopped?: boolean;
+  error?: string;
+}
+
 function parseUnipileError(status: number, data: any): { errMsg: string; errorType?: string } {
   const detail = String(data?.title || data?.message || data?.detail || "").trim();
   const errorType = data?.type ? String(data.type).trim() : undefined;
@@ -1012,15 +1033,86 @@ export const unipileService = {
         return null;
       }
     }
-    if (process.env.UNIPILE_ACCOUNT_ID?.trim()) {
+    if (process.env.UNIPILE_LINKEDIN_ACCOUNT_ID?.trim()) {
+      return process.env.UNIPILE_LINKEDIN_ACCOUNT_ID.trim();
+    }
+    if (this.isConfigured()) {
+      const remote = await this.listRemoteAccounts();
+      if (remote.ok) {
+        const linkedin = remote.accounts.find(a => a.type === "LINKEDIN");
+        if (linkedin?.id) return linkedin.id;
+      }
+    }
+    if (process.env.UNIPILE_ACCOUNT_ID?.trim() && !process.env.UNIPILE_LINKEDIN_ACCOUNT_ID) {
       return process.env.UNIPILE_ACCOUNT_ID.trim();
     }
-    if (!this.isConfigured()) return null;
+    return null;
+  },
+
+  /**
+   * Verifica si hay cuenta LinkedIn en Unipile y comprueba su estado real (STOPPED / CREDENTIALS / OK).
+   * Nunca simula éxito si Unipile no está configurado o la cuenta está detenida.
+   */
+  async resolveLinkedInAccountStatus(userId?: number): Promise<UnipileLinkedInAccountStatusResult> {
+    if (!this.isConfigured()) {
+      return {
+        ok: false,
+        stopped: false,
+        error: "❌ Unipile no está configurado en el servidor (faltan UNIPILE_DSN / UNIPILE_API_KEY).",
+      };
+    }
+
+    const allowGlobal = isUnipileAdminOrGlobal(userId);
+    let candidateAccountId: string | undefined;
+
+    if (allowGlobal && process.env.UNIPILE_LINKEDIN_ACCOUNT_ID?.trim()) {
+      candidateAccountId = process.env.UNIPILE_LINKEDIN_ACCOUNT_ID.trim();
+    } else if (userId) {
+      const localLinkedIn = dbService
+        .getUserUnipileAccounts(userId)
+        .find(a => a.status === "active" && a.provider.toUpperCase() === "LINKEDIN");
+      if (localLinkedIn?.accountId) {
+        candidateAccountId = localLinkedIn.accountId;
+      }
+    }
 
     const remote = await this.listRemoteAccounts();
-    if (!remote.ok) return null;
-    const linkedin = remote.accounts.find(a => a.type === "LINKEDIN");
-    return linkedin?.id || null;
+    if (!remote.ok) {
+      return {
+        ok: false,
+        stopped: false,
+        error: `❌ No se pudo consultar Unipile (/api/v1/accounts): ${remote.error || "error de red"}`,
+      };
+    }
+
+    const matched =
+      (candidateAccountId ? remote.accounts.find(a => a.id === candidateAccountId) : undefined) ||
+      (allowGlobal ? remote.accounts.find(a => a.type === "LINKEDIN") : undefined);
+
+    if (!matched) {
+      return {
+        ok: false,
+        stopped: false,
+        accountId: candidateAccountId,
+        error: candidateAccountId
+          ? `❌ La cuenta de LinkedIn (${candidateAccountId}) no aparece activa en Unipile.`
+          : "❌ No hay ninguna cuenta de LinkedIn conectada en Unipile.",
+      };
+    }
+
+    const st = String(matched.status || "OK").trim().toUpperCase();
+    const stoppedStates = new Set(["STOPPED", "CREDENTIALS", "ERROR", "DELETED", "DISCONNECTED", "CREATION_FAIL"]);
+    if (stoppedStates.has(st) || st.includes("FAIL")) {
+      return {
+        ok: false,
+        stopped: true,
+        accountId: matched.id,
+        status: st,
+        error: `❌ Tu cuenta de LinkedIn en Unipile está en estado ${st} (detenida/desconectada). Reconéctala en el Dashboard de Unipile o con /whatsapp linkedin antes de continuar.`,
+      };
+    }
+
+    return { ok: true, accountId: matched.id, status: st };
   },
 
   /**
@@ -1228,6 +1320,230 @@ export const unipileService = {
       return { ok: true, simulated: false, providerResponse: data };
     } catch (err: any) {
       return { ok: false, simulated: false, error: err.message };
+    }
+  },
+
+  /**
+   * Lista las invitaciones pendientes recibidas en LinkedIn vía Unipile.
+   * Nunca simula respuestas: si Unipile falla o LinkedIn está STOPPED, devuelve error limpio.
+   */
+  async listLinkedInReceivedInvitations(opts?: {
+    userId?: number;
+    limit?: number;
+    cursor?: string;
+  }): Promise<{
+    ok: boolean;
+    stopped?: boolean;
+    invitations: UnipileLinkedInInvitation[];
+    nextCursor?: string;
+    error?: string;
+  }> {
+    const acc = await this.resolveLinkedInAccountStatus(opts?.userId);
+    if (!acc.ok || !acc.accountId) {
+      return { ok: false, stopped: acc.stopped, invitations: [], error: acc.error };
+    }
+
+    const dsn = this.getDsnUrl();
+    const apiKey = process.env.UNIPILE_API_KEY!.trim();
+    const safeLimit = Math.min(Math.max(opts?.limit || 20, 1), 100);
+    const cursorParam = opts?.cursor ? `&cursor=${encodeURIComponent(opts.cursor)}` : "";
+
+    try {
+      const url = `${dsn}/api/v1/users/invite/received?account_id=${encodeURIComponent(acc.accountId)}&limit=${safeLimit}${cursorParam}`;
+      const res = await fetch(url, {
+        headers: { "X-API-KEY": apiKey, Accept: "application/json" },
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const { errMsg, errorType } = parseUnipileError(res.status, data);
+        const stopped = /stopped|credentials|disconnected/i.test(`${errMsg} ${errorType || ""}`);
+        return { ok: false, stopped, invitations: [], error: `❌ Error Unipile listando invitaciones: ${errMsg}` };
+      }
+
+      const rawItems = Array.isArray(data?.items) ? data.items : [];
+      const invitations: UnipileLinkedInInvitation[] = rawItems
+        .filter((it: any) => it && it.id)
+        .map((it: any) => {
+          const inv = it.inviter && typeof it.inviter === "object" ? it.inviter : {};
+          const publicId = String(inv.inviter_public_identifier || it.inviter_public_identifier || "").trim();
+          const providerId = String(
+            inv.inviter_id ||
+            it.inviter_id ||
+            it.provider_id ||
+            it.invited_user_id ||
+            publicId ||
+            ""
+          ).trim();
+          const profileUrl = String(
+            inv.inviter_profile_url ||
+            it.profile_url ||
+            it.public_profile_url ||
+            (publicId ? `https://www.linkedin.com/in/${publicId}` : "")
+          ).trim();
+          const mutualRaw =
+            it.mutuals ??
+            it.mutual_connections ??
+            inv.mutual_connections ??
+            it.specifics?.mutual_connections;
+          const mutualCount = typeof mutualRaw === "number" && !isNaN(mutualRaw) ? mutualRaw : undefined;
+          return {
+            invitationId: String(it.id),
+            providerId,
+            publicId: publicId || undefined,
+            name: String(inv.inviter_name || it.inviter_name || it.name || "Profesional LinkedIn").trim(),
+            headline: String(inv.inviter_description || it.inviter_description || it.headline || "").trim(),
+            profileUrl,
+            invitationText: it.invitation_text ? String(it.invitation_text).trim() : undefined,
+            mutualCount,
+            sharedSecret: String(it.specifics?.shared_secret || it.shared_secret || "").trim() || undefined,
+            receivedAt: it.parsed_datetime || it.date ? String(it.parsed_datetime || it.date) : undefined,
+          };
+        });
+
+      return {
+        ok: true,
+        invitations,
+        nextCursor: data?.cursor ? String(data.cursor) : undefined,
+      };
+    } catch (err: any) {
+      return { ok: false, invitations: [], error: `❌ Excepción consultando invitaciones Unipile: ${err?.message || err}` };
+    }
+  },
+
+  /**
+   * Acepta una invitación recibida en LinkedIn vía Unipile (`POST /api/v1/users/invite/received/{id}`).
+   */
+  async acceptLinkedInInvitation(opts: {
+    invitationId: string;
+    sharedSecret?: string;
+    userId?: number;
+  }): Promise<{ ok: boolean; stopped?: boolean; error?: string; providerResponse?: any }> {
+    const cleanId = String(opts.invitationId || "").trim();
+    if (!cleanId) {
+      return { ok: false, error: "Falta invitationId para aceptar la invitación." };
+    }
+    const acc = await this.resolveLinkedInAccountStatus(opts.userId);
+    if (!acc.ok || !acc.accountId) {
+      return { ok: false, stopped: acc.stopped, error: acc.error };
+    }
+
+    const dsn = this.getDsnUrl();
+    const apiKey = process.env.UNIPILE_API_KEY!.trim();
+    const bodyPayload: Record<string, any> = {
+      provider: "LINKEDIN",
+      action: "accept",
+      account_id: acc.accountId,
+    };
+    if (opts.sharedSecret) {
+      bodyPayload.shared_secret = opts.sharedSecret;
+    }
+
+    try {
+      const res = await fetch(`${dsn}/api/v1/users/invite/received/${encodeURIComponent(cleanId)}`, {
+        method: "POST",
+        headers: {
+          "X-API-KEY": apiKey,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(bodyPayload),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const { errMsg, errorType } = parseUnipileError(res.status, data);
+        const stopped = /stopped|credentials|disconnected/i.test(`${errMsg} ${errorType || ""}`);
+        return { ok: false, stopped, error: `❌ Error aceptando invitación ${cleanId}: ${errMsg}`, providerResponse: data };
+      }
+
+      console.log(`✅ [Unipile] Invitación recibida aceptada: ${cleanId}`);
+      return { ok: true, providerResponse: data };
+    } catch (err: any) {
+      return { ok: false, error: `❌ Excepción aceptando invitación ${cleanId}: ${err?.message || err}` };
+    }
+  },
+
+  /**
+   * Comprueba si un `profileId` es ya contacto de 1er grado (`DISTANCE_1` / `is_relationship`).
+   */
+  async checkLinkedInRelationship(opts: {
+    profileId: string;
+    userId?: number;
+  }): Promise<{ ok: boolean; isContact: boolean; networkDistance?: string; stopped?: boolean; error?: string }> {
+    const cleanProfile = String(opts.profileId || "").trim();
+    if (!cleanProfile) {
+      return { ok: false, isContact: false, error: "Falta profileId." };
+    }
+    const acc = await this.resolveLinkedInAccountStatus(opts.userId);
+    if (!acc.ok || !acc.accountId) {
+      return { ok: false, isContact: false, stopped: acc.stopped, error: acc.error };
+    }
+
+    const dsn = this.getDsnUrl();
+    const apiKey = process.env.UNIPILE_API_KEY!.trim();
+    try {
+      const res = await fetch(
+        `${dsn}/api/v1/users/${encodeURIComponent(cleanProfile)}?account_id=${encodeURIComponent(acc.accountId)}`,
+        { headers: { "X-API-KEY": apiKey, Accept: "application/json" } }
+      );
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const { errMsg } = parseUnipileError(res.status, data);
+        return { ok: false, isContact: false, error: errMsg };
+      }
+      const dist = String(data?.network_distance || data?.specifics?.network_distance || "").toUpperCase();
+      const isContact = dist === "DISTANCE_1" || dist === "FIRST_DEGREE" || data?.is_relationship === true;
+      return { ok: true, isContact, networkDistance: dist || undefined };
+    } catch (err: any) {
+      return { ok: false, isContact: false, error: err?.message || String(err) };
+    }
+  },
+
+  /**
+   * Inicia o envía el primer mensaje directo de LinkedIn vía Unipile (`POST /api/v1/chats`).
+   */
+  async sendLinkedInDirectMessage(opts: {
+    providerId: string;
+    text: string;
+    userId?: number;
+  }): Promise<{ ok: boolean; stopped?: boolean; chatId?: string; error?: string; providerResponse?: any }> {
+    const targetId = String(opts.providerId || "").trim();
+    const cleanText = String(opts.text || "").trim().slice(0, 520);
+    if (!targetId || !cleanText) {
+      return { ok: false, error: "Faltan providerId o texto del mensaje." };
+    }
+    const acc = await this.resolveLinkedInAccountStatus(opts.userId);
+    if (!acc.ok || !acc.accountId) {
+      return { ok: false, stopped: acc.stopped, error: acc.error };
+    }
+
+    const dsn = this.getDsnUrl();
+    const apiKey = process.env.UNIPILE_API_KEY!.trim();
+    try {
+      const res = await fetch(`${dsn}/api/v1/chats`, {
+        method: "POST",
+        headers: {
+          "X-API-KEY": apiKey,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          account_id: acc.accountId,
+          attendees_ids: [targetId],
+          text: cleanText,
+        }),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const { errMsg, errorType } = parseUnipileError(res.status, data);
+        const stopped = /stopped|credentials|disconnected/i.test(`${errMsg} ${errorType || ""}`);
+        return { ok: false, stopped, error: `❌ Error enviando mensaje a ${targetId}: ${errMsg}`, providerResponse: data };
+      }
+
+      const chatId = data?.chat_id || data?.id || data?.object?.id;
+      console.log(`✅ [Unipile] Mensaje directo de LinkedIn enviado a ${targetId} (chat=${chatId || "-"})`);
+      return { ok: true, chatId: chatId ? String(chatId) : undefined, providerResponse: data };
+    } catch (err: any) {
+      return { ok: false, error: `❌ Excepción enviando mensaje a ${targetId}: ${err?.message || err}` };
     }
   },
 };
