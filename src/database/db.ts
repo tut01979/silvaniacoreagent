@@ -245,6 +245,26 @@ const migrations: { [version: number]: () => void } = {
     } catch (e: any) {
       console.warn("⚠️ Error creando tablas linkedin_daily_actions / logs:", e.message);
     }
+  },
+  12: () => {
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS setter_handoff_conversations (
+          conversationKey TEXT PRIMARY KEY,
+          userId INTEGER NOT NULL,
+          channel TEXT NOT NULL,
+          leadName TEXT,
+          triggerReason TEXT,
+          handoffMessageSent INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'handoff_pending',
+          createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+          updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      db.exec("CREATE INDEX IF NOT EXISTS idx_setter_handoff_user ON setter_handoff_conversations(userId, status)");
+    } catch (e: any) {
+      console.warn("⚠️ Error creando tabla setter_handoff_conversations:", e.message);
+    }
   }
 };
 
@@ -1382,6 +1402,67 @@ export const dbService = {
     try {
       db.prepare("DELETE FROM linkedin_daily_actions WHERE date = ?").run(dateStr);
       db.prepare("DELETE FROM linkedin_action_logs WHERE date = ?").run(dateStr);
+    } catch {}
+  },
+
+  getSetterHandoffState: (conversationKey: string): {
+    conversationKey: string;
+    userId: number;
+    channel: string;
+    leadName: string | null;
+    triggerReason: string | null;
+    handoffMessageSent: number;
+    status: string;
+    updatedAt: string;
+  } | null => {
+    if (!conversationKey) return null;
+    try {
+      const row = db
+        .prepare("SELECT * FROM setter_handoff_conversations WHERE conversationKey = ?")
+        .get(conversationKey) as any;
+      return row || null;
+    } catch {
+      return null;
+    }
+  },
+
+  setSetterHandoffPending: (params: {
+    conversationKey: string;
+    userId: number;
+    channel: string;
+    leadName?: string;
+    triggerReason?: string;
+    handoffMessageSent?: boolean;
+  }): void => {
+    if (!params.conversationKey) return;
+    const sentFlag = params.handoffMessageSent ? 1 : 0;
+    db.prepare(`
+      INSERT INTO setter_handoff_conversations (
+        conversationKey, userId, channel, leadName, triggerReason, handoffMessageSent, status, updatedAt
+      ) VALUES (?, ?, ?, ?, ?, ?, 'handoff_pending', CURRENT_TIMESTAMP)
+      ON CONFLICT(conversationKey) DO UPDATE SET
+        leadName = COALESCE(excluded.leadName, setter_handoff_conversations.leadName),
+        triggerReason = COALESCE(excluded.triggerReason, setter_handoff_conversations.triggerReason),
+        handoffMessageSent = CASE
+          WHEN excluded.handoffMessageSent = 1 THEN 1
+          ELSE setter_handoff_conversations.handoffMessageSent
+        END,
+        status = 'handoff_pending',
+        updatedAt = CURRENT_TIMESTAMP
+    `).run(
+      params.conversationKey,
+      params.userId,
+      String(params.channel || "WHATSAPP").toUpperCase(),
+      params.leadName || null,
+      params.triggerReason || null,
+      sentFlag
+    );
+  },
+
+  clearSetterHandoff: (conversationKey: string): void => {
+    if (!conversationKey) return;
+    try {
+      db.prepare("DELETE FROM setter_handoff_conversations WHERE conversationKey = ?").run(conversationKey);
     } catch {}
   },
 

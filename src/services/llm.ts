@@ -624,7 +624,7 @@ export const llmService = {
         type: "function",
         function: {
           name: "create_motion_summary_video",
-          description: "Genera un vídeo resumen ejecutivo en MP4 con Motion Graphics 2D ligeros (Canvas secuencial + FFmpeg Ken Burns/transiciones + locución opcional), acotado a máx. 6 escenas y hasta 95 s en formato horizontal 16:9 o vertical 9:16 para WhatsApp/Telegram. Ejecuta con cola única secuencial (1 render a la vez) para mantener consumo estable en el servidor.",
+          description: "Genera un vídeo resumen ejecutivo en MP4 con Motion Graphics 2D ligeros (Canvas secuencial + FFmpeg Ken Burns/transiciones + locución opcional), soporta hasta 12 escenas y hasta 330 s (5 minutos, máx. 5400 caracteres) en 16:9 o 9:16. Si el usuario pide un vídeo largo (ej. 3 a 5 min), redacta 8–12 escenas detalladas con 700–850 palabras totales de locución (~4500–5200 caracteres) para cumplir la duración solicitada. Ejecuta con cola única secuencial.",
           parameters: {
             type: "object",
             properties: {
@@ -642,7 +642,7 @@ export const llmService = {
               },
               scenes: {
                 type: "array",
-                description: "Entre 2 y 6 escenas visuales (títulos, KPIs o bullets ejecutivos)",
+                description: "Entre 2 y 12 escenas visuales (usa 8–12 escenas desarrolladas cuando el usuario pida vídeos de 3–5 minutos)",
                 items: {
                   type: "object",
                   properties: {
@@ -662,18 +662,18 @@ export const llmService = {
                       },
                       description: "Hasta 4 tarjetas KPI para animar en la escena"
                     },
-                    narration: { type: "string", description: "Texto locutado de la escena (sin inventar; conserva el guion completo si cabe dentro de 1650 caracteres totales)" }
+                    narration: { type: "string", description: "Locución completa de esta escena (para 5 minutos, redacta 350–500 caracteres por escena dentro de 5400 caracteres totales)" }
                   },
                   required: ["title"]
                 }
               },
-              narration_script: { type: "string", description: "Guion unificado de locución (máx. 1650 caracteres, ~15-95 s)" },
+              narration_script: { type: "string", description: "Guion unificado completo de locución (máx. 5400 caracteres, ~15–330 s; si pones 4500–5200 caracteres alcanza ~5 minutos reales)" },
               include_voiceover: { type: "boolean", description: "Incluir voz neural gratuita (Edge-TTS). Por defecto true" },
               include_music: { type: "boolean", description: "Añadir música corporativa suave de fondo. Por defecto true" },
-              target_duration_seconds: { type: "number", description: "Duración objetivo si no hay locución (entre 10 y 95 segundos; por defecto 25)" },
+              target_duration_seconds: { type: "number", description: "Duración objetivo en segundos (entre 10 y 330; p.ej. 300 para 5 minutos, default 25)" },
               filename: { type: "string", description: "Nombre de archivo MP4 personalizado (opcional)" },
               parent_id: { type: "string", description: "Carpeta de Google Drive (opcional, por defecto silvania/presentaciones)" },
-              send_telegram: { type: "boolean", description: "Enviar el MP4 directamente como vídeo en Telegram (por defecto true)" }
+              send_telegram: { type: "boolean", description: "Enviar el MP4 directamente en Telegram (default true; usa false si en el mismo turno llamas a send_video_to_marketing_hitl para no enviarlo dos veces)" }
             },
             required: ["title", "scenes"]
           }
@@ -1379,6 +1379,53 @@ export const llmService = {
         }
       );
     }
+
+    tools.push(
+      {
+        type: "function",
+        function: {
+          name: "leads_crm_ensure",
+          description:
+            "Comprueba o crea una única vez la hoja CRM en Google Sheets dentro de silvania/ con cabeceras (Fecha | Nombre | Canal | Tipo | Empresa_Headline | Estado | Proximo_paso | Notas | Link_o_contacto | Observaciones). Si se pasa `vertical` (ej. clinica_dental, taller, reformas, estetica, agencia_ia) o `title`, separa el CRM por negocio/vertical. Si Sheets no está disponible devuelve error limpio; NUNCA digas que se creó si devuelve error.",
+          parameters: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "Título explícito opcional (ej. 'CRM Clínica Dental Sonrisa')." },
+              vertical: { type: "string", description: "Vertical/negocio opcional para CRM separado (clinica_dental, taller, reformas, estetica, agencia_ia, inmobiliaria, asesoria, servicios)." }
+            }
+          }
+        }
+      },
+      {
+        type: "function",
+        function: {
+          name: "leads_crm_upsert",
+          description:
+            "Inserta o actualiza en lote (1 batch) una fila en CRM de Leads por Link_o_contacto o Nombre+Canal. Guarda las necesidades concretas para presupuestar en `observaciones` (Col J) y el seguimiento operativo en `notas` (Col H). Estados permitidos: nuevo, en_conversacion, demo_propuesta, demo_agendada, no_interesado, partner, follow_up. PROHIBIDO afirmar '✅ guardado en CRM' si devuelve error o no se ejecutó.",
+          parameters: {
+            type: "object",
+            properties: {
+              nombre: { type: "string", description: "Nombre completo del lead." },
+              canal: { type: "string", description: "Canal: LinkedIn, WhatsApp, Web o Telegram." },
+              tipo: { type: "string", description: "Clasificación/segmento (ej: A, B, C, Setter, Handoff, clinica_dental)." },
+              empresa_headline: { type: "string", description: "Empresa o titular profesional." },
+              estado: {
+                type: "string",
+                enum: ["nuevo", "en_conversacion", "demo_propuesta", "demo_agendada", "no_interesado", "partner", "follow_up"],
+                description: "Estado del lead en el pipeline."
+              },
+              proximo_paso: { type: "string", description: "Siguiente acción acordada o pendiente." },
+              notas: { type: "string", description: "Eventos del embudo o hitos (no mezclar con la necesidad técnica/médica)." },
+              observaciones: { type: "string", description: "Necesidad concreta recogida del cliente para poder presupuestar (tratamiento dental, avería/matrícula, metros de reforma, etc.)." },
+              link_o_contacto: { type: "string", description: "URL de LinkedIn, providerId, teléfono o email." },
+              vertical: { type: "string", description: "Vertical/negocio opcional para aislar en su propio CRM (ej. clinica_dental, taller, reformas, estetica, agencia_ia)." },
+              title: { type: "string", description: "Título explícito opcional de hoja CRM." }
+            },
+            required: ["nombre", "canal", "estado"]
+          }
+        }
+      }
+    );
 
     if (isMarketingAdmin && config.linkedinAuto.enabled) {
       tools.push(

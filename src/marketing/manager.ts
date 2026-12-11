@@ -764,9 +764,15 @@ export const marketingManager = {
               },
             ];
 
+      const hookCandidate = input.narrationScript
+        ? input.narrationScript.split(/(?<=[.!?])\s+/)[0]?.trim() || topic
+        : cleanCustomCopy && !input.scenes?.length
+          ? title
+          : cleanCustomCopy || topic;
+
       const videoScript: NonNullable<MarketingDraft["videoScript"]> = {
         title: socialContent.title || title,
-        hook: cleanCustomCopy || input.narrationScript?.split(/[.!?]/)[0] || topic,
+        hook: hookCandidate,
         description: `${socialContent.copy}${input.driveLink ? `\n\n☁️ Drive: ${input.driveLink}` : ""}`,
         tags: socialContent.hashtags,
         scenes: builtScenes,

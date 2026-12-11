@@ -8,6 +8,9 @@ import { config } from "../config/config.js";
 import { socialPublisher } from "./services/socialPublisher.js";
 
 function formatImageBreakdown(draft: MarketingDraft): string {
+  if (draft.imageProvider === "motion-mp4-directo") {
+    return "motion 2D";
+  }
   const net = draft.networkImageCount ?? (draft.distinctImageCount || 0);
   const loc = draft.localFallbackImageCount ?? 0;
   if (net > 0 && loc > 0) return `${net} red, ${loc} slides corporativos`;
@@ -79,8 +82,11 @@ export const telegramReview = {
       const whatsappCopyBlock = draft.format === "whatsapp_video" && draft.videoScript.description
         ? `\n\n💬 *Texto persuasivo listo para WhatsApp:*\n${draft.videoScript.description}`
         : "";
-      const socialCopyPreview = draft.format !== "whatsapp_video" && draft.socialContent?.copy
-        ? `\n\n📝 *Copy propuesto para redes:*\n${draft.socialContent.copy.slice(0, 320)}${draft.socialContent.copy.length > 320 ? "..." : ""}`
+      const cleanHook = String(draft.videoScript.hook || "").trim();
+      const cleanCopy = String(draft.socialContent?.copy || "").trim();
+      const isDuplicateCopy = cleanHook.length > 0 && cleanCopy.length > 0 && (cleanHook === cleanCopy || cleanCopy.startsWith(cleanHook));
+      const socialCopyPreview = draft.format !== "whatsapp_video" && cleanCopy && !isDuplicateCopy
+        ? `\n\n📝 *Copy propuesto para redes:*\n${cleanCopy.slice(0, 320)}${cleanCopy.length > 320 ? "..." : ""}`
         : "";
       summaryText =
         `🎬 *GUION DE VIDEO (${formatLabel})*\n\n` +

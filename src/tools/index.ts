@@ -4,10 +4,11 @@ import { gmailSearch, gmailList, gmailThread, gmailSend } from "./gmail.js";
 import { checkMaliciousPattern, handleSecurityAlert } from "../services/security.js";
 import { config } from "../config/config.js";
 import { driveList, driveSearch, driveMkdir, driveMove, driveUpload, driveRemove, driveReadFile, resolveOrCreateParentId } from "./drive.js";
-import { createDocumentTool, createPresentationTool, convertOrEditDriveDocumentTool } from "./documents.js";
+import { createDocumentTool, createPresentationTool, convertOrEditDriveDocumentTool, clearPendingTelegramVideos } from "./documents.js";
 import { createMotionSummaryVideoTool, getLastMotionVideoForUser } from "./motionVideo.js";
 import { classifyWorkload } from "../services/capacityManager.js";
 import { linkedinAutoService } from "../services/linkedinAuto.js";
+import { leadsCrmService } from "../services/leadsCrm.js";
 import { calendarList, calendarCreate, calendarDelete, calendarUpdate, calendarFindFreeSlots } from "./calendar.js";
 import { userContextStore } from "../services/context.js";
 import { sheetsList, sheetsCreate, sheetsRead, sheetsWrite, sheetsAppend, sheetsCreateInvoice, sheetsCreateBudget } from "./sheets.js";
@@ -1052,8 +1053,11 @@ export const tools = {
     try {
       const explicitFileId = (params.drive_file_id || "").trim();
       const lastMotion = getLastMotionVideoForUser(uid);
+      const matchesLastMotion = Boolean(
+        lastMotion && (!explicitFileId || (lastMotion.driveFileId && explicitFileId === lastMotion.driveFileId))
+      );
 
-      if (!explicitFileId && lastMotion) {
+      if (matchesLastMotion && lastMotion) {
         if (lastMotion.filePath && fs.existsSync(lastMotion.filePath)) {
           videoPath = lastMotion.filePath;
         } else if (lastMotion.driveFileId) {
@@ -1121,6 +1125,11 @@ export const tools = {
 
       if (!bridgeRes.ok || !bridgeRes.draft) {
         return `❌ No se pudo preparar el borrador en Marketing Studio: ${bridgeRes.error || "error desconocido"}`;
+      }
+
+      // Evitar reenviar el mismo MP4 por duplicado al final del turno si la tarjeta HITL ya lo envió
+      if (bridgeRes.sentToTelegram) {
+        clearPendingTelegramVideos(uid);
       }
 
       const draft = bridgeRes.draft;
@@ -1254,6 +1263,58 @@ export const tools = {
       null,
       2
     );
+  },
+
+  leads_crm_ensure: async (params: { userId?: number; title?: string; vertical?: string }) => {
+    const uid = Number(params.userId || 0);
+    const res = await leadsCrmService.ensureLeadsCrmSpreadsheet(uid, {
+      title: params.title,
+      vertical: params.vertical,
+    });
+    if (!res.ok) {
+      return res.error || "❌ No se pudo inicializar Silvania Leads CRM.";
+    }
+    return JSON.stringify(res, null, 2);
+  },
+
+  leads_crm_upsert: async (params: {
+    userId?: number;
+    nombre: string;
+    canal: string;
+    tipo?: string;
+    empresa_headline?: string;
+    estado?: string;
+    proximo_paso?: string;
+    notas?: string;
+    observaciones?: string;
+    link_o_contacto?: string;
+    vertical?: string;
+    title?: string;
+  }) => {
+    const uid = Number(params.userId || 0);
+    const res = await leadsCrmService.upsertLeadRow(
+      uid,
+      {
+        nombre: params.nombre,
+        canal: params.canal,
+        tipo: params.tipo,
+        empresaHeadline: params.empresa_headline,
+        estado: params.estado,
+        proximoPaso: params.proximo_paso,
+        notas: params.notas,
+        observaciones: params.observaciones,
+        linkOrContact: params.link_o_contacto,
+        vertical: params.vertical,
+      },
+      {
+        title: params.title,
+        vertical: params.vertical,
+      }
+    );
+    if (!res.ok) {
+      return res.error || "❌ No se pudo actualizar Silvania Leads CRM.";
+    }
+    return JSON.stringify(res, null, 2);
   }
 };
 

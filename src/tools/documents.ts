@@ -157,6 +157,25 @@ export function consumePendingWhatsAppDocuments(userId: number): PendingTelegram
   return consumePendingDocumentsByChannel(userId, "whatsapp");
 }
 
+export function clearPendingTelegramVideos(userId: number): number {
+  pruneStalePendingTelegramDocuments();
+  if (!userId) return 0;
+  const all = pendingTelegramDocsByUser.get(userId) || [];
+  if (all.length === 0) return 0;
+  let removed = 0;
+  const keep = all.filter((item) => {
+    const ch = item.channel === "whatsapp" ? "whatsapp" : "telegram";
+    if (ch === "telegram" && item.kind === "video") {
+      removed++;
+      return false;
+    }
+    return true;
+  });
+  if (keep.length > 0) pendingTelegramDocsByUser.set(userId, keep);
+  else pendingTelegramDocsByUser.delete(userId);
+  return removed;
+}
+
 export function ensureTempDir(): string {
   const dir = path.join(process.cwd(), "temp");
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });

@@ -19,15 +19,15 @@ import {
 const execAsync = promisify(exec);
 
 export const MOTION_LIMITS = {
-  MAX_SCENES: 6,
+  MAX_SCENES: 12,
   MIN_SCENES: 2,
   MIN_DURATION_SEC: 10,
-  MAX_DURATION_SEC: 95,
+  MAX_DURATION_SEC: 330,
   DEFAULT_DURATION_SEC: 25,
-  MAX_NARRATION_CHARS: 1650,
+  MAX_NARRATION_CHARS: 5400,
   STREAM_FPS: 18, // Tasa fluida en Canvas pipe -> codificada por FFmpeg a 24 fps
   FPS: 24,
-  LOCK_STALE_MS: 180_000,
+  LOCK_STALE_MS: 360_000,
 } as const;
 
 export interface MotionSummarySceneInput {
@@ -729,6 +729,63 @@ function clampNarrationScript(raw: string): string {
   return `${slice.replace(/\s+\S*$/, "").trim()}.`;
 }
 
+export function resolveMotionNarration(
+  explicitScriptRaw: string | undefined,
+  scenes: MotionSummarySceneInput[]
+): string {
+  const explicitScript = String(explicitScriptRaw || "").trim();
+  const joinedSceneNarrations = scenes
+    .map((s) => s.narration || [s.title, s.subtitle, ...(s.bullets || []).slice(0, 2)].filter(Boolean).join(". "))
+    .join(". ")
+    .trim();
+  // Si las narraciones por escena son más ricas/largas que un resumen en narration_script, conservarlas íntegras
+  const chosen =
+    explicitScript && explicitScript.length >= joinedSceneNarrations.length * 0.85
+      ? explicitScript
+      : joinedSceneNarrations || explicitScript;
+  return clampNarrationScript(chosen);
+}
+
+export function splitTextIntoTtsChunks(text: string, maxChunkLen = 1350): string[] {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return [];
+  if (clean.length <= maxChunkLen) return [clean];
+
+  const sentences = clean.split(/(?<=[.!?])\s+/).filter(Boolean);
+  const chunks: string[] = [];
+  let current = "";
+
+  for (const s of sentences) {
+    if (s.length > maxChunkLen) {
+      if (current) {
+        chunks.push(current.trim());
+        current = "";
+      }
+      const words = s.split(/\s+/);
+      let part = "";
+      for (const w of words) {
+        if (part && part.length + 1 + w.length > maxChunkLen) {
+          chunks.push(part.trim());
+          part = w;
+        } else {
+          part = part ? `${part} ${w}` : w;
+        }
+      }
+      if (part) chunks.push(part.trim());
+      continue;
+    }
+
+    if (current && current.length + 1 + s.length > maxChunkLen) {
+      chunks.push(current.trim());
+      current = s;
+    } else {
+      current = current ? `${current} ${s}` : s;
+    }
+  }
+  if (current) chunks.push(current.trim());
+  return chunks;
+}
+
 async function createAudioBedForMotion(opts: {
   narrationText: string;
   targetDurationSec: number;
@@ -745,10 +802,39 @@ async function createAudioBedForMotion(opts: {
   const hasCorpMusic = opts.includeMusic && fs.existsSync(musicCandidate);
 
   if (opts.includeVoiceover && opts.narrationText.length >= 12) {
+    const tempChunkFiles: string[] = [];
     try {
       const dbVoice = opts.userId ? await dbService.getUserVoice(opts.userId).catch(() => null) : null;
       const resolvedVoice = resolveVoiceName(dbVoice || "Alvaro");
-      await saveEdgeTts(opts.narrationText, opts.audioOutPath, { voice: resolvedVoice, rate: "+3%" });
+      const chunks = splitTextIntoTtsChunks(opts.narrationText, 1350);
+
+      if (chunks.length <= 1) {
+        await saveEdgeTts(opts.narrationText, opts.audioOutPath, { voice: resolvedVoice, rate: "+3%" });
+      } else {
+        const chunkListFile = `${opts.audioOutPath}.concat.txt`;
+        tempChunkFiles.push(chunkListFile);
+        const validParts: string[] = [];
+        for (let idx = 0; idx < chunks.length; idx++) {
+          const partPath = `${opts.audioOutPath}.part_${idx}.mp3`;
+          tempChunkFiles.push(partPath);
+          await saveEdgeTts(chunks[idx], partPath, { voice: resolvedVoice, rate: "+1%" });
+          if (fs.existsSync(partPath) && fs.statSync(partPath).size > 512) {
+            validParts.push(partPath);
+          }
+        }
+        if (validParts.length === 1) {
+          fs.copyFileSync(validParts[0], opts.audioOutPath);
+        } else if (validParts.length > 1) {
+          fs.writeFileSync(
+            chunkListFile,
+            validParts.map((p) => `file '${path.resolve(p).replace(/\\/g, "/").replace(/'/g, "'\\''")}'`).join("\n"),
+            "utf8"
+          );
+          const concatCmd = `"${ffmpegBin}" -y -f concat -safe 0 -i "${chunkListFile}" -c:a libmp3lame -q:a 5 "${opts.audioOutPath}"`;
+          await execAsync(concatCmd, { timeout: 60_000 });
+        }
+      }
+
       if (fs.existsSync(opts.audioOutPath) && fs.statSync(opts.audioOutPath).size > 512) {
         return {
           audioPath: opts.audioOutPath,
@@ -758,6 +844,10 @@ async function createAudioBedForMotion(opts: {
       }
     } catch (ttsErr: any) {
       console.warn("⚠️ [MotionVideo] Edge-TTS no disponible, usando pista de audio alternativa:", ttsErr?.message || ttsErr);
+    } finally {
+      for (const tmp of tempChunkFiles) {
+        try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+      }
     }
   }
 
@@ -820,12 +910,7 @@ export async function createMotionSummaryVideoTool(
           ]
         : rawScenes.slice(0, MOTION_LIMITS.MAX_SCENES);
 
-  const combinedNarration = clampNarrationScript(
-    params.narration_script ||
-      normalizedScenes
-        .map((s) => s.narration || [s.title, s.subtitle, ...(s.bullets || []).slice(0, 2)].filter(Boolean).join(". "))
-        .join(". ")
-  );
+  const combinedNarration = resolveMotionNarration(params.narration_script, normalizedScenes);
 
   const intermediatePaths: string[] = [];
   let outputMp4Path = "";
@@ -850,7 +935,7 @@ export async function createMotionSummaryVideoTool(
 
     const realAudioDur = Math.max(
       MOTION_LIMITS.MIN_DURATION_SEC,
-      Math.min(MOTION_LIMITS.MAX_DURATION_SEC + 5, await getAudioDuration(audioBed.audioPath, ffmpegBin))
+      Math.min(MOTION_LIMITS.MAX_DURATION_SEC + 15, await getAudioDuration(audioBed.audioPath, ffmpegBin))
     );
 
     // 2. Repartir duración entre escenas proporcionalmente al texto narrado
@@ -933,7 +1018,7 @@ export async function createMotionSummaryVideoTool(
     }
 
     const mergeCmd = `"${ffmpegBin}" -y -f concat -safe 0 -i "${concatPath}" -i "${audioBed.audioPath}" ${musicInput} ${audioFilter} -map 0:v -c:v copy ${audioArgs} -c:a aac -b:a 128k -shortest -movflags +faststart "${outputMp4Path}"`;
-    await execAsync(mergeCmd, { timeout: 90_000, maxBuffer: 8 * 1024 * 1024 });
+    await execAsync(mergeCmd, { timeout: 180_000, maxBuffer: 16 * 1024 * 1024 });
 
     if (!fs.existsSync(outputMp4Path) || fs.statSync(outputMp4Path).size < 1000) {
       throw new Error("El archivo MP4 generado está vacío o incompleto.");

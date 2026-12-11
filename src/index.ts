@@ -1687,6 +1687,29 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
       console.error(`❌ [Widget Book] Cita OK en Calendar (${calRes.eventId}); falló registro en Sheet: ${sheetRes.error}`);
     }
 
+    // Sincronizar también en CRM del negocio/vertical correspondiente con Observaciones dedicadas (Col J)
+    try {
+      const { leadsCrmService } = await import("./services/leadsCrm.js");
+      await leadsCrmService.upsertLeadRow(
+        ownerUserId,
+        {
+          nombre: leadName,
+          canal: pilot.leadChannelLabel || "Widget Web",
+          tipo: pilot.agentId,
+          empresaHeadline: pilot.displayName,
+          estado: "demo_agendada",
+          proximoPaso: `Cita ${slotTimes.fechaCita} ${slotTimes.horaCita}`,
+          notas: `Reserva desde Widget Web (voz: ${voiceChoice})${calRes.meetLink ? ` · Meet: ${calRes.meetLink}` : ""}`,
+          linkOrContact: leadEmail,
+          observaciones: combinedObservations,
+          pilotAgentId: pilot.agentId,
+          businessName: pilot.isPilotClient ? pilot.displayName : undefined,
+        }
+      );
+    } catch (crmErr: any) {
+      console.warn("⚠️ [Widget Book] No se pudo sincronizar CRM por negocio:", crmErr?.message || crmErr);
+    }
+
     const emailDomain = leadEmail.includes("@") ? (leadEmail.split("@")[1] || "").trim().toLowerCase() : "";
     const bookingActorId = buildWebActorId(req, sessionId);
     trackEvent(ANALYTICS_EVENTS.WEB_BOOKING_COMPLETED, "web", bookingActorId, {

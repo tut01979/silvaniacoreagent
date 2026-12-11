@@ -103,6 +103,12 @@ export const config = {
     sheetId: (process.env.LEADS_SHEET_ID || "1ElTMzyrxuj0oyLZKW5U0iq6T-9GGx7OqaZmExQZ9eFo").trim(),
     sheetTitle: "Leads y Citas Agendadas"
   },
+  crm: {
+    title: (process.env.LEADS_CRM_TITLE || "Silvania Leads CRM").trim(),
+    handoffAdminId: parseInt(process.env.SETTER_HANDOFF_ADMIN_ID || "1572946817", 10) || 1572946817,
+    linkedinReplyMinDelaySec: Math.max(0, parseInt(process.env.LINKEDIN_REPLY_MIN_DELAY_SEC || "35", 10) || 35),
+    linkedinReplyMaxDelaySec: Math.max(0, parseInt(process.env.LINKEDIN_REPLY_MAX_DELAY_SEC || "75", 10) || 75),
+  },
   linkedinAuto: {
     enabled: process.env.LINKEDIN_AUTO_ENABLED === "true",
     maxAcceptPerDay: Math.max(1, parseInt(process.env.LINKEDIN_MAX_ACCEPT_PER_DAY || "5", 10) || 5),

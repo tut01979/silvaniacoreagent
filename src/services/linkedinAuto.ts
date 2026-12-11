@@ -11,6 +11,7 @@ import { dbService } from "../database/db.js";
 import { llmService } from "./llm.js";
 import { notifyAdminTelegram } from "./security.js";
 import { unipileService, type UnipileLinkedInInvitation } from "./unipileService.js";
+import { leadsCrmService, type UpsertLeadCrmResult } from "./leadsCrm.js";
 
 export type LinkedInProfileClass = "A" | "B" | "C";
 
@@ -59,6 +60,7 @@ export interface LinkedInAutoDeps {
   notifier?: (msg: string) => Promise<boolean>;
   sleep?: (ms: number) => Promise<void>;
   classifyWithLlm?: (profile: LinkedInProfileInput) => Promise<LinkedInClassificationResult | null>;
+  leadsCrm?: Pick<typeof leadsCrmService, "upsertLeadRow">;
 }
 
 interface CachedInvitationMeta {
@@ -315,6 +317,7 @@ export function createLinkedInAutoService(deps: LinkedInAutoDeps = {}) {
   const notifier = deps.notifier || notifyAdminTelegram;
   const sleep = deps.sleep || defaultSleep;
   const llmClassify = deps.classifyWithLlm || defaultLlmClassify;
+  const leadsCrm = deps.leadsCrm || leadsCrmService;
 
   function checkAccess(userId?: number): { ok: true; cfg: LinkedInAutoConfigView; uid: number } | { ok: false; error: string } {
     const cfg = getCfg();
@@ -670,11 +673,23 @@ export function createLinkedInAutoService(deps: LinkedInAutoDeps = {}) {
       detail: `chat=${sendRes.chatId || "-"}`,
     });
 
+    const crmRes: UpsertLeadCrmResult = await leadsCrm.upsertLeadRow(gate.uid, {
+      nombre: opts.name || cleanProfileId,
+      canal: "LinkedIn",
+      tipo: opts.profileClass || "A",
+      empresaHeadline: opts.headline || "",
+      estado: opts.profileClass === "B" ? "partner" : "demo_propuesta",
+      proximoPaso: "Esperar respuesta primer mensaje LinkedIn",
+      notas: "Primer mensaje LinkedIn enviado",
+      linkOrContact: cleanProfileId,
+    }).catch((err: any) => ({ ok: false, error: err?.message || String(err) }));
+
     return {
       ok: true,
       chatId: sendRes.chatId,
       sentText: messageText,
       dailyCounts: updated,
+      ...(crmRes.ok ? { crmRowNumber: crmRes.rowNumber, crmLink: crmRes.sheetLink } : { crmError: crmRes.error }),
     };
   }
 
@@ -772,6 +787,9 @@ export function createLinkedInAutoService(deps: LinkedInAutoDeps = {}) {
     const ignoredC: Array<{ invitationId: string; name: string; reason: string }> = [];
     const skippedB: Array<{ invitationId: string; name: string }> = [];
     const errors: string[] = [];
+    let crmUpdatedCount = 0;
+    let crmLastLink: string | undefined;
+    const crmErrors: string[] = [];
     let stopped = false;
     let capReached = false;
     let actionsDoneCount = 0;
@@ -902,6 +920,23 @@ export function createLinkedInAutoService(deps: LinkedInAutoDeps = {}) {
             result: "ok",
             detail: `${inv.name} | chat=${msgRes.chatId || "-"}`,
           });
+
+          const crmRes = await leadsCrm.upsertLeadRow(gate.uid, {
+            nombre: inv.name,
+            canal: "LinkedIn",
+            tipo: cls.profileClass,
+            empresaHeadline: inv.headline,
+            estado: cls.profileClass === "B" ? "partner" : "demo_propuesta",
+            proximoPaso: "Esperar respuesta primer mensaje",
+            notas: "Invitación aceptada y primer mensaje enviado sin precios",
+            linkOrContact: inv.profileUrl || inv.providerId,
+          }).catch((err: any): UpsertLeadCrmResult => ({ ok: false, error: err?.message || String(err) }));
+          if (crmRes.ok) {
+            crmUpdatedCount++;
+            if (crmRes.sheetLink) crmLastLink = crmRes.sheetLink;
+          } else if (crmRes.error) {
+            crmErrors.push(`${inv.name}: ${crmRes.error}`);
+          }
         } else {
           const msgErr = msgRes.error || `Error enviando mensaje a ${inv.name}`;
           errors.push(msgErr);
@@ -935,6 +970,8 @@ export function createLinkedInAutoService(deps: LinkedInAutoDeps = {}) {
       `• 🚫 Ignoradas clase C: ${ignoredC.length}`,
       ...(skippedB.length > 0 ? [`• ⏭️ Omitidas clase B (includeB=false): ${skippedB.length}`] : []),
       `• 📊 Cupo diario usado: Aceptaciones ${finalCounts.accepts}/${cfg.maxAcceptPerDay} · Mensajes ${finalCounts.messages}/${cfg.maxMessagePerDay}`,
+      ...(crmUpdatedCount > 0 ? [`• 🗂️ CRM Sheets actualizado: ${crmUpdatedCount} fila(s)${crmLastLink ? ` ([Abrir CRM](${crmLastLink}))` : ""}`] : []),
+      ...(crmErrors.length > 0 ? [`• ⚠️ CRM Sheets error (no guardado): ${crmErrors[0]}`] : []),
       ...(capReached ? [`• 🛡️ Tope diario alcanzado: no se procesaron más perfiles para evitar restricciones.`] : []),
       ...(errors.length > 0 ? [`• ❌ Errores Unipile (${errors.length}): ${errors.slice(0, 3).join(" | ")}`] : []),
     ];

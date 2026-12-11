@@ -15,6 +15,74 @@ import { resolvePilotWidgetProfile } from "../config/pilotWidgets.js";
 import { whatsappVoiceService } from "./whatsappVoice.js";
 import { ANALYTICS_EVENTS, trackEvent } from "./analytics.js";
 import { config } from "../config/config.js";
+import { leadsCrmService, resolveLeadsCrmTitle, type LeadCrmStatus } from "./leadsCrm.js";
+import {
+  HANDOFF_TEMPLATE_MESSAGE,
+  buildSetterConversationKey,
+  detectBotDetectionHandoff,
+  getSetterHandoffAdminId,
+} from "./setterHandoff.js";
+import { notifyAdminTelegram } from "./security.js";
+
+function normalizeCrmChannelLabel(channel?: string): string {
+  const up = String(channel || "").trim().toUpperCase();
+  if (up === "WHATSAPP") return "WhatsApp";
+  if (up === "LINKEDIN") return "LinkedIn";
+  if (up === "TELEGRAM") return "Telegram";
+  return "Web";
+}
+
+function resolveSetterCrmStatus(reply: PendingLeadReply, sentText: string): LeadCrmStatus {
+  if (reply.bookedRecord?.ok) return "demo_agendada";
+  if (/\b(no\s+me\s+interesa|ahora\s+no|gracias\s+pero\s+no|no\s+estoy\s+interesad[oa]|deja\s+de\s+escribir)\b/i.test(reply.messageText || "")) {
+    return "no_interesado";
+  }
+  if (/\b(hueco|agenda|calendar|demo|reuni[oó]n|llamada|diagn[oó]stico)\b/i.test(sentText || "")) {
+    return "demo_propuesta";
+  }
+  return "en_conversacion";
+}
+
+async function syncSetterLeadToCrm(
+  userId: number,
+  reply: PendingLeadReply,
+  opts: { estado: LeadCrmStatus; proximoPaso: string; notas?: string; observaciones?: string }
+): Promise<{ ok: boolean; line: string }> {
+  try {
+    const crmTitle = resolveLeadsCrmTitle({ pilotAgentId: reply.pilotAgentId });
+    const res = await leadsCrmService.upsertLeadRow(
+      userId,
+      {
+        nombre: reply.leadName || "Contacto",
+        canal: normalizeCrmChannelLabel(reply.channel),
+        tipo: reply.pilotAgentId || "Setter",
+        empresaHeadline: reply.leadRole || "",
+        estado: opts.estado,
+        proximoPaso: opts.proximoPaso,
+        notas: opts.notas || "",
+        observaciones: opts.observaciones || reply.observaciones || reply.messageText.slice(0, 320),
+        linkOrContact: reply.leadProfileUrl || reply.leadEmail || reply.unipileChatId || "",
+        pilotAgentId: reply.pilotAgentId,
+      },
+      { title: crmTitle }
+    );
+    if (res.ok && res.sheetLink) {
+      return {
+        ok: true,
+        line: `\n📊 *CRM Leads:* [${crmTitle}](${res.sheetLink}) (${res.estado}, fila ${res.rowNumber || "-"})`,
+      };
+    }
+    return {
+      ok: false,
+      line: `\n⚠️ *CRM Leads:* ${res.error || "No se pudo actualizar Google Sheets"}`,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      line: `\n⚠️ *CRM Leads:* ${err?.message || "Error actualizando Sheets"}`,
+    };
+  }
+}
 
 export interface ProspectingPersona {
   key: string;
@@ -196,6 +264,33 @@ export type SetterMode = "hitl" | "auto";
 const setterModeTracker = new Map<number, SetterMode>();
 const seenProspectIdsByUser = new Map<number, Set<string>>();
 const searchCursorByUserQuery = new Map<string, string>();
+const pendingLinkedInReplyTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+export function clearPendingLinkedInReplyTimer(convKey?: string): boolean {
+  if (!convKey) {
+    const hadAny = pendingLinkedInReplyTimers.size > 0;
+    for (const timer of pendingLinkedInReplyTimers.values()) clearTimeout(timer);
+    pendingLinkedInReplyTimers.clear();
+    return hadAny;
+  }
+  const existing = pendingLinkedInReplyTimers.get(convKey);
+  if (existing) {
+    clearTimeout(existing);
+    pendingLinkedInReplyTimers.delete(convKey);
+    return true;
+  }
+  return false;
+}
+
+export function computeLinkedInReplyDelayMs(): number {
+  const rawMin = process.env.LINKEDIN_REPLY_MIN_DELAY_SEC;
+  const rawMax = process.env.LINKEDIN_REPLY_MAX_DELAY_SEC;
+  const minSec = rawMin !== undefined ? Math.max(0, Number(rawMin) || 0) : config.crm?.linkedinReplyMinDelaySec ?? 35;
+  const maxSec = rawMax !== undefined ? Math.max(minSec, Number(rawMax) || minSec) : Math.max(minSec, config.crm?.linkedinReplyMaxDelaySec ?? 75);
+  if (maxSec <= 0) return 0;
+  const sec = minSec + Math.random() * (maxSec - minSec);
+  return Math.round(sec * 1000);
+}
 
 function getTodayKey(): string {
   return new Date().toLocaleDateString("en-CA", { timeZone: "Europe/Madrid" }); // YYYY-MM-DD
@@ -1407,6 +1502,7 @@ export const leadSetter = {
 
       item.status = "approved";
 
+      let crmSyncNote = "";
       let sendStatusLine = `💬 *Texto Listo:* (Copia y pega en LinkedIn):\n\`\`\`text\n${textToSend}\n\`\`\``;
       if (item.unipileChatId) {
         const isWa = (item.channel || "").toUpperCase() === "WHATSAPP";
@@ -1427,6 +1523,12 @@ export const leadSetter = {
                 ? `\n📝 _Solo texto enviado (sin audio: ${waRes.voiceError || "TTS no disponible"})._`
                 : "";
             sendStatusLine = `🚀 *Enviado automáticamente vía Unipile (WHATSAPP)*\n_"${textToSend}"_${voiceSuffix}`;
+            const crmStatus = bookingInfo?.ok ? "demo_agendada" : resolveSetterCrmStatus(item, textToSend);
+            const crmSync = await syncSetterLeadToCrm(uId, item, {
+              estado: crmStatus,
+              proximoPaso: bookingInfo?.ok ? `Demo confirmada (${bookingInfo.fechaCita} ${bookingInfo.horaCita})` : "Seguimiento tras respuesta WhatsApp",
+            });
+            crmSyncNote = crmSync.line;
           } else if (waRes.textSent && waRes.simulatedText) {
             sendStatusLine = `🧪 *Simulador Unipile OK* (${waRes.voiceSent ? "Texto + Nota de voz simulada" : "Texto simulado"}):\n\`\`\`text\n${textToSend}\n\`\`\``;
           } else {
@@ -1436,6 +1538,12 @@ export const leadSetter = {
           const sendRes = await unipileService.sendMessage(item.unipileChatId, textToSend, item.accountId);
           if (sendRes.ok && !sendRes.simulated) {
             sendStatusLine = `🚀 *Enviado automáticamente vía Unipile (${item.channel || "LINKEDIN"})*\n_"${textToSend}"_`;
+            const crmStatus = bookingInfo?.ok ? "demo_agendada" : resolveSetterCrmStatus(item, textToSend);
+            const crmSync = await syncSetterLeadToCrm(uId, item, {
+              estado: crmStatus,
+              proximoPaso: bookingInfo?.ok ? `Demo confirmada (${bookingInfo.fechaCita} ${bookingInfo.horaCita})` : "Seguimiento tras respuesta LinkedIn",
+            });
+            crmSyncNote = crmSync.line;
           } else if (sendRes.ok && sendRes.simulated) {
             sendStatusLine = `🧪 *Simulador Unipile OK* (conecta \`UNIPILE_DSN\` + \`UNIPILE_API_KEY\` en Railway para envío real):\n\`\`\`text\n${textToSend}\n\`\`\``;
           } else {
@@ -1454,7 +1562,7 @@ export const leadSetter = {
         `👤 *Destinatario:* ${item.leadName} (${item.leadRole})\n` +
         (item.leadProfileUrl ? `🔗 *Perfil:* [Ver Perfil](${item.leadProfileUrl})\n\n` : `\n`) +
         `${sendStatusLine}\n\n` +
-        `${calendarLine}`;
+        `${calendarLine}${crmSyncNote}`;
 
       try {
         await ctx.editMessageText(approvedMsg, {
@@ -1640,6 +1748,21 @@ export const leadSetter = {
       return true;
     }
 
+    if (data.startsWith("setter_resume_")) {
+      const id = data.replace("setter_resume_", "");
+      const item = pendingReplies.get(id);
+      if (item) {
+        const convKey = buildSetterConversationKey(item.channel, item.unipileChatId, item.leadProfileUrl || item.leadName);
+        dbService.clearSetterHandoff(convKey);
+        await ctx.reply(`▶️ Handoff finalizado: el Setter IA vuelve a quedar disponible para *${item.leadName}*.`, {
+          parse_mode: "Markdown",
+        });
+      } else {
+        await ctx.reply("ℹ️ Handoff no encontrado en memoria reciente.");
+      }
+      return true;
+    }
+
     return false;
   },
 
@@ -1647,9 +1770,197 @@ export const leadSetter = {
    * Procesa un mensaje entrante de Unipile según el modo activo del usuario (HITL o Autónomo Total).
    */
   async processIncomingLeadMessage(bot: any, chatId: number, reply: PendingLeadReply): Promise<void> {
+    const convKey = buildSetterConversationKey(reply.channel, reply.unipileChatId, reply.leadProfileUrl || reply.leadName);
+    const handoffAdminId = getSetterHandoffAdminId(chatId);
+    const resumeKb = new InlineKeyboard().text("▶️ Reanudar Setter IA", `setter_resume_${reply.id}`);
+
+    const sendHandoffAlert = async (msgText: string) => {
+      const targets = Array.from(new Set([handoffAdminId, chatId].filter((id) => id && id > 0)));
+      for (const target of targets) {
+        try {
+          if (bot?.api?.sendMessage) {
+            await bot.api.sendMessage(target, msgText, {
+              parse_mode: "Markdown",
+              link_preview_options: { is_disabled: true },
+              reply_markup: resumeKb,
+            });
+            continue;
+          }
+        } catch {
+          try {
+            if (bot?.api?.sendMessage) {
+              await bot.api.sendMessage(target, msgText.replace(/[*_`]/g, ""), {
+                link_preview_options: { is_disabled: true },
+                reply_markup: resumeKb,
+              });
+              continue;
+            }
+          } catch {}
+        }
+        if (target === handoffAdminId) {
+          await notifyAdminTelegram(msgText);
+        }
+      }
+    };
+
+    // 0A. Si esta conversación ya está en `handoff_pending`, frenar totalmente el hilo automático (0 respuestas extras)
+    const existingHandoff = dbService.getSetterHandoffState(convKey);
+    if (existingHandoff && existingHandoff.status === "handoff_pending") {
+      clearPendingLinkedInReplyTimer(convKey);
+      const crmSync = await syncSetterLeadToCrm(chatId, reply, {
+        estado: "follow_up",
+        proximoPaso: "Responder personalmente (hilo en handoff_pending)",
+        notas: `Nuevo mensaje tras handoff: ${reply.messageText.slice(0, 180)}`,
+      });
+      await sendHandoffAlert(
+        `🤫 *Handoff pendiente (Setter frenado — 0 envíos)*\n\n` +
+        `👤 *Lead:* ${reply.leadName} (${reply.channel || "WHATSAPP"})\n` +
+        `💬 *Nuevo mensaje:* "${reply.messageText}"\n` +
+        `🛡️ No se ha enviado ninguna respuesta automática adicional.${crmSync.line}`
+      );
+      return;
+    }
+
+    // 0B. Detector anti-bot: máximo 1 mensaje humano de traspaso + handoff_pending + alerta admin
+    const handoffDet = await detectBotDetectionHandoff(reply.messageText);
+    if (handoffDet.triggered) {
+      clearPendingLinkedInReplyTimer(convKey);
+      let sentSingleHandoff = false;
+      let sendInfo = "Sin canal Unipile de envío directo (solo alerta).";
+      if (reply.unipileChatId) {
+        const isWa = (reply.channel || "").toUpperCase() === "WHATSAPP";
+        if (isWa) {
+          const waRes = await whatsappVoiceService.sendReplyWithOptionalVoice({
+            chatId: reply.unipileChatId,
+            text: HANDOFF_TEMPLATE_MESSAGE,
+            channel: reply.channel,
+            accountId: reply.accountId,
+            inboundWasAudio: false,
+            skipVoice: true,
+          });
+          sentSingleHandoff = Boolean(waRes.textSent);
+          sendInfo = waRes.textSent
+            ? `Mensaje único de handoff enviado${waRes.simulatedText ? " (simulado)" : " en vivo"}.`
+            : `Falló envío de mensaje handoff (${waRes.textError || "error Unipile"}).`;
+        } else {
+          const sendRes = await unipileService.sendMessage(reply.unipileChatId, HANDOFF_TEMPLATE_MESSAGE, reply.accountId);
+          sentSingleHandoff = Boolean(sendRes.ok);
+          sendInfo = sendRes.ok
+            ? `Mensaje único de handoff enviado${sendRes.simulated ? " (simulado)" : " en vivo"}.`
+            : `Falló envío de mensaje handoff (${sendRes.error || "error Unipile"}).`;
+        }
+      }
+
+      dbService.setSetterHandoffPending({
+        conversationKey: convKey,
+        userId: chatId,
+        channel: reply.channel || "WHATSAPP",
+        leadName: reply.leadName,
+        triggerReason: handoffDet.reason,
+        handoffMessageSent: sentSingleHandoff,
+      });
+      reply.status = "discarded";
+
+      const crmSync = await syncSetterLeadToCrm(chatId, reply, {
+        estado: "follow_up",
+        proximoPaso: "Atender personalmente (detectó asistente)",
+        notas: `Handoff anti-bot (${handoffDet.reason}): ${reply.messageText.slice(0, 150)}`,
+      });
+
+      await sendHandoffAlert(
+        `🚨 *HANDOFF ANTI-BOT ACTIVADO* (\`handoff_pending\`)\n\n` +
+        `👤 *Lead:* ${reply.leadName} (${reply.channel || "WHATSAPP"})\n` +
+        `💬 *Mensaje:* "${reply.messageText}"\n` +
+        `🔎 *Motivo:* ${handoffDet.reason}\n` +
+        `📤 *Acción:* ${sendInfo}\n` +
+        `🛡️ Hilo automático frenado (no se enviará ningún mensaje autónomo más).${crmSync.line}`
+      );
+      return;
+    }
+
     const mode = this.getSetterMode(chatId);
     let autoFailureReason = "";
     if (mode === "auto" && reply.unipileChatId) {
+      const isWa = (reply.channel || "").toUpperCase() === "WHATSAPP";
+      if (!isWa) {
+        const dispatchLinkedInAuto = async () => {
+          pendingLinkedInReplyTimers.delete(convKey);
+          const freshHandoff = dbService.getSetterHandoffState(convKey);
+          if (freshHandoff && freshHandoff.status === "handoff_pending") {
+            console.log(`🛑 [Setter LinkedIn] Envío diferido cancelado por handoff_pending (${convKey})`);
+            return;
+          }
+          if (this.getSetterMode(chatId) !== "auto") {
+            await this.sendApprovalAlert(bot, chatId, reply, "Cambiado a modo HITL durante el delay humano");
+            return;
+          }
+
+          let liFailureReason = "";
+          if (reply.readyToBook && !reply.bookedRecord?.ok) {
+            const bookRes = await this.executeSetterBooking(bot, chatId, reply);
+            if (!bookRes.ok) {
+              liFailureReason = bookRes.error || "Error al agendar cita en Calendar";
+              await this.sendApprovalAlert(bot, chatId, reply, liFailureReason);
+              return;
+            }
+            const first = reply.leadName.split(" ")[0] || reply.leadName;
+            reply.suggestedReply = buildBookedConfirmationReply(first === "Contacto" ? "qué tal" : first, bookRes);
+          }
+
+          const sendRes = await unipileService.sendMessage(reply.unipileChatId!, reply.suggestedReply, reply.accountId);
+          if (sendRes.ok) {
+            reply.status = "approved";
+            const crmStatus = reply.bookedRecord?.ok ? "demo_agendada" : resolveSetterCrmStatus(reply, reply.suggestedReply);
+            const crmSync = await syncSetterLeadToCrm(chatId, reply, {
+              estado: crmStatus,
+              proximoPaso: reply.bookedRecord?.ok
+                ? `Demo agendada (${reply.bookedRecord.fechaCita} ${reply.bookedRecord.horaCita})`
+                : "Esperar respuesta en LinkedIn",
+            });
+            const badge = sendRes.simulated ? "🧪 Simulado" : "📤 Enviado en vivo";
+            const kb = reply.bookedRecord?.ok
+              ? undefined
+              : new InlineKeyboard().text("📅 Agendar Cita en Calendar", `setter_meet_${reply.id}`);
+            const safeMsg =
+              `🤖 *[MODO AUTÓNOMO] Respuesta enviada a ${reply.leadName}* (${reply.channel || "LINKEDIN"} · ${badge})\n\n` +
+              `💬 *Mensaje del lead:* "${reply.messageText}"\n\n` +
+              `✅ *Respuesta enviada:* "${reply.suggestedReply}"${crmSync.line}`;
+            try {
+              await bot.api.sendMessage(chatId, safeMsg, {
+                parse_mode: "Markdown",
+                link_preview_options: { is_disabled: true },
+                ...(kb ? { reply_markup: kb } : {}),
+              });
+            } catch {
+              await bot.api.sendMessage(chatId, safeMsg.replace(/[*_`]/g, ""), {
+                link_preview_options: { is_disabled: true },
+                ...(kb ? { reply_markup: kb } : {}),
+              }).catch(() => {});
+            }
+            return;
+          }
+          liFailureReason = sendRes.error || "Error enviando por Unipile";
+          await this.sendApprovalAlert(bot, chatId, reply, liFailureReason);
+        };
+
+        const delayMs = computeLinkedInReplyDelayMs();
+        if (delayMs > 0) {
+          clearPendingLinkedInReplyTimer(convKey);
+          console.log(
+            `⏳ [Setter LinkedIn] Delay humano anti-bot programado: ${Math.round(delayMs / 1000)}s para ${reply.leadName} (${convKey})`
+          );
+          const timer = setTimeout(() => {
+            dispatchLinkedInAuto().catch((err) =>
+              console.error("❌ [Setter LinkedIn] Error en envío diferido:", err?.message || err)
+            );
+          }, delayMs);
+          pendingLinkedInReplyTimers.set(convKey, timer);
+          return;
+        }
+        await dispatchLinkedInAuto();
+        return;
+      }
+
       if (reply.readyToBook && !reply.bookedRecord?.ok) {
         const bookRes = await this.executeSetterBooking(bot, chatId, reply);
         if (!bookRes.ok) {
@@ -1661,7 +1972,6 @@ export const leadSetter = {
         reply.suggestedReply = buildBookedConfirmationReply(first === "Contacto" ? "qué tal" : first, bookRes);
       }
 
-      const isWa = (reply.channel || "").toUpperCase() === "WHATSAPP";
       if (isWa) {
         const waRes = await whatsappVoiceService.sendReplyWithOptionalVoice({
           chatId: reply.unipileChatId,
@@ -1673,6 +1983,13 @@ export const leadSetter = {
         });
         if (waRes.textSent) {
           reply.status = "approved";
+          const crmStatus = reply.bookedRecord?.ok ? "demo_agendada" : resolveSetterCrmStatus(reply, reply.suggestedReply);
+          const crmSync = await syncSetterLeadToCrm(chatId, reply, {
+            estado: crmStatus,
+            proximoPaso: reply.bookedRecord?.ok
+              ? `Demo agendada (${reply.bookedRecord.fechaCita} ${reply.bookedRecord.horaCita})`
+              : "Esperar respuesta en WhatsApp",
+          });
           const badge = waRes.simulatedText ? "🧪 Simulado" : "📤 Enviado en vivo";
           const audioStatus = waRes.voiceSent
             ? `\n🔊 *Audio:* Nota de voz Lucía enviada${waRes.simulatedVoice ? " (simulado)" : ""}`
@@ -1701,7 +2018,7 @@ export const leadSetter = {
             `🤖 *[MODO AUTÓNOMO] Respuesta enviada a ${reply.leadName}* (WHATSAPP · ${badge})\n\n` +
             `${inboundPrefix} "${reply.messageText}"\n\n` +
             `✅ *Respuesta enviada:* "${reply.suggestedReply}"` +
-            `${audioStatus}`;
+            `${audioStatus}${crmSync.line}`;
           try {
             await bot.api.sendMessage(chatId, safeMsg, {
               parse_mode: "Markdown",
@@ -1717,33 +2034,6 @@ export const leadSetter = {
           return;
         }
         autoFailureReason = waRes.textError || "Error enviando por Unipile";
-      } else {
-        const sendRes = await unipileService.sendMessage(reply.unipileChatId, reply.suggestedReply, reply.accountId);
-        if (sendRes.ok) {
-          reply.status = "approved";
-          const badge = sendRes.simulated ? "🧪 Simulado" : "📤 Enviado en vivo";
-          const kb = reply.bookedRecord?.ok
-            ? undefined
-            : new InlineKeyboard().text("📅 Agendar Cita en Calendar", `setter_meet_${reply.id}`);
-          const safeMsg =
-            `🤖 *[MODO AUTÓNOMO] Respuesta enviada a ${reply.leadName}* (${reply.channel || "LINKEDIN"} · ${badge})\n\n` +
-            `💬 *Mensaje del lead:* "${reply.messageText}"\n\n` +
-            `✅ *Respuesta enviada:* "${reply.suggestedReply}"`;
-          try {
-            await bot.api.sendMessage(chatId, safeMsg, {
-              parse_mode: "Markdown",
-              link_preview_options: { is_disabled: true },
-              ...(kb ? { reply_markup: kb } : {}),
-            });
-          } catch {
-            await bot.api.sendMessage(chatId, safeMsg.replace(/[*_`]/g, ""), {
-              link_preview_options: { is_disabled: true },
-              ...(kb ? { reply_markup: kb } : {}),
-            }).catch(() => {});
-          }
-          return;
-        }
-        autoFailureReason = sendRes.error || "Error enviando por Unipile";
       }
     }
     await this.sendApprovalAlert(bot, chatId, reply, autoFailureReason);
