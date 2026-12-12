@@ -1125,8 +1125,9 @@ export const sheetsCreate = async (title: string, userId?: number) => {
   try {
     const uId = userId || userContextStore.getStore()?.userId || 0;
     const isBudgetOrInvoice = /\b(presupuesto|proforma|cotizaci[oó]n|budget|factura|invoice)\b/i.test(title);
-    const isTallerOrPartes = !isBudgetOrInvoice && /\b(taller|partes)\b/i.test(title);
-    const isCanonicalPartes = !isBudgetOrInvoice && /taller[-_ ]?partes/i.test(title);
+    const isCrmSheet = /\b(crm|leads\s*crm|silvania leads)\b/i.test(title);
+    const isTallerOrPartes = !isBudgetOrInvoice && !isCrmSheet && /\b(taller|partes)\b/i.test(title);
+    const isCanonicalPartes = !isBudgetOrInvoice && !isCrmSheet && /taller[-_ ]?partes/i.test(title);
 
     // Si el usuario pide crear Taller_Partes, verificar si ya existe el libro canónico y está vivo
     if (isCanonicalPartes) {

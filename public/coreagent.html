@@ -1164,16 +1164,27 @@
     }
 
     .level-list li {
-      display: flex;
-      align-items: flex-start;
-      gap: 0.55rem;
+      display: block;
+      position: relative;
+      padding-left: 1.45rem;
       font-size: 0.86rem;
       color: #cbd5e1;
-      line-height: 1.45;
+      line-height: 1.5;
+      overflow-wrap: break-word;
     }
 
-    .level-list li i.fa-check { color: #34d399; margin-top: 3px; }
-    .level-list li i.fa-minus { color: #64748b; margin-top: 3px; }
+    .level-list li > i {
+      position: absolute;
+      left: 0;
+      top: 0.22rem;
+    }
+
+    .level-list li code {
+      overflow-wrap: anywhere;
+    }
+
+    .level-list li i.fa-check { color: #34d399; }
+    .level-list li i.fa-minus { color: #64748b; }
 
     .level-cta {
       display: inline-flex;

@@ -152,6 +152,11 @@ export function buildLeadsCrmVisualStyleRequests(sheetId: number, totalRows: num
 
   const requests: any[] = [
     {
+      unmergeCells: {
+        range: { sheetId, startRowIndex: 0, endRowIndex: safeRows, startColumnIndex: 0, endColumnIndex: 15 },
+      },
+    },
+    {
       updateSheetProperties: {
         properties: { sheetId, gridProperties: { frozenRowCount: 1 } },
         fields: "gridProperties.frozenRowCount",
@@ -616,6 +621,9 @@ export function createLeadsCrmService(adapter: LeadsCrmBackendAdapter = defaultA
         return { ok: false, error: readRes.error || "No se pudo leer cabecera del CRM." };
       }
       const firstRow = readRes.rows[0] || [];
+      const secondRowStr = (readRes.rows[1] || []).map((c: any) => String(c || "").toLowerCase()).join(" ");
+      const hasCorruptedTallerRow2 =
+        secondRowStr.includes("matrícula") && secondRowStr.includes("diagnóstico") && secondRowStr.includes("avería");
       const hasHeader =
         firstRow.length >= 2 &&
         String(firstRow[0] || "").trim().toLowerCase() === "fecha" &&
@@ -630,6 +638,23 @@ export function createLeadsCrmService(adapter: LeadsCrmBackendAdapter = defaultA
           true
         );
         if (!w.ok) return { ok: false, error: w.error };
+        headersUpdated = true;
+      }
+      if (hasCorruptedTallerRow2) {
+        // Si un CRM Taller antiguo recibió fila 2 de Taller_Partes antes del fix, limpiar A2:O2
+        await adapter.batchWriteRange(
+          spreadsheetId,
+          `${escapeTabName(readRes.tabTitle)}!A2:O2`,
+          [["", "", "", "", "", "", "", "", "", "", "", "", "", "", ""]],
+          userId,
+          true
+        );
+        try {
+          const mappedTallerId = await dbService.getDriveFolder(userId, "sheet:Taller_Partes");
+          if (mappedTallerId === spreadsheetId) {
+            await dbService.deleteDriveFolder(userId, "sheet:Taller_Partes");
+          }
+        } catch {}
         headersUpdated = true;
       }
       const rowCount = Math.max(readRes.rows.length, 2);
@@ -732,8 +757,14 @@ export function createLeadsCrmService(adapter: LeadsCrmBackendAdapter = defaultA
     const targetChannelNorm = cleanChannel.toLowerCase();
 
     let matchIndex = -1;
+    let firstEmptyDataRow = -1;
     for (let i = 1; i < rows.length; i++) {
       const row = rows[i] || [];
+      const rowIsEmpty = !row.some((c) => String(c ?? "").trim() !== "");
+      if (rowIsEmpty) {
+        if (firstEmptyDataRow < 0) firstEmptyDataRow = i + 1;
+        continue;
+      }
       const rowName = String(row[1] ?? "").trim().toLowerCase();
       const rowChan = String(row[2] ?? "").trim().toLowerCase();
       const rowContact = normalizeContactToken(String(row[8] ?? ""));
@@ -753,7 +784,9 @@ export function createLeadsCrmService(adapter: LeadsCrmBackendAdapter = defaultA
     const targetRowNum =
       matchIndex >= 1
         ? matchIndex + 1
-        : Math.max(2, rows.length >= 1 ? rows.length + 1 : 2);
+        : firstEmptyDataRow >= 2
+          ? firstEmptyDataRow
+          : Math.max(2, rows.length >= 1 ? rows.length + 1 : 2);
 
     const rowValues = [
       String(existingRow[0] || input.fecha || getTodayMadridDate()).trim(),

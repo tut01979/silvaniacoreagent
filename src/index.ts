@@ -1568,13 +1568,19 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
       }
     }
 
-    const wantsBooking =
-      Boolean(autoOpenSlot) ||
-      /cita|reuni[oó]n|demo|agendar|agenda|reservar|hueco|horario|llamar|llamada/i.test(userMessage) ||
-      /huecos disponibles|tengo libres|cu[aá]l te viene mejor|cu[aá]l te encaja|cu[aá]l de los dos/i.test(replyText) ||
+    const replyProposesSlotsOrForm =
+      /huecos disponibles|tengo libres|tengo disponibles|cu[aá]l (?:de los dos )?te viene mejor|cu[aá]l te encaja|cu[aá]l de los dos|cu[aá]l prefieres|formulario verde|formulario de reserva/i.test(replyText) ||
       replyText.includes(slots.primaryLabel) ||
       replyText.includes(slots.secondaryLabel) ||
       (replyText.includes(time1) && replyText.includes(time2));
+    const userAsksDirectSilvaniaBooking =
+      !pilot.isPilotClient &&
+      /cita|reuni[oó]n|demo|agendar|agenda|reservar|hueco|horario|llamar|llamada/i.test(userMessage);
+
+    const wantsBooking =
+      Boolean(autoOpenSlot) ||
+      replyProposesSlotsOrForm ||
+      userAsksDirectSilvaniaBooking;
 
     const voiceChoice = String(voice || "Lucia").trim() || "Lucia";
     let audioUrls: string[] = [];

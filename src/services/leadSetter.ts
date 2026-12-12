@@ -181,7 +181,7 @@ export const PERSONAS: Record<string, ProspectingPersona> = {
       "¿Te cuadra que te pase un vídeo de 2 minutos para que veas cómo funciona?",
     objections: {
       noTime: "Totalmente comprensible, sé que vivís de visita en visita. Son solo 10 min por Google Meet y te llevas ideas prácticas aunque no lo uses. ¿Te viene mejor martes a las 10:00 o jueves a las 16:30?",
-      price: "Tiene un coste de suscripción muy asequible para autónomos (menos de lo que cuesta un café al día), sin permanencia y con prueba gratuita de 10 días para que compruebes cuánto tiempo te ahorra.",
+      price: "Ahora mismo estamos en fase de validación privada sin tarifas públicas cerradas todavía; invitamos a profesionales encajados a probar CoreAgent Office (/auth) y los canales Pro a cambio de su feedback real.",
       alreadyHaveTools: "La ventaja de CoreAgent es que no reemplaza lo que ya tienes: trabaja directamente sobre el Google Calendar, Sheets y Drive que ya utilizas, pero controlado desde Telegram con lenguaje natural."
     },
     meetingProposal: 
@@ -200,11 +200,11 @@ export const PERSONAS: Record<string, ProspectingPersona> = {
     connectionNote: "Hola [Nombre], como autónomo sé lo frustrante que es saltar entre 10 pestañas para facturar y agendar. Creamos tu oficina ejecutiva en Telegram para Google Workspace. ¿Conectamos?",
     followUpMessage:
       "¡Hola [Nombre]! Qué bueno conectar.\n\n" +
-      "Como profesionales independientes, contratar una secretaria ejecutiva cuesta más de 1.200€ al mes. En Silvania hemos creado CoreAgent para que puedas consultar tu agenda, redactar borradores de correo y registrar presupuestos en Google Sheets desde un único chat en Telegram, con permisos mínimos verificados por Google.\n\n" +
-      "¿Cómo gestionas tú ahora mismo el tiempo administrativo en tu día a día?",
+      "En Silvania unimos CoreAgent (oficina en Telegram sobre tu Google Workspace) con nuestro frente Pro (WhatsApp Setter y Setter Web / Widget Web 24/7 para agendar clientes), y próximamente Marketing Studio en Premium.\n\n" +
+      "¿Cómo gestionas tú ahora mismo la agenda y captación en tu día a día?",
     objections: {
-      noTime: "Te entiendo al 100%, ser autónomo es no tener un minuto libre. Justo por eso te interesará: son 10 min de llamada para ahorrarte 2 horas al día. ¿Cuándo tienes un hueco corto esta semana?",
-      price: "El acceso anticipado tiene tarifa plana para autónomos y te permite recuperar la inversión en la primera semana de uso gracias al tiempo que ahorras en tareas repetitivas.",
+      noTime: "Te entiendo al 100%, ser autónomo es no tener un minuto libre. Justo por eso te interesará: son 10 min de llamada para ver si te encaja en tu operativa diaria. ¿Cuándo tienes un hueco corto esta semana?",
+      price: "Estamos en fase de validación privada sin precios públicos todavía, dando acceso guiado a profesionales para recoger feedback real.",
       alreadyHaveTools: "Lo mejor es que no tienes que aprender un software nuevo: opera sobre el Google Workspace que ya tienes configurado en tu día a día."
     },
     meetingProposal:
@@ -223,7 +223,7 @@ export const PERSONAS: Record<string, ProspectingPersona> = {
     followUpMessage:
       "¡Hola [Nombre]! Te contacto porque sé de primera mano lo tedioso que es terminar 5 reuniones y tener que sentarse a actualizar el CRM o la hoja de cálculo.\n\n" +
       "Con CoreAgent, cuelgas la llamada, abres Telegram y dictas: 'Reunión con Marta de Empresa X, le interesa el plan anual, agendar seguimiento el viernes'. El agente registra el dato en Google Sheets y te crea el recordatorio en Google Calendar.\n\n" +
-      "¿Te gustaría probarlo gratis 10 días para ver cómo te aligera el día?",
+      "¿Te gustaría ver cómo encaja en nuestra fase de validación privada para aligerarte el seguimiento?",
     objections: {
       noTime: "¡Claro! Los comerciales siempre estamos en llamada. Son 10 minutos justos para que lo veas en tu móvil. ¿Te encaja un café virtual el miércoles a las 10:30?",
       price: "Es una herramienta de productividad personal; se amortiza sola cerrando un cliente gracias al seguimiento puntual que te hace el bot.",

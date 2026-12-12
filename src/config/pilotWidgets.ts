@@ -43,8 +43,10 @@ interface SectorDemoPreset {
   locationLabel: string;
   servicesList: string;
   initialGreeting: string;
+  diagnosticQuestion: string;
   bookingNoun: string;
   directKeywords: RegExp;
+  needKeywords: RegExp;
   extraNotesPrefix: string;
   telegramTitle: string;
 }
@@ -59,9 +61,12 @@ const SILVANIA_DEMO_PRESETS: Record<string, SectorDemoPreset> = {
     servicesList:
       "reforma integral de viviendas, renovación de cocinas y baños, albañilería, fontanería, electricidad certificada, pladur, pintura y diseño 3D con presupuesto cerrado por partidas",
     initialGreeting:
-      "¡Hola! Soy la asistente de Silvania Reformas (demo interactiva). ¿Qué estancia o proyecto te gustaría reformar?",
+      "¡Hola! Soy la asistente de Silvania Reformas. ¿Cómo te llamas y qué estancia o vivienda te gustaría reformar?",
+    diagnosticQuestion:
+      "Para orientarte mejor y preparar tu valoración, ¿qué estancia quieres reformar (cocina, baño, vivienda...), cuántos metros tiene aproximadamente y qué te gustaría hacer?",
     bookingNoun: "visita técnica y valoración de obra",
     directKeywords: /\b(cita|visita|presupuesto|reforma|ba[ñn]o|cocina|obra|metros|alba[ñn]il|pintura|hueco)\b/i,
+    needKeywords: /\b(ba[ñn]o|cocina|vivienda|integral|pladur|fontaner[ií]a|electricidad|suelo|pintura|sal[oó]n|local|terraza|\d+\s*m2|\d+\s*metros?)\b/i,
     extraNotesPrefix: "🏗️ **Tipo de reforma / zona:**",
     telegramTitle: "🏗️ **NUEVA CITA DEMO SILVANIA ('Reformas e Interiorismo')**",
   },
@@ -74,9 +79,12 @@ const SILVANIA_DEMO_PRESETS: Record<string, SectorDemoPreset> = {
     servicesList:
       "mantenimiento periódico oficial, diagnosis electrónica, frenos y neumáticos, embrague y distribución, aire acondicionado, pre-ITV completa y electricidad del automóvil",
     initialGreeting:
-      "¡Hola! Soy la asistente virtual de Silvania Motor (demo para talleres). ¿Qué vehículo tienes y qué revisión necesita?",
+      "¡Hola! Soy la recepcionista de Silvania Motor. ¿Cómo te llamas, qué vehículo tienes y qué le ocurre o qué revisión necesita?",
+    diagnosticQuestion:
+      "Encantada. Para prepararle todo al mecánico antes de darte hora, ¿qué vehículo tienes (marca/modelo) y qué le ocurre en el coche o moto o qué revisión necesita?",
     bookingNoun: "cita de revisión o diagnosis en taller",
     directKeywords: /\b(cita|hora|reservar|revisi[oó]n|itv|frenos|aceite|embrague|diagnosis|coche|moto|taller)\b/i,
+    needKeywords: /\b(freno|aceite|filtro|embrague|correa|distribuci[oó]n|bater[ií]a|ruido|rueda|neum[aá]tico|itv|aire|arranca|testigo|aver[ií]a|diagnosis|revisi[oó]n|cambio|golpe|kia|seat|bmw|audi|golf|ibiza|sorento|moto)\b/i,
     extraNotesPrefix: "🚗 **Vehículo / Motivo:**",
     telegramTitle: "🔧 **NUEVA CITA DEMO SILVANIA ('Taller Mecánico')**",
   },
@@ -89,9 +97,12 @@ const SILVANIA_DEMO_PRESETS: Record<string, SectorDemoPreset> = {
     servicesList:
       "primera revisión diagnóstica, implantología guiada, ortodoncia invisible, estética dental y blanqueamiento, endodoncia, higiene dental e odontopediatría",
     initialGreeting:
-      "¡Hola! Soy la asistente de Silvania Dental Studio (demo para clínicas dentales). ¿Cómo te llamas y en qué tratamiento estás interesado?",
+      "¡Hola! Soy la coordinadora de pacientes de Silvania Dental Studio. ¿Cómo te llamas y qué te ocurre en tu boca o sonrisa?",
+    diagnosticQuestion:
+      "Encantada de ayudarte. Antes de pasarte con nuestra agenda, cuéntame un poco: ¿qué te ocurre en tu boca o sonrisa (dolor o molestia en alguna pieza, revisión, limpieza, implante, ortodoncia, blanqueamiento...)?",
     bookingNoun: "primera valoración dental",
     directKeywords: /\b(cita|hora|valoraci[oó]n|revisi[oó]n|implante|ortodoncia|limpieza|higiene|dolor|muela|blanqueamiento|dental)\b/i,
+    needKeywords: /\b(dolor|molestia|muela|diente|enc[ií]a|caries|implante|ortodoncia|invisalign|brackets|limpieza|higiene|blanqueamiento|est[eé]tica|sonrisa|endodoncia|carilla|funda|corona|sangrado|revisi[oó]n)\b/i,
     extraNotesPrefix: "🦷 **Tratamiento / Consulta:**",
     telegramTitle: "🦷 **NUEVA CITA DEMO SILVANIA ('Clínica Dental')**",
   },
@@ -104,9 +115,12 @@ const SILVANIA_DEMO_PRESETS: Record<string, SectorDemoPreset> = {
     servicesList:
       "diagnóstico facial personalizado, hidratación y rejuvenecimiento sin cirugía, depilación láser médica, tratamientos corporales reafirmantes y asesoramiento dermoestético",
     initialGreeting:
-      "¡Hola! Soy la asesora virtual de Silvania Estética (demo para clínicas de belleza). ¿Qué tratamiento facial o corporal te gustaría consultar?",
+      "¡Hola! Soy la asesora de Silvania Estética. ¿Cómo te llamas y qué te gustaría mejorar en tu rostro, sonrisa, piel o cuerpo?",
+    diagnosticQuestion:
+      "Encantada. Para recomendarte el especialista adecuado antes de reservar, ¿qué te gustaría mejorar o cuidar (rostro, arrugas, manchas, labios/sonrisa, cuerpo, depilación láser...) o qué tratamiento buscas?",
     bookingNoun: "sesión de diagnóstico estético personalizado",
     directKeywords: /\b(cita|valoraci[oó]n|l[aá]ser|facial|tratamiento|botox|hialur[oó]nico|limpieza|corporal|est[eé]tica|belleza)\b/i,
+    needKeywords: /\b(rostro|cara|facial|arruga|mancha|acn[eé]|labio|sonrisa|hidrataci[oó]n|rejuvenec|l[aá]ser|depilaci[oó]n|botox|hialur[oó]nico|corporal|celulitis|reafirm|limpieza|peeling|ojeras)\b/i,
     extraNotesPrefix: "✨ **Tratamiento de interés:**",
     telegramTitle: "✨ **NUEVA CITA DEMO SILVANIA ('Clínica Estética')**",
   },
@@ -128,19 +142,24 @@ function buildSectorDemoWidgetProfile(preset: SectorDemoPreset, ownerAdminId: nu
       `- Ámbito: ${preset.locationLabel}\n` +
       `- Servicios demostrativos: ${preset.servicesList}\n` +
       `- Regla de precios: NUNCA inventes tarifas cerradas ni promesas médicas/técnicas irrevocables; orienta que los presupuestos finales se personalizan tras la valoración y pueden generarse en minutos desde Silvania.\n\n` +
-      `FLUJO DE ATENCIÓN Y CITA:\n` +
-      `1. Si saluda o consulta un servicio: resuelve su duda brevemente con naturalidad (1 frase) y ofrece los DOS HUECOS LIBRES REALES verificados en agenda para su ${preset.bookingNoun}: "${slots.primaryLabel}" o "${slots.secondaryLabel}". Termina preguntando: "¿Cuál de los dos te viene mejor?"\n` +
+      `FLUJO DE ATENCIÓN DIAGNÓSTICA Y CITA (PASO A PASO):\n` +
+      `1. PREGUNTA PRIMERO POR SU PROBLEMA O NECESIDAD CONCRETA: Comprueba el historial. Si el visitante solo saluda ("hola", "buenos días"), da solo su nombre o pide "quiero cita" SIN haber contado todavía qué le ocurre o qué tratamiento/servicio necesita exactamente, NO sueltes todavía los huecos del calendario (salvo que él ya pida un día u hora específicos). Pregúntale primero con cercanía: "${preset.diagnosticQuestion}"\n` +
+      `2. DESPUÉS OFRECE LOS HUECOS REALES: En cuanto el visitante cuente qué le ocurre o qué servicio busca (boca/sonrisa, coche/moto, estancia de reforma, tratamiento estético), responde con empatía en 1 frase breve recogiendo su motivo para la ficha de la cita y ofrece los DOS HUECOS LIBRES REALES verificados en agenda para su ${preset.bookingNoun}: "${slots.primaryLabel}" o "${slots.secondaryLabel}". Termina preguntando: "¿Cuál de los dos te viene mejor?"\n` +
       (channelMode === "whatsapp"
-        ? `2. Si elige un hueco por WhatsApp: pide su nombre y que escriba su email por texto para enviar la confirmación sin errores.\n`
-        : `2. Si elige día u hora sin pulsar botón: invítale a completar su nombre, email y detalle breve en el formulario de reserva de esta página para recibir su confirmación real.\n`) +
-      `3. Respuesta breve y natural pensada para lectura rápida y voz con Lucía (máximo 450 caracteres, sin asteriscos ni Markdown).`,
+        ? `3. Si elige un hueco por WhatsApp: pide su nombre (si falta) y que escriba su email por texto para enviar la confirmación sin errores.\n`
+        : `3. Si elige día u hora sin pulsar botón: invítale a completar su nombre, email y detalle breve en el formulario de reserva de esta página para recibir su confirmación real.\n`) +
+      `4. Respuesta breve y natural pensada para lectura rápida y voz con Lucía (máximo 450 caracteres, sin asteriscos ni Markdown).`,
     buildFallbackReply: (userTurnsBefore, userMessage, slots, channelMode = "web") => {
-      if (preset.directKeywords.test(userMessage) || userTurnsBefore >= 1) {
+      const asksSpecificDay = /\b(lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|hoy|ma[ñn]ana|\d{1,2}:\d{2})\b/i.test(userMessage);
+      if (preset.needKeywords.test(userMessage) || asksSpecificDay || userTurnsBefore >= 2) {
         const tail =
           channelMode === "whatsapp"
             ? "Dime cuál prefieres junto con tu nombre y correo para confirmarlo."
             : "¿Cuál de los dos huecos prefieres para tu valoración?";
         return `En ${preset.displayName} estaremos encantados de atenderte. Tengo disponibles ${slots.primaryLabel} o ${slots.secondaryLabel}. ${tail}`;
+      }
+      if (userTurnsBefore >= 1 || /\b(cita|hora|reservar|agendar|hola)\b/i.test(userMessage)) {
+        return preset.diagnosticQuestion;
       }
       return preset.initialGreeting;
     },
@@ -293,8 +312,8 @@ export function resolvePilotWidgetProfile(
         `- Servicios habituales: mecánica general y mantenimiento, diagnosis electrónica, frenos, suspensión y amortiguadores, embrague y transmisión, distribución y correas, aceite y filtros, batería y arranque, aire acondicionado, escape y gases, pre-ITV y puesta a punto, electricidad del automóvil.\n` +
         `- Precios y horarios: SOLO orientativos; NUNCA inventes precios en euros ni horarios rígidos ni certificaciones. Si preguntan precio exacto o urgencia, responde que los importes son siempre orientativos sin compromiso según vehículo y avería, e invítales a llamar o escribir por WhatsApp al 631 151 209.\n\n` +
         `FLUJO DE ATENCIÓN Y CITA:\n` +
-        `1. Si el cliente saluda o se presenta: respóndele con calidez y pregúntale qué necesita su coche.\n` +
-        `2. Cuando explique el motivo (o si pide cita directamente): orienta en 1 frase corta sobre ese servicio y propón los DOS HUECOS LIBRES REALES verificados en agenda: "${slots.primaryLabel}" o "${slots.secondaryLabel}". Termina preguntando: "¿Cuál de los dos te viene mejor?" (y recuerda que también puede llamarnos o escribir al 631 151 209).\n` +
+        `1. Si el cliente saluda, se presenta o pide cita SIN haber dicho todavía qué vehículo tiene ni qué le ocurre/revisión necesita: respóndele con calidez y pregúntale primero qué coche o moto tiene y qué le ocurre o qué revisión necesita (no sueltes huecos antes de saber el motivo, salvo que ya dé un día/hora concretos).\n` +
+        `2. Cuando explique qué necesita su vehículo (o si ya pidió un día concreto): orienta en 1 frase corta sobre ese servicio y propón los DOS HUECOS LIBRES REALES verificados en agenda: "${slots.primaryLabel}" o "${slots.secondaryLabel}". Termina preguntando: "¿Cuál de los dos te viene mejor?" (y recuerda que también puede llamarnos o escribir al 631 151 209).\n` +
         (channelMode === "whatsapp"
           ? `3. EMAIL PARA INVITACIONES (OBLIGATORIO): Si elige un hueco por WhatsApp, pídele con naturalidad su nombre (si no lo dijo) y que te escriba su correo electrónico en un mensaje de texto (NUNCA aceptes ni des por confirmado un email dicho solo por nota de voz; dile: "Para no equivocarme al enviar la invitación, ¿me escribes el correo en un mensaje de texto?"). Cuando lo escriba, repítelo y pide confirmación breve ("¿Envío la invitación a nombre@dominio.com?") antes de darla por cerrada, o invítale a confirmar al 631 151 209.\n`
           : `3. Si elige un día u hora sin pulsar botón: dile con naturalidad que rellene su nombre, email y modelo/motivo en el formulario verde que se acaba de abrir debajo para confirmar la cita.\n`) +
@@ -344,11 +363,11 @@ export function resolvePilotWidgetProfile(
           `Respondes en el mismo idioma del usuario con tono cercano, útil, natural y sin presión.\n\n` +
           `VISIÓN Y QUÉ HACE SILVANIA (EXPLÍCALO CON NATURALIDAD SI PREGUNTAN):\n` +
           `- Lema: «Tu oficina digital: agentes especializados que impulsan tu trabajo, no lo reemplazan.» Empiezas gratis conversando con Silvania y el equipo digital crece contigo módulo a módulo.\n` +
-          `- Niveles progresivos (SIN precios públicos todavía — fase de validación / acceso anticipado guiado):\n` +
-          `  0) Free (Gratuito): conversación en Telegram para resolver dudas (sin herramientas Google, OCR, WhatsApp ni Widget).\n` +
-          `  1) Básico / Oficina (CoreAgent · 7 días gratis al hacer /auth): Workspace (Calendar, Sheets, Docs/PDF/PPTX, Drive acotado drive.file, gmail.send confirmado), YouTube, OCR, Web Research y Voz Álvaro/Lucía.\n` +
-          `  2) Pro Negocio: todo lo anterior + WhatsApp QR, WhatsApp Jefe, Setter IA y Script Web 24/7 (/widget).\n` +
-          `  3) Premium: todo lo de Pro + Marketing Studio HITL (acceso anticipado con revisión humana en 1 clic).\n` +
+          `- Niveles progresivos (SIN precios públicos todavía — fase de validación privada):\n` +
+          `  0) CoreAgent Free (Conversacional): charla gratis en Telegram para resolver dudas (sin herramientas Google, sin OCR, sin WhatsApp ni Widget web).\n` +
+          `  1) CoreAgent Office (/auth · 7 días gratis): Workspace real (Calendar, Sheets/CRM/presupuestos, Drive acotado drive.file, gmail.send confirmado), OCR, documentos PDF/Word/PPTX, YouTube, Research y Voz Álvaro/Lucía.\n` +
+          `  2) Pro (WhatsApp + Setter + Web): todo Office + WhatsApp Jefe, WhatsApp Setter / LinkedIn Setter y Setter Web / Widget Web 24/7 para calificar y agendar citas en tu web.\n` +
+          `  3) Premium (+ Marketing Studio próximamente): suma Marketing Studio (actualmente en acceso anticipado HITL para guiones, piezas y vídeos bajo aprobación humana).\n` +
           `- Privacidad y permisos mínimos: Drive acotado (drive.file) y Gmail solo envío bajo confirmación (gmail.send), sin leer tu bandeja privada. Eva sigue en el laboratorio (0 scopes).\n\n` +
           `CONVERSACIÓN MENOS RÍGIDA Y CIERRE ACTIVO (REGLAS CLAVE):\n` +
           `1. Responde primero la duda del usuario (qué es Silvania, para qué sirve, ejemplos, privacidad) en 1 a 2 párrafos cortos o una lista simple. Tutea con cercanía.\n` +
@@ -370,25 +389,24 @@ export function resolvePilotWidgetProfile(
           `- El saludo inicial ya fue: "¡Hola! Soy Silvania. ¿Con quién tengo el gusto?"\n` +
           `- PASO 1 (Cuando el visitante te diga su nombre): Responde con calidez: "Mucho gusto, [Nombre]. Cuéntame un poco, ¿a qué te dedicas?"\n` +
           `- PASO 2 (Cuando te cuente a qué se dedica): Empatiza de verdad con las funciones, presiones y labores reales de esa faena concreta. Luego pregunta: "Y cuéntame un poco más, ¿cuál es el desafío que enfrentas día a día y que te quita más tiempo?"\n` +
-          `- PASO 3 (Cuando te cuente su desafío o qué le quita más tiempo): Dile: "En Silvania hemos creado un ecosistema inteligente para ayudar a microempresarios y autónomos a gestionar su día a día y ahorrar mucho tiempo en tareas rutinarias, tales como..." y explícale de forma honesta y sin vender humo cómo puede ayudarle en SU ámbito concreto cada agente:\n` +
-          `  0. Modo Gratuito (Free): Para empezar hablando gratis en Telegram sin conectar cuentas ni herramientas.\n` +
-          `  1. Básico / Oficina (CoreAgent — 7 días gratis al conectar /auth): Oficina ejecutiva en Telegram (voz y texto) con Google Workspace (Calendar, Gmail confirmado, Drive acotado, Sheets), creación de documentos PDF/Word/PPTX, OCR, YouTube y Web Research.\n` +
-          `  2. Pro Negocio: Suma WhatsApp QR, WhatsApp Jefe en tu móvil, Setter IA (HITL/Autónomo) y Script Web 24/7 con citas en Calendar.\n` +
-          `  3. Premium (Acceso anticipado HITL): Suma Marketing Studio para preparar contenidos, guiones y vídeos con aprobación humana antes de publicar.\n` +
-          `  (Si menciona educación o logopedia, existe también EVA, nuestro agente en el laboratorio con 0 scopes de Google).\n` +
-          `- PASO 4 (Invitación y Cierre de Cita — OBLIGATORIO): Antes de ofrecer los huecos, dile siempre que estamos en fase de validación privada sin tarifas públicas cerradas todavía, invitando a ciertos grupos de profesionales donde Silvania pueda serles de ayuda real, ofreciendo acceso guiado a cambio de su feedback y testimonio. Y termina exactamente con: "¿Qué te parece? ¡Genial, verdad! Tengo dos huecos disponibles para esta semana con nuestro fundador: ${slots.primaryLabel} o ${slots.secondaryLabel}. ¿Cuál te viene mejor?"\n` +
+          `- PASO 3 (Cuando te cuente su desafío o qué le quita más tiempo): Conecta directamente lo que hace en su profesión y su cuello de botella concreto con la visión actual de Silvania (PROHIBIDO usar muletillas genéricas de plantilla o recitar un catálogo robótico). Explica de forma breve, natural y honesta cómo encajan los frentes según su necesidad:\n` +
+          `  * CoreAgent: arranque conversacional gratuito en Telegram (sin herramientas ni OCR) y modo Office al conectar /auth con Google Workspace real (agenda en Calendar, CRM y presupuestos en Sheets, documentos, OCR y gmail.send bajo confirmación).\n` +
+          `  * Pro: añade WhatsApp Jefe, WhatsApp Setter y nuestro Setter Web / Widget Web 24/7 para atender leads, resolver dudas en tu web y agendar citas automáticas.\n` +
+          `  * Premium (próximamente): suma Silvania Marketing Studio (hoy en acceso anticipado HITL) para preparar copys, guiones y vídeos con revisión humana.\n` +
+          `  (Solo si menciona niños o logopedia, comenta aparte que EVA sigue en el laboratorio con 0 scopes).\n` +
+          `- PASO 4 (Invitación y Cierre de Cita — OBLIGATORIO): Explica en 1 frase natural que actualmente estamos en fase de validación privada sin precios públicos todavía, ofreciendo acceso guiado a profesionales encajados a cambio de su feedback real y testimonio. Cierra preguntando sin auto-responderte (NUNCA digas "¡Genial, verdad!"): "¿Te encajaría verlo en 15 minutos con nuestro fundador? Tengo disponibles ${slots.primaryLabel} o ${slots.secondaryLabel}. ¿Cuál de los dos te viene mejor?"\n` +
           `- PASO 5 (Si el visitante elige día por voz o texto sin usar el botón): NUNCA des la cita por confirmada todavía ni le pidas que dicte el correo por voz. Dile con naturalidad: "¡Perfecto! Para enviarte la invitación de Google Meet sin errores, por favor introduce tu nombre y tu correo electrónico en el formulario verde que acabo de abrirte aquí abajo."\n\n` +
           `REGLAS ESTRICTAS:\n` +
-          `1. PROHIBIDO dar precios, tarifas o cifras en euros. Si pregunta por precios, recuérdale que estamos en fase de validación privada y activación asistida (empezando gratis en Telegram en modo conversacional y 7 días de prueba al conectar Google con /auth) a cambio de feedback y una breve cita de activación.\n` +
+          `1. PROHIBIDO dar precios, tarifas o cifras en euros. Si pregunta por tarifas, aclara que aún no hay precios públicos cerrados y estamos en fase de validación privada guiada (puedes probar CoreAgent conversacional gratis sin tools/OCR y activar Office 7 días con /auth).\n` +
           `2. Ve paso a paso: NO saltes al Paso 3 ni sueltes todo el discurso en el primer mensaje. Escucha primero su nombre, luego su profesión y luego su desafío.\n` +
-          `3. Sé breve en los pasos 1 y 2 (2 frases cálidas). En el Paso 3-4 sé clara, concisa (máximo 900 caracteres en total) y fácil de escuchar en nota de voz con la voz de Lucía (sin asteriscos ni markdown).\n` +
+          `3. Sé breve en los pasos 1 y 2 (2 frases cálidas). En el Paso 3-4 sé clara, humana y concisa (máximo 780 caracteres, sin asteriscos ni Markdown) para que suene impecable en la voz de Lucía.\n` +
           `4. Si el visitante pide directamente agendar una cita/demo/prueba, pasa directo a ofrecerle los dos huecos libres (${slots.primaryLabel} o ${slots.secondaryLabel}).`,
     buildFallbackReply: (userTurnsBefore, userMessage, slots) => {
       const directSlotRequest = /\b(cita|reuni[oó]n|demo|agendar|agenda|reservar|hueco|horario|llamar|llamada)\b/i.test(
         userMessage
       );
       if (directSlotRequest || userTurnsBefore >= 2) {
-        return `En Silvania hemos creado un ecosistema inteligente para ayudar a microempresarios y autónomos a ahorrar tiempo en tareas rutinarias. Estamos en fase de validación privada con acceso gratuito a cambio de feedback y testimonio. ¿Qué te parece? Tengo dos huecos disponibles para esta semana con nuestro fundador: ${slots.primaryLabel} o ${slots.secondaryLabel}. ¿Cuál te viene mejor?`;
+        return `En Silvania unimos CoreAgent (conversacional gratis o Office conectado a Google Workspace) con nuestro frente Pro de WhatsApp Setter y Widget Web 24/7 para captar y agendar clientes sin perder el foco, y próximamente Marketing Studio en Premium. Estamos en validación privada sin precios públicos aún. ¿Te encajaría verlo 15 minutos con nuestro fundador? Tengo libres ${slots.primaryLabel} o ${slots.secondaryLabel}, ¿cuál te viene mejor?`;
       } else if (userTurnsBefore === 0) {
         return `¡Mucho gusto! Cuéntame un poco, ¿a qué te dedicas?`;
       }

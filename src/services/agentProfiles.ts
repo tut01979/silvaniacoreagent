@@ -635,10 +635,10 @@ export const agentProfilesService = {
       `# Empresa y Oferta (Setter IA)\n<!-- SILVANIA_PRESET -->\n\n` +
       `- Nombre del remitente (quién firma los mensajes): Eduardo Quintero\n` +
       `- Cargo del remitente: Fundador de Silvania AI\n` +
-      `- Nombre de la empresa / proyecto: Silvania AI (CoreAgent)\n` +
-      `- Qué vendes y propuesta de valor en 1 frase: Asistente ejecutivo de IA en Telegram conectado a Google Workspace con permisos mínimos verificados por Google\n` +
-      `- Servicio o producto principal (beneficios concretos): Gestiona Calendar, Gmail, Sheets y Drive por voz o texto en Telegram ahorrando hasta 2h diarias en administración\n` +
-      `- Regla de precios / prueba / diagnóstico: Validación privada gratuita a cambio de feedback y testimonio (suscripción futura muy asequible para autónomos/pymes)\n` +
+      `- Nombre de la empresa / proyecto: Silvania AI (CoreAgent, Pro Setter y Marketing Studio)\n` +
+      `- Qué vendes y propuesta de valor en 1 frase: Tu oficina digital modular en Telegram, WhatsApp y Web conectada a Google Workspace con permisos mínimos verificados\n` +
+      `- Servicio o producto principal (beneficios concretos): CoreAgent (Free conversacional sin tools/OCR y Office con /auth Google Workspace: Calendar, Sheets CRM/presupuestos, Drive acotado y gmail.send confirmado), Pro (WhatsApp Jefe, WhatsApp Setter y Setter Web / Widget Web 24/7 que agenda citas) y Premium (Marketing Studio HITL próximamente)\n` +
+      `- Regla de precios / prueba / diagnóstico: Sin precios ni tarifas públicas todavía; fase de validación privada con acceso guiado a cambio de feedback real y testimonio\n` +
       `- Objetivo al contactar (ej: reunión de 15 min, presupuesto, demo, llamada): Conversación real entre colegas o demo de 10 minutos por Google Meet si muestran interés\n` +
       `- Enlace web o calendario (si aplica): https://silvania.ai\n`;
 

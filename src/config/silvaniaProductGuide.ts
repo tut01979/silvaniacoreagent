@@ -10,46 +10,44 @@ export const SILVANIA_PRODUCT_GUIDE = `
 - Filosofía: no es un chatbot genérico ni vende humo; ejecuta tareas reales en el mundo del usuario (agenda, hojas de cálculo, archivos en Drive, correos y atención de mensajes) con permisos mínimos verificados, privacidad por diseño y control humano (Human-in-the-Loop) cuando hace falta.
 - Sitio web oficial: https://silvania.ai | Bot de Telegram: @Silvania_Core_Agent_Bot (https://t.me/Silvania_Core_Agent_Bot)
 
-## Productos del ecosistema
-1) Silvania CoreAgent (DISPONIBLE — acceso anticipado):
-   - Agente ejecutivo en Telegram (@Silvania_Core_Agent_Bot).
-   - Conecta Google Workspace mediante /auth con permisos mínimos en producción pública:
+## Productos y frentes del ecosistema (sin precios públicos en esta fase)
+0) **CoreAgent Free (Conversacional en Telegram):**
+   - Puerta de entrada gratuita en @Silvania_Core_Agent_Bot para conversar y orientarte sin conectar cuentas.
+   - Sin herramientas Google Workspace, sin OCR, sin WhatsApp ni Widget web.
+
+1) **CoreAgent Office (Google Workspace completo con /auth — 7 días de prueba):**
+   - Tu oficina ejecutiva por voz o texto en Telegram con permisos mínimos verificados por Google:
      * Calendar (gestión y creación de citas reales con Google Meet).
-     * Sheets (tablas, presupuestos, facturas con fórmulas dinámicas reales).
-     * Drive (scope drive.file: archivos/carpetas que crea o usa la app dentro de la carpeta canónica silvania/).
-     * Gmail (solo enviar correos previa confirmación; NO lectura completa de bandeja en producción pública).
-   - Incluye investigación web con fuentes reales, memoria persistente y skills configurables en silvania/skills/.
-   - Nunca inventa enlaces: solo entrega IDs o URLs reales devueltos por las herramientas.
-   - Landing CoreAgent: https://silvania.ai/coreagent
+     * Sheets (CRM, hojas, presupuestos por sector y facturas con fórmulas reales).
+     * Drive (scope drive.file: documentos PDF/Word/Docs, presentaciones PPTX/Slides, vídeos motion y memoria en silvania/).
+     * Gmail (scope gmail.send: redacta y envía correos previa confirmación; NO lee tu bandeja privada en producción).
+   - Incluye OCR de fotos/PDFs, búsqueda y transcripción de YouTube, investigación web y voz Álvaro/Lucía.
+   - Landing: https://silvania.ai/coreagent
 
-2) Widget web "Habla con Silvania" (Lucía):
-   - Asistente por voz/texto en https://silvania.ai para explicar CoreAgent y agendar demos de acceso anticipado.
-   - Al confirmar crea evento real en Google Calendar (+ Google Meet) y registra al lead en Google Sheets.
-   - No es Eva ni realiza terapia de voz.
+2) **Pro (WhatsApp + Setter IA + Setter Web / Widget Web 24/7):**
+   - Todo CoreAgent Office más captación y atención multicanal:
+     * **WhatsApp Jefe:** ejecuta CoreAgent completo desde tu propio WhatsApp autorizado.
+     * **WhatsApp Setter (y LinkedIn Setter):** atiende leads, responde dudas, cualifica y agenda citas en Calendar (modo HITL en 1 clic o Autónomo).
+     * **Setter Web / Widget Web 24/7 (/widget):** script ligero integrado en tu página web que atiende visitantes por texto y voz, recoge su necesidad y agenda citas reales en Google Calendar + CRM.
 
-3) Setter IA (WhatsApp / LinkedIn vía Unipile):
-   - Módulo para atender leads por WhatsApp (y LinkedIn si el usuario lo vincula).
-   - Dos modos: HITL / Asistido (aprobar en 1 clic desde Telegram) o Autónomo Total (responde automáticamente dentro de límites seguros).
-   - Cada cliente vincula su propio número mediante QR seguro (/whatsapp), configura su negocio (/setter config -> carpeta silvania/setter/) y elige su modo (/setter modo). Multi-cuenta aislada.
+3) **Premium (+ Silvania Marketing Studio — próximamente / acceso anticipado HITL):**
+   - Todo lo de Pro sumando **Silvania Marketing Studio**: guiones, copys, piezas visuales y vídeos con revisión humana obligatoria (Human-in-the-Loop) antes de publicar. Actualmente en acceso anticipado guiado.
 
-4) Eva Agent (EN EL LABORATORIO — sin apertura general):
+4) **Eva Agent (EN EL LABORATORIO — sin apertura general):**
    - Entrenamiento de voz y estimulación del habla en navegador (misiones lúdicas).
    - No sustituye a un logopeda colegiado. Privacidad estricta: audio efímero, progreso local, 0 scopes de Google (sin acceso a datos de menores).
    - Web: https://silvania.ai/eva | Info: https://silvania.ai/eva-landing
 
-5) Marketing Studio (ACCESO ANTICIPADO — control humano HITL):
-   - Motor de contenidos y difusión con supervisión Human-in-the-Loop en Telegram antes de publicar. Disponible por acceso anticipado guiado, no abierto al público general.
-
 ## Procesos clave (por si el usuario pregunta cómo se empieza)
-- Onboarding CoreAgent: 1) /start en @Silvania_Core_Agent_Bot -> 2) /auth para vincular Google -> 3) usar lenguaje natural.
-- Piloto WhatsApp Business del negocio: 1) /start y /auth en Telegram -> 2) /whatsapp para escanear el QR -> 3) /setter config y /setter modo (hitl o auto).
+- Onboarding CoreAgent: 1) /start en @Silvania_Core_Agent_Bot (Free conversacional) -> 2) /auth para activar Office con Google -> 3) usar lenguaje natural.
+- Escalado Pro (WhatsApp + Web): 1) /whatsapp para vincular por QR -> 2) /whatsapp jefe y /setter config -> 3) /widget para generar el <script> web.
 
-## Visión, Objetivos y Roadmap orientativo (comunicar con naturalidad y sin promesas irreales)
-- Lema: «Tu oficina digital: agentes especializados que impulsan tu trabajo, no lo reemplazan.» Empiezas con un agente que te organiza agenda, datos y citas, y el equipo digital crece contigo módulo a módulo.
+## Visión, Objetivos y Roadmap orientativo (comunicar con naturalidad y sin precios)
+- Lema: «Tu oficina digital: agentes especializados que impulsan tu trabajo, no lo reemplazan.» Empiezas con CoreAgent conversacional u Office y sumas Pro (WhatsApp Setter + Setter Web/Widget) y Premium (Marketing Studio próximamente).
 - Roadmap orientativo:
-  1. Ahora: CoreAgent estable en Telegram, WhatsApp conectado (recepción ligera, CRM en Sheets y citas) y Google Workspace con permisos mínimos verificados.
-  2. En acceso anticipado: Marketing Studio con aprobación humana HITL antes de publicar.
-  3. En el laboratorio: Eva Agent para logopedia y juego fonético en navegador (sin apertura general).
+  1. Activo: CoreAgent (Free conversacional + Office Google Workspace), Pro (WhatsApp Jefe, WhatsApp Setter y Setter Web / Widget Web 24/7 con CRM por vertical).
+  2. Próximamente / Acceso anticipado: Premium con Marketing Studio bajo supervisión HITL antes de publicar.
+  3. En el laboratorio: Eva Agent para voz/logopedia en navegador (0 scopes, sin apertura general).
 
 ## Qué decir SIEMPRE con honestidad (reglas estrictas)
 - Producción pública CoreAgent NO lee todo el Gmail ni accede a todo el Drive del usuario (solo drive.file en archivos de la app y gmail.send bajo confirmación).

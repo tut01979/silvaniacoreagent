@@ -388,7 +388,7 @@
 
     .agents-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(350px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
       gap: 2.5rem;
     }
 
@@ -403,6 +403,8 @@
       display: flex;
       flex-direction: column;
       justify-content: space-between;
+      min-width: 0;
+      overflow: hidden;
       transition: transform 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
       transform-style: preserve-3d;
       perspective: 1000px;
@@ -494,11 +496,24 @@
     }
 
     .agent-features-mini li {
-      display: flex;
-      align-items: center;
-      gap: 0.6rem;
+      display: block;
+      position: relative;
+      padding-left: 1.55rem;
       font-size: 0.92rem;
+      line-height: 1.55;
       color: #cbd5e1;
+      overflow-wrap: break-word;
+    }
+
+    .agent-features-mini li > i {
+      position: absolute;
+      left: 0;
+      top: 0.28rem;
+      font-size: 0.9rem;
+    }
+
+    .agent-features-mini li code {
+      overflow-wrap: anywhere;
     }
 
     .card-core li i { color: #34d399; }
@@ -1116,6 +1131,7 @@
       }
       .agent-features-mini li {
         font-size: 0.82rem;
+        padding-left: 1.4rem;
       }
       .card-buttons {
         gap: 0.6rem;
