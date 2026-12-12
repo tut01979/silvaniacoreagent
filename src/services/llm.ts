@@ -340,13 +340,28 @@ export const llmService = {
         type: "function",
         function: {
           name: "gmail_send",
-          description: "Envía un correo electrónico.",
+          description:
+            "Envía un correo electrónico y permite adjuntar archivos reales (PDF, Word, PPTX o Google Sheets/Docs exportados a PDF). OBLIGATORIO: si el usuario pide enviar un PDF o presupuesto adjunto, pasa `attachment_drive_id` o `attach_last_document: true`. Nunca digas que adjuntaste un archivo si la herramienta devuelve `ATTACHMENT_SENT=NONE`.",
           parameters: {
             type: "object",
             properties: {
               to: { type: "string", description: "Email del destinatario" },
               subject: { type: "string", description: "Asunto" },
-              body: { type: "string", description: "Cuerpo del mensaje" }
+              body: { type: "string", description: "Cuerpo del mensaje" },
+              attachment_drive_id: {
+                type: "string",
+                description:
+                  "Opcional. ID de Google Drive del PDF/documento a adjuntar (si es una Google Sheet/Doc/Slide, se exportará automáticamente a PDF real).",
+              },
+              attachment_name: {
+                type: "string",
+                description: "Opcional. Nombre de archivo deseado para el adjunto (ej: Presupuesto_Juan.pdf).",
+              },
+              attach_last_document: {
+                type: "boolean",
+                description:
+                  "Opcional. Pon true si acabas de generar un PDF/Word/PPTX en esta conversación y quieres adjuntarlo automáticamente sin buscar el ID.",
+              },
             },
             required: ["to", "subject", "body"]
           }

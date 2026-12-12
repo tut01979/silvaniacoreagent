@@ -76,10 +76,30 @@ export const tools = {
     }
     return await gmailThread(uId, thread_id);
   },
-  gmail_send: async ({ to, subject, body, userId }: { to: string; subject: string; body: string; userId?: number }) => {
+  gmail_send: async ({
+    to,
+    subject,
+    body,
+    attachment_drive_id,
+    attachment_name,
+    attach_last_document,
+    userId,
+  }: {
+    to: string;
+    subject: string;
+    body: string;
+    attachment_drive_id?: string;
+    attachment_name?: string;
+    attach_last_document?: boolean;
+    userId?: number;
+  }) => {
     const uId = userId || userContextStore.getStore()?.userId;
     if (!uId) return "❌ Error: Usuario no identificado.";
-    return await gmailSend(uId, to, subject, body);
+    return await gmailSend(uId, to, subject, body, {
+      attachmentDriveId: attachment_drive_id,
+      attachmentName: attachment_name,
+      attachLastDocument: attach_last_document,
+    });
   },
 
   // ─── DRIVE ───

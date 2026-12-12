@@ -15,6 +15,132 @@ import {
   hasExecutiveToolsAccess,
   buildAgentSubscriptionContextBlock,
 } from "../services/planCapabilities.js";
+import { getLastGeneratedDocumentForUser } from "../tools/documents.js";
+
+/**
+ * Resuelve automáticamente el ID de Drive o último documento generado cuando el usuario o el propio correo
+ * piden adjuntar un PDF/presupuesto/documento sin que el LLM haya pasado `attachment_drive_id`.
+ */
+export function extractAutoGmailAttachmentFromContext(
+  userId: number,
+  userMessage: string,
+  subject: string,
+  body: string,
+  history?: any[]
+): {
+  attachmentDriveId?: string;
+  attachmentName?: string;
+  attachLastDocument?: boolean;
+  requiresAttachment: boolean;
+} {
+  const msg = String(userMessage || "");
+  const mailText = `${subject || ""} ${body || ""}`;
+
+  const explicitMsgDemand = /\b(pdf|adjunt\w*|archivo\s+adjunto|con\s+el\s+(?:pdf|documento|archivo|presupuesto|informe|contrato|dossier|presentaci[oó]n))\b/i.test(msg);
+  const contextualDocDemand = /\b(presupuesto|factura|proforma|informe|documento|presentaci[oó]n|powerpoint|pptx|word|docx|contrato|dossier|env[ií]a(?:lo|la|selo|sela)|m[aá]nda(?:lo|la|selo|sela)|reenv[ií]a(?:lo|la)?)\b/i.test(msg);
+  const claimsAttachmentInBody = /\b(te\s+adjunto|le\s+adjunto|les\s+adjunto|adjuntamos|adjunto\s+(?:te|le|el|la|un|los|las)|pdf\s+adjunto|documento\s+adjunto|presupuesto\s+adjunto|en\s+formato\s+pdf)\b/i.test(mailText);
+
+  if (!explicitMsgDemand && !contextualDocDemand && !claimsAttachmentInBody) {
+    return { requiresAttachment: false };
+  }
+
+  const isMediaFile = (name: string) => /\.(mp4|mov|webm|mkv|avi|mp3|wav|ogg|m4a)$/i.test(name.trim());
+  const isDocExt = (name: string) => /\.(pdf|docx|pptx|xlsx|csv|md|txt)$/i.test(name.trim());
+
+  let foundDocDriveId = "";
+  let foundDocName = "";
+  let foundSpreadsheetId = "";
+  let foundSpreadsheetName = "";
+
+  const reversedHistory = [...(history || [])].reverse();
+  for (const m of reversedHistory) {
+    const content = typeof m?.content === "string" ? m.content : "";
+    if (!content) continue;
+
+    if (!foundDocDriveId) {
+      const mdMatches: RegExpMatchArray[] = Array.from(
+        content.matchAll(/\[([^\]\r\n]+)\]\((https?:\/\/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{20,})[^)]*)\)/gi)
+      );
+      for (const match of mdMatches.reverse()) {
+        const label = String(match[1] || "").trim();
+        const cleanLabel = label.replace(/[_-]+/g, " ");
+        const id = String(match[3] || "").trim();
+        if (!id || isMediaFile(label)) continue;
+        if (isDocExt(label) || /\b(presupuesto|factura|proforma|informe|documento|contrato|presentaci[oó]n)\b/i.test(cleanLabel)) {
+          foundDocDriveId = id;
+          foundDocName = isDocExt(label) ? label : "";
+          break;
+        }
+      }
+
+      if (!foundDocDriveId && !/\.mp4\b/i.test(content)) {
+        const bareMatch = content.match(/https?:\/\/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]{20,})/i);
+        if (bareMatch?.[1]) {
+          foundDocDriveId = bareMatch[1];
+        }
+      }
+    }
+
+    if (!foundSpreadsheetId) {
+      const sheetMdMatches: RegExpMatchArray[] = Array.from(
+        content.matchAll(/\[([^\]\r\n]+)\]\((https?:\/\/docs\.google\.com\/(?:spreadsheets|document)\/d\/([A-Za-z0-9_-]{20,})[^)]*)\)/gi)
+      );
+      for (const match of sheetMdMatches.reverse()) {
+        const label = String(match[1] || "").trim();
+        const cleanLabel = label.replace(/[_-]+/g, " ");
+        const id = String(match[3] || "").trim();
+        if (!id) continue;
+        if (/\b(crm|leads\s+y\s+citas|silvania\s+leads)\b/i.test(cleanLabel)) continue;
+        foundSpreadsheetId = id;
+        foundSpreadsheetName = label;
+        break;
+      }
+    }
+
+    if (foundDocDriveId) break;
+  }
+
+  const cachedDoc = getLastGeneratedDocumentForUser(userId);
+  const hasCachedDoc = Boolean(cachedDoc && (cachedDoc.buffer?.length > 0 || cachedDoc.driveFileId));
+
+  if (foundDocDriveId) {
+    return {
+      attachmentDriveId: foundDocDriveId,
+      attachmentName: foundDocName || (cachedDoc?.driveFileId === foundDocDriveId ? cachedDoc.fileName : undefined),
+      attachLastDocument: hasCachedDoc,
+      requiresAttachment: true,
+    };
+  }
+
+  if (hasCachedDoc && cachedDoc) {
+    return {
+      attachmentDriveId: cachedDoc.driveFileId,
+      attachmentName: cachedDoc.fileName,
+      attachLastDocument: true,
+      requiresAttachment: true,
+    };
+  }
+
+  const isDocLikeSpreadsheet = /\b(presupuesto|factura|proforma|cotizaci[oó]n|informe|detalle)\b/i.test(
+    foundSpreadsheetName.replace(/[_-]+/g, " ")
+  );
+  if (foundSpreadsheetId && (explicitMsgDemand || claimsAttachmentInBody || isDocLikeSpreadsheet)) {
+    return {
+      attachmentDriveId: foundSpreadsheetId,
+      attachmentName: foundSpreadsheetName ? `${foundSpreadsheetName}.pdf` : undefined,
+      requiresAttachment: true,
+    };
+  }
+
+  if (explicitMsgDemand || claimsAttachmentInBody) {
+    return {
+      attachLastDocument: true,
+      requiresAttachment: true,
+    };
+  }
+
+  return { requiresAttachment: false };
+}
 
 const MAX_ITERATIONS = 12;
 const typedUserEmailsByUser = new Map<number, Set<string>>();
@@ -238,6 +364,24 @@ export async function executeToolWithSheetEditGuard(
         `(SPREADSHEET_ID=${active.id}). NO crees una hoja nueva duplicada. ` +
         `Usa \`sheets_read\` con spreadsheet_id="${active.id}" para ver su estructura actual y aplica los cambios con ` +
         `\`sheets_write\` o \`sheets_append\` (o \`sheets_create_budget\`/\`sheets_create_invoice\` pasando spreadsheet_id="${active.id}") sobre ESE MISMO ID.`
+      );
+    }
+  }
+
+  if (toolName === "gmail_send" && !safeArgs.attachment_drive_id && !safeArgs.attachment_path && !safeArgs.attach_last_document) {
+    const autoAtt = extractAutoGmailAttachmentFromContext(
+      userId,
+      userMessage,
+      String(safeArgs.subject || ""),
+      String(safeArgs.body || ""),
+      history
+    );
+    if (autoAtt.requiresAttachment) {
+      if (autoAtt.attachmentDriveId) safeArgs.attachment_drive_id = autoAtt.attachmentDriveId;
+      if (autoAtt.attachmentName) safeArgs.attachment_name = autoAtt.attachmentName;
+      if (autoAtt.attachLastDocument) safeArgs.attach_last_document = true;
+      console.log(
+        `📎 [GmailAttachGuard] Auto-resolviendo adjunto para gmail_send: driveId=${safeArgs.attachment_drive_id || "-"} lastDoc=${Boolean(safeArgs.attach_last_document)} name=${safeArgs.attachment_name || "-"}`
       );
     }
   }
@@ -680,6 +824,7 @@ export async function runAgent(
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 - EN TU PLAN ACTUAL SOLO ESTÁ HABILITADO EL ENVÍO DE CORREOS (gmail.send).
 - Para enviar correos: destinatario + contenido. Llama DIRECTAMENTE a la herramienta \`gmail_send\`.
+- ADJUNTOS REALES (PDF / DOCX / PPTX / SHEETS EXPORTADO A PDF): Si el usuario pide enviar un presupuesto, factura, informe o documento en PDF por correo, pasa \`attachment_drive_id\` con el ID de Drive del archivo (o de la Google Sheet/Doc para exportarlo automáticamente a PDF), o \`attach_last_document: true\` si acabas de generarlo. Nunca digas que adjuntaste un archivo si la herramienta devuelve \`ATTACHMENT_SENT=NONE\`.
 - REGLA ESTRICTA DE ENVÍO: Si el usuario te pide enviar un correo ("envía el correo a...", "envíalo tú", "mándalo ya"), DEBES ejecutar la herramienta \`gmail_send\` de inmediato.
 - PROHIBICIÓN ABSOLUTA DE LECTURA / LISTADO: NO tienes herramientas ni permisos para listar correos ni leer la bandeja de entrada. Si el usuario te pide "lista mis correos", "busca correos", "mira mis emails" o "qué correos tengo":
   1. Explica que en tu tier de producción Silvania cuenta con permisos de solo envío (gmail.send) por privacidad.
@@ -692,6 +837,7 @@ export async function runAgent(
 - Para buscar correos: usa \`gmail_search\` con filtros.
 - Para leer correos: cuerpo completo usando \`gmail_thread\`.
 - Para enviar correos: destinatario + contenido usando \`gmail_send\`.
+- ADJUNTOS REALES (PDF / DOCX / PPTX / SHEETS EXPORTADO A PDF): Si el usuario pide enviar un PDF o presupuesto adjunto, pasa \`attachment_drive_id\` o \`attach_last_document: true\`. Nunca afirmes que adjuntaste un archivo si \`gmail_send\` devuelve \`ATTACHMENT_SENT=NONE\`.
 - Nunca inventes correos ni enlaces.`;
 
     // 3.b Cargar memoria reciente de Marketing Studio (vídeos y posts creados/publicados) para mantener continuidad
@@ -1414,6 +1560,7 @@ No respondas al usuario sin haber ejecutado read_url sobre su web oficial.`
               role: "user" as const,
               content: `⚠️ ACCIÓN OBLIGATORIA DE ENVÍO: El usuario ha pedido ENVIAR un correo a "${to}". NO es una búsqueda web ni una URL: es una dirección de correo electrónico.
 Ejecuta AHORA la herramienta gmail_send con to: "${to}", un asunto descriptivo y como cuerpo la información solicitada (si se refiere a "la información", usa el último informe/resultado que entregaste en esta conversación, con formato limpio y estructurado).
+Si el usuario pidió enviar un documento, PDF o presupuesto adjunto, pasa \`attachment_drive_id\` o \`attach_last_document: true\`.
 No afirmes que el correo se ha enviado sin haber ejecutado gmail_send en este turno.`
             });
             iterations++;
@@ -1544,6 +1691,24 @@ No afirmes que el correo se ha enviado sin haber ejecutado gmail_send en este tu
           )) {
             console.warn("🚨 [Anti-Alucinación] Detectada alucinación de correos tras aviso de scope insuficiente. Reemplazando por limitación oficial.");
             rawContent = String(gmailLimitResult.content);
+          }
+
+          // Anti-alucinación estricta de adjuntos Gmail: nunca decir que se adjuntó un PDF/archivo si gmail_send devolvió ATTACHMENT_SENT=NONE
+          const gmailSendToolMsg = [...turnMsgs].reverse().find(m =>
+            m.role === "tool" && String(m.content).includes("ATTACHMENT_SENT=")
+          );
+          if (gmailSendToolMsg) {
+            const msgStr = String(gmailSendToolMsg.content);
+            if (msgStr.includes("ATTACHMENT_SENT=NONE")) {
+              if (msgStr.startsWith("❌")) {
+                rawContent = msgStr.replace(/\n*ATTACHMENT_SENT=NONE\s*/g, "").trim();
+              } else if (/\b(adjunt(?:ado|é|o|amos)|pdf\s+adjunto|con\s+el\s+(?:pdf|archivo|documento)\s+adjunto|asegurándome\s+de\s+adjuntar)\b/i.test(rawContent)) {
+                console.warn("🚨 [Anti-Alucinación] LLM afirmó adjuntar un archivo cuando gmail_send devolvió ATTACHMENT_SENT=NONE.");
+                rawContent =
+                  `⚠️ Aviso de verificación: el correo se envió únicamente con texto (sin archivo adjunto), porque \`gmail_send\` no recibió ningún archivo adjunto real en ese envío.\n\n` +
+                  rawContent;
+              }
+            }
           }
 
           const finalContent = filterFinalOutput(enforceHardLimit(sanitizeAlucinatedLinks(rawContent, history)), history);

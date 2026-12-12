@@ -157,6 +157,45 @@ export function consumePendingWhatsAppDocuments(userId: number): PendingTelegram
   return consumePendingDocumentsByChannel(userId, "whatsapp");
 }
 
+export interface CachedGeneratedDocument {
+  fileName: string;
+  mimeType: string;
+  buffer: Buffer;
+  driveFileId?: string;
+  createdAt: number;
+}
+
+const LAST_DOC_TTL_MS = 2 * 60 * 60 * 1000;
+const MAX_CACHED_DOC_BYTES = 18 * 1024 * 1024;
+const lastGeneratedDocumentByUser = new Map<number, CachedGeneratedDocument>();
+
+export function recordLastGeneratedDocument(
+  userId: number,
+  doc: Omit<CachedGeneratedDocument, "createdAt">
+): void {
+  if (!userId || !doc?.buffer || doc.buffer.length === 0 || doc.buffer.length > MAX_CACHED_DOC_BYTES) {
+    return;
+  }
+  lastGeneratedDocumentByUser.set(userId, {
+    fileName: doc.fileName,
+    mimeType: doc.mimeType,
+    buffer: doc.buffer,
+    driveFileId: doc.driveFileId,
+    createdAt: Date.now(),
+  });
+}
+
+export function getLastGeneratedDocumentForUser(userId: number): CachedGeneratedDocument | null {
+  if (!userId) return null;
+  const entry = lastGeneratedDocumentByUser.get(userId);
+  if (!entry) return null;
+  if (Date.now() - entry.createdAt > LAST_DOC_TTL_MS) {
+    lastGeneratedDocumentByUser.delete(userId);
+    return null;
+  }
+  return entry;
+}
+
 export function clearPendingTelegramVideos(userId: number): number {
   pruneStalePendingTelegramDocuments();
   if (!userId) return 0;
@@ -942,6 +981,12 @@ export async function createDocumentTool(params: CreateDocumentParams): Promise<
     if (!conv.ok) return `❌ No se pudo generar el documento Word: ${conv.error}`;
 
     const fileName = ensureExt(baseName, ".docx");
+    recordLastGeneratedDocument(userId, {
+      fileName,
+      mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      buffer: conv.docxBuffer,
+      driveFileId: conv.gdocId,
+    });
     if (sendToTelegram && userId) {
       const outPath = path.join(ensureTempDir(), `${Date.now()}_${fileName}`);
       fs.writeFileSync(outPath, conv.docxBuffer);
@@ -959,6 +1004,7 @@ export async function createDocumentTool(params: CreateDocumentParams): Promise<
     const md = buildDocumentMarkdown(title, params.subtitle, sections);
     const buf = Buffer.from(md, "utf8");
     const fileName = ensureExt(baseName, ".md");
+    let mdDriveId: string | undefined;
     if (sendToTelegram && userId) {
       const outPath = path.join(ensureTempDir(), `${Date.now()}_${fileName}`);
       fs.writeFileSync(outPath, buf);
@@ -974,9 +1020,17 @@ export async function createDocumentTool(params: CreateDocumentParams): Promise<
         parentId: params.parent_id || "silvania/documentos",
       });
       if (up.ok) {
+        mdDriveId = up.fileId;
+        recordLastGeneratedDocument(userId, {
+          fileName: up.name || fileName,
+          mimeType: "text/markdown",
+          buffer: buf,
+          driveFileId: mdDriveId,
+        });
         return `✅ **Documento Markdown creado**\n\n📄 **${up.name}** · 🔗 [Abrir en Drive](${up.link})\n> 🆔 ID: \`${up.fileId}\``;
       }
     }
+    recordLastGeneratedDocument(userId, { fileName, mimeType: "text/markdown", buffer: buf });
     return `✅ **Documento Markdown creado** (${fileName})${sendToTelegram ? " y adjuntado en el chat." : "."}`;
   }
 
@@ -999,6 +1053,12 @@ export async function createDocumentTool(params: CreateDocumentParams): Promise<
       parentId: params.parent_id || "silvania/documentos",
     });
     if (up.ok) {
+      recordLastGeneratedDocument(userId, {
+        fileName: up.name || pdfName,
+        mimeType: "application/pdf",
+        buffer: pdfBuf,
+        driveFileId: up.fileId,
+      });
       return (
         `✅ **PDF ejecutivo generado y guardado en Drive**\n\n` +
         `📕 **${up.name}** · 🔗 [Abrir PDF en Drive](${up.link})\n` +
@@ -1006,6 +1066,12 @@ export async function createDocumentTool(params: CreateDocumentParams): Promise<
       );
     }
   }
+
+  recordLastGeneratedDocument(userId, {
+    fileName: pdfName,
+    mimeType: "application/pdf",
+    buffer: pdfBuf,
+  });
 
   return `✅ **PDF ejecutivo generado** (**${pdfName}**)${sendToTelegram ? " y adjuntado directamente al chat." : "."} _(Usa \`/auth\` si además quieres guardarlo en Google Drive.)_`;
 }
@@ -1068,6 +1134,12 @@ export async function createPresentationTool(params: CreatePresentationParams): 
     }
 
     if (pptxUp.ok) {
+      recordLastGeneratedDocument(userId, {
+        fileName: pptxUp.name || fileName,
+        mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        buffer: pptxBuf,
+        driveFileId: pptxUp.fileId,
+      });
       return (
         `✅ **Presentación PowerPoint (.pptx) generada (${slides.length + 1} diapositivas)**\n\n` +
         `📊 **${pptxUp.name}** · 🔗 [Ver .pptx en Drive](${pptxUp.link})${slidesLine}\n` +
@@ -1075,6 +1147,12 @@ export async function createPresentationTool(params: CreatePresentationParams): 
       );
     }
   }
+
+  recordLastGeneratedDocument(userId, {
+    fileName,
+    mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    buffer: pptxBuf,
+  });
 
   return `✅ **Presentación PowerPoint (.pptx) generada (${slides.length + 1} diapositivas)** (**${fileName}**) y adjuntada al chat. _(Usa \`/auth\` si además quieres guardarla en Drive / Google Slides.)_`;
 }
