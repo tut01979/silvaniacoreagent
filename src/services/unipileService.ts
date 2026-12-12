@@ -250,6 +250,9 @@ export const unipileService = {
     if (/^--\s*unipile cannot display this type of message yet/i.test(messageText)) {
       messageText = "";
     }
+    if (/^(?:incoming|missed|outgoing)?\s*(?:voice|video)\s+call(?:\s+ended)?$|^llamada\s+(?:de\s+voz|de\s+v[ií]deo|perdida|entrante|finalizada)$/i.test(messageText)) {
+      messageText = "";
+    }
 
     const rawAttachments: any[] = [];
     if (Array.isArray(body.attachments)) rawAttachments.push(...body.attachments);

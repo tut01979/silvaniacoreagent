@@ -5,7 +5,13 @@ import {
   calendarFindFreeSlots,
   isCalendarSlotFree,
   type FindFreeSlotsOptions,
+  type FreeSlotOption,
 } from "../tools/calendar.js";
+import {
+  addDaysToYmd,
+  getMadridOffsetStrForYmd,
+  getMadridYmdParts,
+} from "../tools/calendarDates.js";
 import { unipileService } from "./unipileService.js";
 import { agentProfilesService, SetterBusinessProfile } from "./agentProfiles.js";
 import { dbService } from "../database/db.js";
@@ -119,6 +125,8 @@ export interface SetterBookingRecord {
   slotLabel: string;
   leadEmail?: string;
   error?: string;
+  alternatives?: FreeSlotOption[];
+  alreadySentToLead?: boolean;
 }
 
 export interface PendingLeadReply {
@@ -301,6 +309,8 @@ function getTodayKey(): string {
 }
 
 const bookedLeadChats = new Map<string, SetterBookingRecord>();
+const inFlightBookingLocks = new Set<string>();
+const pendingAlternativeSlots = new Map<string, FreeSlotOption[]>();
 const audioTranscriptsByChat = new Map<string, Set<string>>();
 
 function recordInboundAudioTranscript(chatKey: string | undefined, text: string): void {
@@ -422,15 +432,177 @@ function extractExplicitLeadName(
   };
 }
 
-function detectChosenSlotFromThread(
+const WEEKDAY_TO_MON0: Record<string, number> = {
+  lunes: 0,
+  martes: 1,
+  miercoles: 2,
+  jueves: 3,
+  viernes: 4,
+  sabado: 5,
+  domingo: 6,
+};
+
+function formatSetterSlotLabel(startMs: number, hm: string): string {
+  const dayLabel = new Date(startMs)
+    .toLocaleDateString("es-ES", {
+      timeZone: "Europe/Madrid",
+      weekday: "long",
+      day: "numeric",
+      month: "short",
+    })
+    .replace(".", "");
+  return `${dayLabel} a las ${hm}`;
+}
+
+/**
+ * Extrae menciones concretas de día + hora en español (p. ej. "lunes, 14 dic a las 18:00" o "martes a las 16:30")
+ * normalizadas a ISO real en Europe/Madrid.
+ */
+export function extractExplicitMadridSlotsFromText(
+  rawText: string,
+  now: Date = new Date()
+): Array<{ start: string; label: string; weekdayWord: string; hm: string }> {
+  const norm = normalizeAccents(rawText);
+  if (!norm) return [];
+
+  const today = getMadridYmdParts(now);
+  const re =
+    /\b(hoy|pasado\s+manana|manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo)(?:,?\s*(\d{1,2})(?:\s+(?:de\s+)?[a-z]{3,10}\.?)?)?\s+(?:(?:a\s+las|sobre\s+las|hacia\s+las)\s+(\d{1,2})(?:[:.](\d{2}))?|(\d{1,2}):(\d{2}))\b/gi;
+
+  const found: Array<{ start: string; label: string; weekdayWord: string; hm: string }> = [];
+  const seen = new Set<string>();
+  const matches = Array.from(norm.matchAll(re));
+
+  for (const m of matches) {
+    const dayToken = String(m[1] || "").replace(/\s+/g, " ").trim();
+    const explicitDayNum = m[2] ? Number(m[2]) : undefined;
+    const rawHour = m[3] ?? m[5];
+    const rawMin = m[4] ?? m[6] ?? "00";
+    const hour = Number(rawHour);
+    const min = Number(rawMin);
+    if (!Number.isFinite(hour) || !Number.isFinite(min) || hour < 0 || hour > 23 || min < 0 || min > 59) {
+      continue;
+    }
+    const hm = `${String(hour).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+
+    let targetYmd = "";
+    if (dayToken === "hoy") {
+      targetYmd = today.ymd;
+    } else if (dayToken === "manana") {
+      targetYmd = addDaysToYmd(today.ymd, 1);
+    } else if (dayToken === "pasado manana") {
+      targetYmd = addDaysToYmd(today.ymd, 2);
+    } else if (dayToken in WEEKDAY_TO_MON0) {
+      const targetMon0 = WEEKDAY_TO_MON0[dayToken];
+      if (explicitDayNum && explicitDayNum >= 1 && explicitDayNum <= 31) {
+        for (let d = 0; d <= 28; d++) {
+          const cand = addDaysToYmd(today.ymd, d);
+          const candDay = Number(cand.split("-")[2]);
+          if (candDay === explicitDayNum) {
+            targetYmd = cand;
+            break;
+          }
+        }
+      }
+      if (!targetYmd) {
+        let delta = (targetMon0 - today.weekdayMon0 + 7) % 7;
+        const candidateSameDay = addDaysToYmd(today.ymd, delta);
+        const testStart = new Date(`${candidateSameDay}T${hm}:00${getMadridOffsetStrForYmd(candidateSameDay)}`).getTime();
+        if (delta === 0 && testStart <= now.getTime() + 15 * 60_000) {
+          delta = 7;
+        }
+        targetYmd = addDaysToYmd(today.ymd, delta);
+      }
+    }
+
+    if (!targetYmd) continue;
+    const offsetStr = getMadridOffsetStrForYmd(targetYmd);
+    const startIso = `${targetYmd}T${hm}:00${offsetStr}`;
+    const startMs = new Date(startIso).getTime();
+    if (!Number.isFinite(startMs) || seen.has(startIso)) continue;
+    seen.add(startIso);
+
+    const resolvedWeekday = normalizeAccents(
+      new Date(startMs).toLocaleDateString("es-ES", { timeZone: "Europe/Madrid", weekday: "long" })
+    );
+    found.push({
+      start: startIso,
+      label: formatSetterSlotLabel(startMs, hm),
+      weekdayWord: resolvedWeekday,
+      hm,
+    });
+  }
+
+  return found;
+}
+
+export function detectChosenSlotFromThread(
   messageText: string,
   priorHistory: Array<{ sender: "me" | "lead"; text: string }>,
-  slots: { primaryStart: string; primaryLabel: string; secondaryStart: string; secondaryLabel: string }
+  slots: { primaryStart: string; primaryLabel: string; secondaryStart: string; secondaryLabel: string },
+  now: Date = new Date()
 ): { start: string; label: string } | null {
-  const day1 = normalizeAccents(slots.primaryLabel.split(",")[0] || "");
-  const day2 = normalizeAccents(slots.secondaryLabel.split(",")[0] || "");
-  const hour1 = (slots.primaryStart.split("T")[1] || "").slice(0, 5);
-  const hour2 = (slots.secondaryStart.split("T")[1] || "").slice(0, 5);
+  // 1. Si el último mensaje del lead indica explícitamente un día y hora ("el lunes a las 18:00", "martes 15 a las 16:30")
+  const explicitInCurrent = extractExplicitMadridSlotsFromText(messageText, now);
+  if (explicitInCurrent.length === 1) {
+    return { start: explicitInCurrent[0].start, label: explicitInCurrent[0].label };
+  }
+
+  // 2. Recuperar los huecos concretos que nuestro asistente propuso en el historial reciente
+  const offeredInHistory: Array<{ start: string; label: string; weekdayWord: string; hm: string }> = [];
+  for (let i = priorHistory.length - 1; i >= 0 && offeredInHistory.length < 2; i--) {
+    if (priorHistory[i].sender !== "me") continue;
+    const extracted = extractExplicitMadridSlotsFromText(priorHistory[i].text, now);
+    if (extracted.length > 0) {
+      offeredInHistory.push(...extracted.slice(0, 2));
+      break;
+    }
+  }
+
+  const slotPairs: Array<{ start: string; label: string; dayWord: string; hour: string }> = [];
+  if (offeredInHistory.length >= 1) {
+    slotPairs.push({
+      start: offeredInHistory[0].start,
+      label: offeredInHistory[0].label,
+      dayWord: offeredInHistory[0].weekdayWord,
+      hour: offeredInHistory[0].hm,
+    });
+    const secondOffered = offeredInHistory[1] || {
+      start: slots.secondaryStart,
+      label: slots.secondaryLabel,
+      weekdayWord: normalizeAccents(slots.secondaryLabel.split(",")[0] || ""),
+      hm: (slots.secondaryStart.split("T")[1] || "").slice(0, 5),
+    };
+    if (secondOffered.start && secondOffered.start !== offeredInHistory[0].start) {
+      slotPairs.push({
+        start: secondOffered.start,
+        label: secondOffered.label,
+        dayWord: secondOffered.weekdayWord,
+        hour: secondOffered.hm,
+      });
+    }
+  }
+
+  // Incluir también los huecos calculados actuales si difieren
+  if (slotPairs.length === 0) {
+    slotPairs.push({
+      start: slots.primaryStart,
+      label: slots.primaryLabel,
+      dayWord: normalizeAccents(slots.primaryLabel.split(",")[0] || ""),
+      hour: (slots.primaryStart.split("T")[1] || "").slice(0, 5),
+    });
+    if (slots.secondaryStart && slots.secondaryStart !== slots.primaryStart) {
+      slotPairs.push({
+        start: slots.secondaryStart,
+        label: slots.secondaryLabel,
+        dayWord: normalizeAccents(slots.secondaryLabel.split(",")[0] || ""),
+        hour: (slots.secondaryStart.split("T")[1] || "").slice(0, 5),
+      });
+    }
+  }
+
+  const opt1 = slotPairs[0];
+  const opt2 = slotPairs[1] || opt1;
 
   const leadTurnsNewestFirst = [
     messageText,
@@ -439,24 +611,26 @@ function detectChosenSlotFromThread(
 
   for (const raw of leadTurnsNewestFirst) {
     const norm = normalizeAccents(raw);
+    const sameDay = Boolean(opt1.dayWord && opt2.dayWord && opt1.dayWord === opt2.dayWord);
     const match1 =
-      (day1 && norm.includes(day1)) ||
-      (hour1 && norm.includes(hour1)) ||
+      (!sameDay && Boolean(opt1.dayWord) && norm.includes(opt1.dayWord)) ||
+      (Boolean(opt1.hour) && norm.includes(opt1.hour)) ||
       /\b(primer[oa]?|opci[oó]n 1)\b/i.test(norm);
     const match2 =
-      (day2 && norm.includes(day2)) ||
-      (hour2 && norm.includes(hour2)) ||
-      /\b(segund[oa]?|opci[oó]n 2)\b/i.test(norm);
+      opt2 !== opt1 &&
+      ((!sameDay && Boolean(opt2.dayWord) && norm.includes(opt2.dayWord)) ||
+        (Boolean(opt2.hour) && norm.includes(opt2.hour)) ||
+        /\b(segund[oa]?|opci[oó]n 2)\b/i.test(norm));
 
-    if (match1 && !match2) return { start: slots.primaryStart, label: slots.primaryLabel };
-    if (match2 && !match1) return { start: slots.secondaryStart, label: slots.secondaryLabel };
+    if (match1 && !match2) return { start: opt1.start, label: opt1.label };
+    if (match2 && !match1) return { start: opt2.start, label: opt2.label };
   }
   return null;
 }
 
 function didAssistantMentionSlots(priorHistory: Array<{ sender: "me" | "lead"; text: string }>): boolean {
   return priorHistory.some(
-    (m) => m.sender === "me" && /(hueco|10:30|16:30|google meet|agenda|demo)/i.test(m.text)
+    (m) => m.sender === "me" && /(hueco|espacios?|10:30|16:30|\d{1,2}:\d{2}|google meet|agenda|demo)/i.test(m.text)
   );
 }
 
@@ -470,7 +644,7 @@ function didLeadConfirmOrAskLink(messageText: string): boolean {
   const norm = normalizeAccents(messageText);
   return (
     /@/.test(norm) ||
-    /\b(vale|si|perfecto|genial|ok|de acuerdo|esa|ese|esta bien|me va bien|me viene bien|confirmo|agend\w*|reserv\w*|dale|enlace|link|meet|mandamelo|pasamelo)\b/i.test(norm)
+    /\b(vale|si|perfecto|genial|ok|de acuerdo|esa|ese|esta bien|me va bien|me viene bien|me viene perfecto|me encaja|confirmo|agend\w*|reserv\w*|dale|enlace|link|meet|mandamelo|pasamelo)\b/i.test(norm)
   );
 }
 
@@ -522,7 +696,8 @@ async function notifyAdminSetterBooking(
   bot: any,
   adminId: number,
   reply: PendingLeadReply,
-  booking: SetterBookingRecord
+  booking: SetterBookingRecord,
+  opts?: { sendLeadMeetButton?: boolean }
 ): Promise<void> {
   if (!bot?.api?.sendMessage) return;
   const meetLine = booking.meetLink ? `\n📹 **Google Meet:** [Google Meet](${booking.meetLink})` : "";
@@ -530,21 +705,37 @@ async function notifyAdminSetterBooking(
     ? `\n📊 **Sheet Leads:** [Leads y Citas Agendadas](${booking.sheetLink})`
     : `\n⚠️ **Aviso:** Cita OK en Calendar; falló registro en Sheet (${booking.sheetError || "error"})`;
 
+  const hasValidEmail = Boolean(booking.leadEmail && booking.leadEmail.includes("@"));
+  const emailDisplay = hasValidEmail
+    ? `${booking.leadEmail} _(✅ invitación Google Calendar/Meet enviada)_`
+    : (booking.leadEmail || "No facilitado (WhatsApp)");
+
   const channelLabel = String(reply.channel || "WHATSAPP").toUpperCase();
   const notifyMessage =
     `🎉 **NUEVA CITA AGENDADA DESDE SETTER (${channelLabel})**\n\n` +
     `👤 **Lead:** ${reply.leadName}\n` +
-    `📧 **Email:** ${booking.leadEmail || "No facilitado (WhatsApp)"}\n` +
+    `📧 **Email:** ${emailDisplay}\n` +
     `📅 **Fecha:** ${booking.slotLabel || `${booking.fechaCita} ${booking.horaCita}`}\n` +
     `🔗 **Evento Calendar:** [${booking.eventTitle}](${booking.eventLink})` +
     `${meetLine}` +
     `${sheetLine}\n` +
     `🆔 **ID Evento:** \`${booking.eventId}\``;
 
+  let replyMarkup: InlineKeyboard | undefined;
+  if (opts?.sendLeadMeetButton && reply.unipileChatId && !reply.unipileChatId.startsWith("sim_")) {
+    pendingReplies.set(reply.id, reply);
+    const first = reply.leadName.split(" ")[0] || reply.leadName;
+    replyMarkup = new InlineKeyboard().text(
+      `📩 Enviar enlace Meet a ${first}`,
+      `setter_sendmeet_${reply.id}`
+    );
+  }
+
   try {
     await bot.api.sendMessage(adminId, notifyMessage, {
       parse_mode: "Markdown",
       link_preview_options: { is_disabled: true },
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     });
   } catch {
     const plain = notifyMessage
@@ -552,6 +743,7 @@ async function notifyAdminSetterBooking(
       .replace(/[*_`]/g, "");
     await bot.api.sendMessage(adminId, plain, {
       link_preview_options: { is_disabled: true },
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     }).catch(() => {});
   }
 }
@@ -852,6 +1044,7 @@ export const leadSetter = {
       slotStart?: string;
       slotLabel?: string;
       leadEmail?: string;
+      sendLeadMeetButton?: boolean;
       calendarClientOverride?: FindFreeSlotsOptions["calendarClientOverride"];
       eventsOverride?: any[];
     }
@@ -866,45 +1059,90 @@ export const leadSetter = {
     }
 
     const rawSlotStart = opts?.slotStart || reply.selectedSlotStart || reply.proposedSlotStart || `${getTodayKey()}T11:00:00`;
-    const slotLabel = opts?.slotLabel || reply.selectedSlotLabel || reply.proposedSlotLabel || rawSlotStart;
-    const leadEmail = (opts?.leadEmail ?? reply.leadEmail ?? "").trim();
-    const slotTimes = computeMadridSlotIsoRange(rawSlotStart, 30);
+    const lockKey = cleanChatId || `${ownerUserId}:${normalizeAccents(reply.leadName)}:${rawSlotStart}`;
+    if (inFlightBookingLocks.has(lockKey)) {
+      return {
+        ok: false,
+        eventId: "",
+        eventTitle: "Reserva en curso",
+        eventLink: "",
+        sheetRecorded: false,
+        fechaCita: "",
+        horaCita: "",
+        slotLabel: opts?.slotLabel || rawSlotStart,
+        error: "Ya hay una reserva en curso para este contacto. Espera unos segundos.",
+      };
+    }
 
-    const prof = agentProfilesService.getCachedSetterProfile(ownerUserId);
-    const isLeoncioPilot = reply.pilotAgentId === "taller-leoncio";
-    const leoncioProfile = isLeoncioPilot ? resolvePilotWidgetProfile("taller-leoncio", ownerUserId) : null;
-    const isSilvania = !isLeoncioPilot && (reply.isSilvaniaIdentity ?? isSilvaniaSetterIdentity(prof));
-    const channelUpper = String(reply.channel || "WHATSAPP").toUpperCase();
-    const calBrand = isSilvania
-      ? "Acceso Anticipado Silvania AI"
-      : `Reunión ${prof.companyName || "Silvania AI"}`;
-    const eventTitle = leoncioProfile
-      ? leoncioProfile.buildCalendarTitle(reply.leadName)
-      : `${calBrand} - ${reply.leadName}`;
-    const leoncioNotes = buildLeadObservationsSummary({
-      explicitNotes: reply.observaciones,
-      messages: [{ sender: "lead", text: reply.messageText }],
-    }) || `Canal: ${channelUpper}`;
-    const eventDesc = leoncioProfile
-      ? leoncioProfile.buildCalendarDescription({
-          leadName: reply.leadName,
-          leadEmail: leadEmail || "No facilitado (WhatsApp)",
-          notes: leoncioNotes,
-        })
-      : isSilvania
-        ? `Sesión de validación y acceso anticipado agendada vía Setter ${channelUpper}.\nParticipante: ${reply.leadName}\nEmail: ${leadEmail || "No facilitado (WhatsApp)"}${reply.observaciones ? `\nObservaciones: ${reply.observaciones}` : ""}`
-        : `Reunión breve con ${prof.companyName || "nuestro equipo"} junto a ${reply.leadName} (${reply.leadRole}).\nOrigen: Setter IA (${channelUpper}).${reply.observaciones ? `\nObservaciones: ${reply.observaciones}` : ""}`;
-
-    // Verificar antes de reservar que el hueco siga realmente libre en Calendar
+    inFlightBookingLocks.add(lockKey);
     try {
-      const avail = await isCalendarSlotFree(ownerUserId, slotTimes.startIso, 30, {
-        calendarClientOverride: opts?.calendarClientOverride,
-        eventsOverride: opts?.eventsOverride,
-      });
-      if (avail.verified && !avail.free) {
-        const altsText = avail.alternatives.length > 0
-          ? ` Huecos libres recomendados: ${avail.alternatives.map((a) => a.label).join(" o ")}.`
-          : "";
+      const slotLabel = opts?.slotLabel || reply.selectedSlotLabel || reply.proposedSlotLabel || rawSlotStart;
+      const leadEmail = (opts?.leadEmail ?? reply.leadEmail ?? "").trim();
+      const slotTimes = computeMadridSlotIsoRange(rawSlotStart, 30);
+
+      const prof = agentProfilesService.getCachedSetterProfile(ownerUserId);
+      const isLeoncioPilot = reply.pilotAgentId === "taller-leoncio";
+      const leoncioProfile = isLeoncioPilot ? resolvePilotWidgetProfile("taller-leoncio", ownerUserId) : null;
+      const isSilvania = !isLeoncioPilot && (reply.isSilvaniaIdentity ?? isSilvaniaSetterIdentity(prof));
+      const channelUpper = String(reply.channel || "WHATSAPP").toUpperCase();
+      const calBrand = isSilvania
+        ? "Acceso Anticipado Silvania AI"
+        : `Reunión ${prof.companyName || "Silvania AI"}`;
+      const eventTitle = leoncioProfile
+        ? leoncioProfile.buildCalendarTitle(reply.leadName)
+        : `${calBrand} - ${reply.leadName}`;
+      const leoncioNotes = buildLeadObservationsSummary({
+        explicitNotes: reply.observaciones,
+        messages: [{ sender: "lead", text: reply.messageText }],
+      }) || `Canal: ${channelUpper}`;
+      const eventDesc = leoncioProfile
+        ? leoncioProfile.buildCalendarDescription({
+            leadName: reply.leadName,
+            leadEmail: leadEmail || "No facilitado (WhatsApp)",
+            notes: leoncioNotes,
+          })
+        : isSilvania
+          ? `Sesión de validación y acceso anticipado agendada vía Setter ${channelUpper}.\nParticipante: ${reply.leadName}\nEmail: ${leadEmail || "No facilitado (WhatsApp)"}${reply.observaciones ? `\nObservaciones: ${reply.observaciones}` : ""}`
+          : `Reunión breve con ${prof.companyName || "nuestro equipo"} junto a ${reply.leadName} (${reply.leadRole}).\nOrigen: Setter IA (${channelUpper}).${reply.observaciones ? `\nObservaciones: ${reply.observaciones}` : ""}`;
+
+      // Verificar antes de reservar que el hueco siga realmente libre en Calendar
+      try {
+        const avail = await isCalendarSlotFree(ownerUserId, slotTimes.startIso, 30, {
+          calendarClientOverride: opts?.calendarClientOverride,
+          eventsOverride: opts?.eventsOverride,
+        });
+        if (avail.verified && !avail.free) {
+          const altsText = avail.alternatives.length > 0
+            ? ` Huecos libres recomendados: ${avail.alternatives.map((a) => a.label).join(" o ")}.`
+            : "";
+          return {
+            ok: false,
+            eventId: "",
+            eventTitle,
+            eventLink: "",
+            sheetRecorded: false,
+            fechaCita: slotTimes.fechaCita,
+            horaCita: slotTimes.horaCita,
+            slotLabel,
+            leadEmail: leadEmail || undefined,
+            alternatives: avail.alternatives,
+            error: `Ese horario (${slotTimes.fechaCita} ${slotTimes.horaCita}) ya está ocupado en Google Calendar.${altsText}`,
+          };
+        }
+      } catch (availErr: any) {
+        console.warn("⚠️ [SetterBooking] Error comprobando disponibilidad en Calendar:", availErr?.message || availErr);
+      }
+
+      const calRes = await calendarCreateStructured(
+        ownerUserId,
+        eventTitle,
+        slotTimes.startIso,
+        slotTimes.endIso,
+        eventDesc,
+        leadEmail && leadEmail.includes("@") ? [leadEmail] : undefined
+      );
+
+      if (!calRes.ok || !calRes.eventId) {
         return {
           ok: false,
           eventId: "",
@@ -915,100 +1153,89 @@ export const leadSetter = {
           horaCita: slotTimes.horaCita,
           slotLabel,
           leadEmail: leadEmail || undefined,
-          error: `Ese horario (${slotTimes.fechaCita} ${slotTimes.horaCita}) ya está ocupado en Google Calendar.${altsText}`,
+          error: calRes.error || "No se pudo crear la cita en Google Calendar.",
         };
       }
-    } catch {}
 
-    const calRes = await calendarCreateStructured(
-      ownerUserId,
-      eventTitle,
-      slotTimes.startIso,
-      slotTimes.endIso,
-      eventDesc,
-      leadEmail && leadEmail.includes("@") ? [leadEmail] : undefined
-    );
+      let sheetRecorded = false;
+      let sheetLink: string | undefined;
+      let sheetError: string | undefined;
+      const isOwnerAdmin = agentProfilesService.isAdminUser(ownerUserId);
 
-    if (!calRes.ok || !calRes.eventId) {
-      return {
-        ok: false,
-        eventId: "",
-        eventTitle,
-        eventLink: "",
-        sheetRecorded: false,
+      if (isLeoncioPilot || isSilvania || isOwnerAdmin) {
+        const sheetRes = await appendLeadRow(
+          {
+            nombre: reply.leadName,
+            email: leadEmail || "No facilitado (WhatsApp)",
+            fechaCita: slotTimes.fechaCita,
+            horaCita: slotTimes.horaCita,
+            canalOrigen: leoncioProfile
+              ? leoncioProfile.leadChannelLabel
+              : channelUpper === "WHATSAPP"
+                ? "WhatsApp Silvania"
+                : `Setter ${channelUpper}`,
+            voz: isLeoncioPilot ? "Taller Leoncio IA" : channelUpper === "WHATSAPP" ? "WhatsApp IA" : channelUpper,
+            eventId: calRes.eventId,
+            eventLink: calRes.eventLink,
+            meetLink: calRes.meetLink,
+            observaciones:
+              reply.observaciones ||
+              buildLeadObservationsSummary({ messages: [{ sender: "lead", text: reply.messageText }] }),
+          },
+          ownerUserId
+        );
+        sheetRecorded = sheetRes.ok;
+        sheetLink = sheetRes.sheetLink;
+        sheetError = sheetRes.error;
+      }
+
+      const record: SetterBookingRecord = {
+        ok: true,
+        eventId: calRes.eventId,
+        eventTitle: calRes.eventTitle,
+        eventLink: calRes.eventLink,
+        meetLink: calRes.meetLink,
+        sheetRecorded,
+        sheetLink,
+        sheetError,
         fechaCita: slotTimes.fechaCita,
         horaCita: slotTimes.horaCita,
         slotLabel,
         leadEmail: leadEmail || undefined,
-        error: calRes.error || "No se pudo crear la cita en Google Calendar.",
       };
+
+      reply.bookedRecord = record;
+      if (cleanChatId) {
+        bookedLeadChats.set(cleanChatId, record);
+      }
+
+      // Actualizar también el CRM de Leads (LinkedIn / WhatsApp) a `demo_agendada`
+      await syncSetterLeadToCrm(ownerUserId, reply, {
+        estado: "demo_agendada",
+        proximoPaso: `Demo agendada (${slotTimes.fechaCita} ${slotTimes.horaCita})`,
+        notas: calRes.meetLink
+          ? `Meet: ${calRes.meetLink}${leadEmail ? ` · Email: ${leadEmail}` : ""}`
+          : `Calendar ID: ${calRes.eventId}`,
+      }).catch(() => {});
+
+      trackEvent(ANALYTICS_EVENTS.UNIPILE_BOOKING_COMPLETED, "modules", ownerUserId, {
+        channel: channelUpper,
+        nombre: reply.leadName.slice(0, 80),
+        email: leadEmail.slice(0, 100),
+        eventId: calRes.eventId,
+        fechaCita: slotTimes.fechaCita,
+        horaCita: slotTimes.horaCita,
+        sheetOk: sheetRecorded,
+        hasMeet: Boolean(calRes.meetLink),
+      });
+
+      await notifyAdminSetterBooking(bot, ownerUserId, reply, record, {
+        sendLeadMeetButton: opts?.sendLeadMeetButton,
+      });
+      return record;
+    } finally {
+      inFlightBookingLocks.delete(lockKey);
     }
-
-    let sheetRecorded = false;
-    let sheetLink: string | undefined;
-    let sheetError: string | undefined;
-    const isOwnerAdmin = agentProfilesService.isAdminUser(ownerUserId);
-
-    if (isLeoncioPilot || isSilvania || isOwnerAdmin) {
-      const sheetRes = await appendLeadRow(
-        {
-          nombre: reply.leadName,
-          email: leadEmail || "No facilitado (WhatsApp)",
-          fechaCita: slotTimes.fechaCita,
-          horaCita: slotTimes.horaCita,
-          canalOrigen: leoncioProfile
-            ? leoncioProfile.leadChannelLabel
-            : channelUpper === "WHATSAPP"
-              ? "WhatsApp Silvania"
-              : `Setter ${channelUpper}`,
-          voz: isLeoncioPilot ? "Taller Leoncio IA" : channelUpper === "WHATSAPP" ? "WhatsApp IA" : channelUpper,
-          eventId: calRes.eventId,
-          eventLink: calRes.eventLink,
-          meetLink: calRes.meetLink,
-          observaciones:
-            reply.observaciones ||
-            buildLeadObservationsSummary({ messages: [{ sender: "lead", text: reply.messageText }] }),
-        },
-        ownerUserId
-      );
-      sheetRecorded = sheetRes.ok;
-      sheetLink = sheetRes.sheetLink;
-      sheetError = sheetRes.error;
-    }
-
-    const record: SetterBookingRecord = {
-      ok: true,
-      eventId: calRes.eventId,
-      eventTitle: calRes.eventTitle,
-      eventLink: calRes.eventLink,
-      meetLink: calRes.meetLink,
-      sheetRecorded,
-      sheetLink,
-      sheetError,
-      fechaCita: slotTimes.fechaCita,
-      horaCita: slotTimes.horaCita,
-      slotLabel,
-      leadEmail: leadEmail || undefined,
-    };
-
-    reply.bookedRecord = record;
-    if (cleanChatId) {
-      bookedLeadChats.set(cleanChatId, record);
-    }
-
-    trackEvent(ANALYTICS_EVENTS.UNIPILE_BOOKING_COMPLETED, "modules", ownerUserId, {
-      channel: channelUpper,
-      nombre: reply.leadName.slice(0, 80),
-      email: leadEmail.slice(0, 100),
-      eventId: calRes.eventId,
-      fechaCita: slotTimes.fechaCita,
-      horaCita: slotTimes.horaCita,
-      sheetOk: sheetRecorded,
-      hasMeet: Boolean(calRes.meetLink),
-    });
-
-    await notifyAdminSetterBooking(bot, ownerUserId, reply, record);
-    return record;
   },
 
   /**
@@ -1063,10 +1290,17 @@ export const leadSetter = {
 
     const isSilvania = isSilvaniaSetterIdentity(setterProfile);
     const leadTurns = priorHistory.filter((m) => m.sender === "lead").length + 1;
-    const explicitCallRequest = /\b(reuni[oó]n|llamada|videollamada|call|meet|agendar(?:\s+(?:con|una|cita|reuni[oó]n|llamada))?|quiero\s+(?:una\s+)?(?:demo|cita|llamada|reuni[oó]n)|pedir\s+cita|reservar|vernos|quedamos|cu[aá]ndo\s+podemos|ens[eé]ñamelo)\b/i.test(messageText);
+    const scheduleIntentRegex =
+      /\b(reuni[oó]n|llamada|videollamada|call|meet|google\s+meet|calendly|agend\w*|quiero\s+(?:una\s+)?(?:demo|cita|llamada|reuni[oó]n)|acepto\s+(?:la\s+|esa\s+)?demo|pedir\s+cita|reservar|vernos|quedamos|cu[aá]ndo\s+podemos|ens[eé]ñamelo|huecos?|espacios?(?:\s+disponibles?)?|horarios?(?:\s+disponibles?)?|disponibilidad|tu\s+agenda)\b/i;
+    const declinedThisTurn = /\b(no\s+me\s+interesa|ahora\s+no|quiz[aá]\s+m[aá]s\s+adelante|no\s+quiero\s+reuni[oó]n|sin\s+reuni[oó]n)\b/i.test(messageText);
+    const explicitCallRequest = scheduleIntentRegex.test(messageText);
+    const hadScheduleIntentInHistory =
+      priorHistory.some((m) => scheduleIntentRegex.test(m.text)) ||
+      Boolean(extra?.chosenSlot) ||
+      Boolean(extra?.leadEmail && (didAssistantAskForEmail(priorHistory) || didAssistantMentionSlots(priorHistory)));
     const commercialInterestMature = leadTurns >= 2 && /\b(para\s+mi\s+(?:negocio|empresa|taller|cl[ií]nica)|c[oó]mo\s+lo\s+(?:pongo|contrato|instalo|pruebo)|precios?|tarifas?|cu[aá]nto\s+cuesta|quiero\s+(?:una\s+)?demo|interesa\s+implantar)\b/i.test(messageText);
-    const isMatureThread = leadTurns >= 3 && /interesa|funciona|tiempo|probar|servicio|presupuesto|equipo|cita|dolor|reto|desaf[ií]o|problema/i.test(messageText);
-    const canOfferCalendar = explicitCallRequest || commercialInterestMature || isMatureThread;
+    const isMatureThread = leadTurns >= 3 && /interesa|funciona|tiempo|probar|servicio|presupuesto|equipo|cita|dolor|reto|desaf[ií]o|problema|espacios|huecos|meet|demo|correo|invitaci[oó]n/i.test(messageText);
+    const canOfferCalendar = !declinedThisTurn && (explicitCallRequest || hadScheduleIntentInHistory || commercialInterestMature || isMatureThread);
 
     const hasCustomBiz = Boolean(setterProfile?.configured);
     const identityLine = isSilvania
@@ -1165,12 +1399,22 @@ export const leadSetter = {
               ? `4. Tras resolver dudas o si pide cita/demo: invítale a probar CoreAgent / unirse al acceso anticipado o avanzar hacia "${setterProfile?.goalCta || "una breve llamada o diagnóstico"}" con opciones (${slot1}, ${slot2} o "dime qué día y hora te encaja").\n`
               : `4. NO ofrezcas reunión ni metas huecos de calendario en el saludo inicial ni antes de resolver 1–2 dudas informativas salvo que pida reunión expresamente.\n`);
         } else {
+          const knownEmailNote = extra?.leadEmail
+            ? `Email ya facilitado por el contacto: "${extra.leadEmail}" (NO lo vuelvas a pedir).`
+            : `Email del contacto: aún no facilitado (si acepta o pide cita/Meet, pídeselo junto con los 2 huecos).`;
           channelRule =
             `1. Longitud: 2 a 3 frases cortas, tono humano real, cercano y natural (cero tono robótico o spam).\n` +
-            `2. DETECCIÓN PEER / NETWORKING: Si es otro fundador, CEO o profesional contándonos su propio producto/proyecto, haciendo networking o respondiendo cordialmente SIN pedir una llamada/demo, RESPONDE DIRECTAMENTE AL CONTENIDO de lo que nos cuenta. PROHIBIDO soltar pitch genérico ni mencionar huecos.\n` +
+            `2. DETECCIÓN PEER / NETWORKING: Si es otro fundador, CEO o profesional contándonos su propio producto/proyecto, haciendo networking o respondiendo cordialmente SIN pedir ni aceptar una llamada/demo/espacios, RESPONDE DIRECTAMENTE AL CONTENIDO de lo que nos cuenta sin soltar pitch genérico ni meter huecos.\n` +
             (canOfferCalendar
-              ? `3. El contacto pide cita/llamada/info o el hilo ya está maduro: propón amablemente avanzar hacia "${setterProfile?.goalCta || "una breve llamada de 10-15 min"}" usando nuestros huecos reales (${slot1} o ${slot2}).\n`
-              : `3. NO presiones ni metas huecos de calendario todavía si no ha pedido cita, precio ni info de reserva.\n`);
+              ? `3. CITA / DEMO ACTIVA (${knownEmailNote}): El contacto ha pedido o aceptado demo/espacios o ya envió su correo. ` +
+                `PROHIBIDO dar largas ("te escribo en breve", "en un ratito te digo", "te propongo un par de huecos" sin dar fechas). ` +
+                (extra?.chosenSlot
+                  ? `Ya eligió el hueco "${extra.chosenSlot.label}". Confirma la reserva${extra?.leadEmail ? ` y que le enviamos la invitación oficial de Google Calendar + Meet a ${extra.leadEmail}` : " y pídele su correo si falta"}.\n`
+                  : `DEBES incluir LITERALMENTE en esta respuesta nuestros dos huecos reales verificados: "${slot1}" y "${slot2}"` +
+                    (extra?.leadEmail
+                      ? ` y preguntarle cuál prefiere para mandarle ahora mismo la invitación con Google Meet a ${extra.leadEmail}.\n`
+                      : ` y preguntarle cuál prefiere y a qué correo enviarle la invitación con Google Meet.\n`))
+              : `3. NO presiones ni metas huecos de calendario todavía si no ha pedido cita, espacios, precio ni info de reserva.\n`);
         }
 
         const prompt =
@@ -1178,8 +1422,9 @@ export const leadSetter = {
           `${offerContext}\n` +
           `DATOS DEL CONTACTO:\n` +
           `- Nombre en perfil: ${leadName}${extra?.hasHumanName ? "" : " (aún no confirmado en la conversación)"}\n` +
-          `- Contexto/Rol: ${leadRole}\n\n` +
-          `HISTORIAL PREVIO DE LA CONVERSACIÓN:\n${historyText}\n\n` +
+          `- Contexto/Rol: ${leadRole}\n` +
+          (extra?.leadEmail ? `- Email facilitado: ${extra.leadEmail}\n` : "") +
+          `\nHISTORIAL PREVIO DE LA CONVERSACIÓN:\n${historyText}\n\n` +
           `ÚLTIMO MENSAJE RECIBIDO AHORA:\n"${messageText}"\n\n` +
           `REGLAS ESTRICTAS DE RESPUESTA:\n` +
           channelRule +
@@ -1196,7 +1441,42 @@ export const leadSetter = {
 
       const rawText = response?.content ? String(response.content).trim() : "";
       if (rawText) {
-        return sanitizeUnverifiedMeetingText(rawText);
+        let sanitized = sanitizeUnverifiedMeetingText(rawText);
+        // Salvaguarda anti-evasivas: si el hilo pide/espera cita o espacios y aún no se eligió hora, garantizar huecos reales en Calendar
+        const shouldEnforceSlots =
+          canOfferCalendar &&
+          !extra?.pilotAgentId &&
+          !extra?.alreadyBooked?.ok &&
+          !extra?.chosenSlot &&
+          !extra?.spokenEmailNeedsText &&
+          !extra?.emailPendingConfirmation &&
+          (!isWhatsApp || explicitCallRequest || hadScheduleIntentInHistory || Boolean(extra?.leadEmail));
+
+        if (shouldEnforceSlots) {
+          const hasConcreteHour = /\b\d{1,2}:\d{2}\b/.test(sanitized);
+          const hasStallingPromise =
+            /\b(te\s+escribo\s+en\s+breve|en\s+un\s+ratito|te\s+mando\s+la\s+invitaci[oó]n\s+en\s+un\s+ratito|te\s+propongo\s+un\s+par\s+de\s+huecos|para\s+cuadrar\s+esos\s+huecos|espacios?\s+disponibles?\s+luego)\b/i.test(
+              sanitized
+            );
+
+          if (!hasConcreteHour || hasStallingPromise) {
+            sanitized = sanitized
+              .replace(
+                /(?:M[aá]ndame\s+tu\s+correo[^.?!]*y\s+te\s+propongo\s+un\s+par\s+de\s+huecos[^.?!]*|Tomo\s+nota\s+del\s+correo\s+y\s+te\s+escribo\s+en\s+breve[^.?!]*|Te\s+escribo\s+en\s+breve(?:\s+por\s+aqu[ií])?(?:\s+o\s+te\s+mando\s+la\s+invitaci[oó]n)?[^.?!]*|Te\s+mando\s+la\s+invitaci[oó]n\s+en\s+un\s+ratito[^.?!]*)[.!?]*/gi,
+                ""
+              )
+              .replace(/\s{2,}/g, " ")
+              .trim();
+            if (!/\b\d{1,2}:\d{2}\b/.test(sanitized)) {
+              const slotClosing = extra?.leadEmail
+                ? `Ya tengo tu correo (${extra.leadEmail}). Tengo libres ${slot1} o ${slot2}, ¿cuál de los dos te va mejor para enviarte ahora mismo la invitación con Google Meet?`
+                : `Tengo disponibles ${slot1} o ${slot2}. ¿Cuál de los dos te encaja mejor y a qué correo te envío la invitación con Google Meet?`;
+              sanitized = sanitized ? `${sanitized} ${slotClosing}`.trim() : slotClosing;
+            }
+          }
+        }
+
+        return sanitized;
       }
     } catch (err: any) {
       console.warn("⚠️ Falló llamada a LLM para respuesta sugerida, usando fallback contextual:", err.message);
@@ -1238,7 +1518,10 @@ export const leadSetter = {
 
     const firstName = leadName.split(" ")[0] || leadName;
     if (canOfferCalendar) {
-      return `¡Genial ${firstName}! Si te encaja podemos comentarlo brevemente. Tengo libre ${slot1} o ${slot2}, ¿cuál te viene mejor?`;
+      if (extra?.leadEmail) {
+        return `¡Genial, ${firstName}! Ya tengo tu correo (${extra.leadEmail}). Tengo libre ${slot1} o ${slot2}, ¿cuál te viene mejor para enviarte la invitación con Google Meet?`;
+      }
+      return `¡Genial ${firstName}! Si te encaja podemos comentarlo en una demo breve. Tengo libre ${slot1} o ${slot2}, ¿cuál te viene mejor y a qué correo te envío la invitación?`;
     }
     return `¡Muchas gracias por compartirlo, ${firstName}! Me parece muy interesante lo que comentas. ¿Qué enfoque estáis priorizando ahora mismo?`;
   },
@@ -1325,9 +1608,9 @@ export const leadSetter = {
       (isWaChannel
         ? emailConfirmedForWaInvite
         : (
-            (leadEmail && (confirmedThisTurn || askedEmailBefore || mentionedSlotsBefore)) ||
+            Boolean(leadEmail) ||
             (askedEmailBefore && confirmedThisTurn) ||
-            (mentionedSlotsBefore && askedForDirectLink)
+            (mentionedSlotsBefore && (confirmedThisTurn || askedForDirectLink))
           ))
     );
 
@@ -1655,9 +1938,89 @@ export const leadSetter = {
       const bookRes = await this.executeSetterBooking(bot, uId, item, {
         slotStart: item.selectedSlotStart || item.proposedSlotStart,
         slotLabel: item.selectedSlotLabel || item.proposedSlotLabel,
+        sendLeadMeetButton: true,
+      });
+      if (!bookRes.ok) {
+        if (bookRes.alternatives && bookRes.alternatives.length > 0) {
+          pendingAlternativeSlots.set(item.id, bookRes.alternatives);
+          const altKb = new InlineKeyboard();
+          bookRes.alternatives.slice(0, 2).forEach((alt, idx) => {
+            altKb.text(`📅 Agendar ${alt.label}`, `setter_altslot_${item.id}_${idx}`);
+            if (idx === 0 && bookRes.alternatives!.length > 1) altKb.row();
+          });
+          await ctx.reply(
+            `⚠️ ${bookRes.error || "Horario ocupado."}\n\nElige un hueco libre real para agendarlo en 1 clic:`,
+            { reply_markup: altKb }
+          );
+          return true;
+        }
+        await ctx.reply(`❌ No se pudo crear el evento en Calendar: ${bookRes.error || "Error"}`);
+      }
+      return true;
+    }
+
+    // Seleccionar hueco alternativo libre cuando el slot inicial de la tarjeta estaba ocupado
+    if (data.startsWith("setter_altslot_")) {
+      const payload = data.replace("setter_altslot_", "");
+      const lastUnderscore = payload.lastIndexOf("_");
+      const id = lastUnderscore > 0 ? payload.slice(0, lastUnderscore) : "";
+      const idx = lastUnderscore > 0 ? Number(payload.slice(lastUnderscore + 1)) : -1;
+      const item = pendingReplies.get(id);
+      const alts = pendingAlternativeSlots.get(id);
+      const chosen = alts && idx >= 0 ? alts[idx] : undefined;
+      if (!item || !chosen) {
+        await ctx.reply("⚠️ Las opciones alternativas han expirado. Abre /calendario o vuelve a intentarlo.");
+        return true;
+      }
+      const uId = ctx.from?.id || item.chatId || 0;
+      item.selectedSlotStart = chosen.startIso;
+      item.selectedSlotLabel = chosen.label;
+      pendingAlternativeSlots.delete(id);
+      const bookRes = await this.executeSetterBooking(bot, uId, item, {
+        slotStart: chosen.startIso,
+        slotLabel: chosen.label,
+        sendLeadMeetButton: true,
       });
       if (!bookRes.ok) {
         await ctx.reply(`❌ No se pudo crear el evento en Calendar: ${bookRes.error || "Error"}`);
+      }
+      return true;
+    }
+
+    // Enviar confirmación + Google Meet real por LinkedIn/WhatsApp tras reservar manualmente desde Telegram
+    if (data.startsWith("setter_sendmeet_")) {
+      const id = data.replace("setter_sendmeet_", "");
+      const item = pendingReplies.get(id);
+      if (!item || !item.bookedRecord?.ok || !item.unipileChatId) {
+        await ctx.reply("⚠️ No encontré los datos de esa reserva para enviárselos al lead.");
+        return true;
+      }
+      if (item.bookedRecord.alreadySentToLead) {
+        await ctx.reply(`ℹ️ Ya se envió la confirmación con Google Meet a ${item.leadName}.`);
+        return true;
+      }
+      const first = item.leadName.split(" ")[0] || item.leadName;
+      const confirmMsg = buildBookedConfirmationReply(first === "Contacto" ? "qué tal" : first, item.bookedRecord);
+      const isWa = (item.channel || "").toUpperCase() === "WHATSAPP";
+      const sendRes = isWa
+        ? await whatsappVoiceService.sendReplyWithOptionalVoice({
+            chatId: item.unipileChatId,
+            text: confirmMsg,
+            channel: item.channel,
+            accountId: item.accountId,
+            inboundWasAudio: false,
+            skipVoice: true,
+          }).then((r) => ({ ok: r.textSent, error: r.textError }))
+        : await unipileService.sendMessage(item.unipileChatId, confirmMsg, item.accountId);
+
+      if (sendRes.ok) {
+        item.bookedRecord.alreadySentToLead = true;
+        await ctx.reply(
+          `✅ Mensaje de confirmación y enlace de Google Meet enviado a *${item.leadName}* (${item.channel || "LINKEDIN"}):\n_"${confirmMsg}"_`,
+          { parse_mode: "Markdown" }
+        );
+      } else {
+        await ctx.reply(`❌ Error enviando confirmación al lead: ${sendRes.error || "Error Unipile"}`);
       }
       return true;
     }

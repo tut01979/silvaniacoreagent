@@ -4987,16 +4987,53 @@ bot.command(["plan", "planes", "suscripcion"], async (ctx) => {
   await handlePlanCommand(ctx, rawArgs);
 });
 
-bot.command(["setter", "prospecting", "leads"], async (ctx) => {
+const KNOWN_SETTER_SUBCOMMANDS = new Set([
+  "",
+  "whatsapp",
+  "canales",
+  "conectar",
+  "config",
+  "setup",
+  "perfil",
+  "test",
+  "simular",
+  "more",
+  "10",
+  "auto",
+  "autonomo",
+  "autónomo",
+  "hitl",
+  "asistido",
+  "manual",
+  "modo",
+  "mode",
+  "buscar",
+  "busca",
+  "buscame",
+  "search",
+  "leads",
+  "responder",
+  "reply",
+  "inmobiliaria",
+  "autonomos",
+  "autónomos",
+  "comerciales",
+  "emprendedores",
+]);
+
+async function handleSetterCommand(ctx: any, rawArgs: string): Promise<any> {
   const userId = ctx.from!.id;
   const isAdmin = isMetricsAdminUser(userId);
-  const rawArgs = ctx.match ? ctx.match.toString().trim() : "";
   const parts = rawArgs.split(/\s+/);
   const subCmd = parts[0]?.toLowerCase() || "";
+  if (rawArgs && !KNOWN_SETTER_SUBCOMMANDS.has(subCmd)) {
+    return false;
+  }
 
   // Atajos cómodos dentro de /setter para gestionar WhatsApp/canales multi-cliente
   if (subCmd === "whatsapp" || subCmd === "canales" || subCmd === "conectar") {
-    return await handleWhatsAppCommand(ctx, parts.slice(1).join(" "));
+    await handleWhatsAppCommand(ctx, parts.slice(1).join(" "));
+    return;
   }
 
   trackEvent(ANALYTICS_EVENTS.MODULE_SETTER, "modules", userId, { subCmd: subCmd || "status" });
@@ -5018,7 +5055,7 @@ bot.command(["setter", "prospecting", "leads"], async (ctx) => {
       ? `✅ Ficha activa para **${setterProf.companyName || "tu negocio"}** (${mode === "auto" ? "Modo Autónomo" : "Modo HITL"}). Si editas \`silvania/setter/\` en Drive, ejecuta \`/start\` para recargarlo.\n\n`
       : `Para poder prestarte un mejor servicio y no responder nunca con mensajes genéricos, voy a conocer mejor tu oferta: **cuéntame con tus palabras (por texto o nota de voz) qué vendes, a quién buscas y qué tono quieres** y lo iré guardando en \`silvania/setter/\`.\n_(Ej: "Para el setter busco dueños de clínicas en Madrid, excluye franquicias y si preguntan precio...")_\n\n`;
 
-    return await safeReply(
+    await safeReply(
       ctx,
       `🎯 **Silvania Setter IA (${waConnected ? "WhatsApp conectado ✅" : "Pendiente conectar canal"})**\n\n` +
       introNote +
@@ -5027,9 +5064,9 @@ bot.command(["setter", "prospecting", "leads"], async (ctx) => {
       `• \`/setter modo\` — Cambiar entre **Aprobación en 1 clic (HITL)** y **Autónomo**\n` +
       `• \`/setter test\` — Simular un mensaje entrante para probar las respuestas\n` +
       (isAdmin ? `• \`/setter buscar [sector ciudad]\` — Prospección B2B en LinkedIn (admin)\n` : ""),
-    ).then(async () => {
-      await ctx.reply("⚙️ *Accesos rápidos del Setter IA:*", { parse_mode: "Markdown", reply_markup: kb });
-    });
+    );
+    await ctx.reply("⚙️ *Accesos rápidos del Setter IA:*", { parse_mode: "Markdown", reply_markup: kb });
+    return;
   }
 
   const { leadSetter } = await import("./services/leadSetter.js");
@@ -5225,7 +5262,8 @@ bot.command(["setter", "prospecting", "leads"], async (ctx) => {
   try {
     const pack = leadSetter.getPack(personaKey, city, checkCfg.profile);
     if (!pack) {
-      return ctx.reply("⚠️ Nicho no encontrado. Opciones: `inmobiliaria`, `autonomos`, `comerciales`, `emprendedores`.", { parse_mode: "Markdown" });
+      await ctx.reply("⚠️ Nicho no encontrado. Opciones: `inmobiliaria`, `autonomos`, `comerciales`, `emprendedores`.", { parse_mode: "Markdown" });
+      return;
     }
 
     // Contabilizar las 10 prospecciones seguras del día
@@ -5237,6 +5275,15 @@ bot.command(["setter", "prospecting", "leads"], async (ctx) => {
     console.error("❌ Error en LeadSetter:", err);
     await ctx.reply(`❌ Error en LeadSetter: ${err.message}`);
   }
+}
+
+bot.command(["setter", "prospecting", "leads"], async (ctx, next) => {
+  const rawArgs = ctx.match ? ctx.match.toString().trim() : "";
+  const firstArg = (rawArgs.split(/\s+/)[0] || "").toLowerCase();
+  if (rawArgs && !KNOWN_SETTER_SUBCOMMANDS.has(firstArg)) {
+    return await next();
+  }
+  await handleSetterCommand(ctx, rawArgs);
 });
 
 bot.command("motion916", async (ctx) => {
@@ -5784,6 +5831,15 @@ bot.on("message:text", async (ctx) => {
   if (planFallback) {
     await handlePlanCommand(ctx, planFallback[1] || "");
     return;
+  }
+  const setterFallback = trimmedCmd.match(/^\/(?:setter|prospecting|leads)(?:@[a-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
+  if (setterFallback) {
+    const rawSetterArgs = (setterFallback[1] || "").trim();
+    const firstSetterArg = (rawSetterArgs.split(/\s+/)[0] || "").toLowerCase();
+    if (!rawSetterArgs || KNOWN_SETTER_SUBCOMMANDS.has(firstSetterArg)) {
+      await handleSetterCommand(ctx, rawSetterArgs);
+      return;
+    }
   }
 
   const text = correctTranscription(rawText);
