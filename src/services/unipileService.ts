@@ -253,6 +253,13 @@ export const unipileService = {
     if (/^(?:incoming|missed|outgoing)?\s*(?:voice|video)\s+call(?:\s+ended)?$|^llamada\s+(?:de\s+voz|de\s+v[ií]deo|perdida|entrante|finalizada)$/i.test(messageText)) {
       messageText = "";
     }
+    if (
+      body.is_reaction === true ||
+      /^[^\n]{1,70}\s+reacted\s+(?:with\s+)?[^\n]{1,20}\s+to\s+your\s+message/i.test(messageText) ||
+      /^reacted\s+(?:with\s+)?[^\n]{1,20}\s+to\s+/i.test(messageText)
+    ) {
+      return null;
+    }
 
     const rawAttachments: any[] = [];
     if (Array.isArray(body.attachments)) rawAttachments.push(...body.attachments);

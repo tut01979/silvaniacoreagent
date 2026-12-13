@@ -332,6 +332,17 @@ export async function applyLeadsSheetVisualStyle(
  * Consolida observaciones del formulario y mensajes recientes del visitante/lead
  * filtrando confirmaciones vacías, emails sueltos o elecciones de franja horaria.
  */
+function trimToWordBoundary(text: string, maxLength: number): string {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean || clean.length <= maxLength) return clean;
+  const sliced = clean.slice(0, maxLength);
+  const lastSpace = sliced.lastIndexOf(" ");
+  if (lastSpace > Math.floor(maxLength * 0.6)) {
+    return sliced.slice(0, lastSpace).trim();
+  }
+  return sliced.trim();
+}
+
 export function buildLeadObservationsSummary(opts: {
   explicitNotes?: string;
   messages?: Array<{ role?: string; sender?: string; text?: string; content?: string }>;
@@ -343,9 +354,9 @@ export function buildLeadObservationsSummary(opts: {
   const snippets: string[] = [];
   const seen = new Set<string>();
   const noiseOnlyRegex =
-    /^(?:hola+|buen[oa]s(?:\s+(?:d[ií]as|tardes|noches))?|ok(?:ay)?|s[ií]|no|vale|perfecto|genial|gracias|muchas gracias|adelante|dale|de acuerdo|confirm[oa]|eso es|el\s+primer[oa]|la\s+primer[oa]|el\s+segund[oa]|la\s+segund[oa]|el\s+\d{1,2}|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})$/i;
+    /^(?:hola+|buen[oa]s(?:\s+(?:d[ií]as|tardes|noches))?|ok(?:ay)?|s[ií]|no|vale|perfecto|genial|gracias|muchas gracias|adelante|dale|de acuerdo|confirm[oa]d[oa]?|perfecto\s+confirmad[oa]|evento\s+confirmado|eso es|el\s+primer[oa]|la\s+primer[oa]|el\s+segund[oa]|la\s+segund[oa]|el\s+\d{1,2}|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})$/i;
   const metaChatterRegex =
-    /(?:ha\s+contestado\s+tu\s+bot|eres\s+un\s+bot|eres\s+una\s+ia|gusto\s+en\s+saludarte|gracias\s+por\s+conectar\b|encantad[oa]\s+de\s+conocerte)/i;
+    /(?:ha\s+contestado\s+tu\s+bot|eres\s+un\s+bot|eres\s+una\s+ia|gusto\s+en\s+saludarte|gracias\s+por\s+conectar\b|encantad[oa]\s+de\s+conocerte|quedo\s+atent[oa]\s+a\s+tus\s+espacios|un\s+abrazo(?:\s+digital)?|nos\s+vemos\s+(?:a\s+las|a\s+tus|el\s+(?:lunes|martes|mi[eé]rcoles|jueves|viernes)))/i;
 
   for (const m of opts.messages || []) {
     const role = String(m?.role || m?.sender || "").toLowerCase();
@@ -357,20 +368,20 @@ export function buildLeadObservationsSummary(opts: {
     const key = stripped.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    snippets.push(rawText.slice(0, 120));
+    snippets.push(trimToWordBoundary(rawText, 120));
   }
 
   const chatSummary = snippets.slice(-2).join(" · ");
   if (cleanExplicit && chatSummary) {
     if (chatSummary.toLowerCase().includes(cleanExplicit.toLowerCase())) {
-      return chatSummary.slice(0, maxLen);
+      return trimToWordBoundary(chatSummary, maxLen);
     }
     if (cleanExplicit.toLowerCase().includes(chatSummary.toLowerCase())) {
-      return cleanExplicit.slice(0, maxLen);
+      return trimToWordBoundary(cleanExplicit, maxLen);
     }
-    return `${cleanExplicit} · ${chatSummary}`.slice(0, maxLen);
+    return trimToWordBoundary(`${cleanExplicit} · ${chatSummary}`, maxLen);
   }
-  return (cleanExplicit || chatSummary).slice(0, maxLen);
+  return trimToWordBoundary(cleanExplicit || chatSummary, maxLen);
 }
 
 /**
@@ -519,7 +530,9 @@ export async function appendLeadRow(
       String(lead.canalOrigen || "Widget Web").trim(),
       String(lead.voz || "").trim(),
       cleanEventId,
-      String(lead.eventLink || "").trim(),
+      String(lead.eventLink || "")
+        .trim()
+        .replace(/^https:\/\/www\.google\.com\/calendar\//i, "https://calendar.google.com/calendar/"),
       String(lead.meetLink || "").trim(),
       String(lead.observaciones || "").trim(),
     ];

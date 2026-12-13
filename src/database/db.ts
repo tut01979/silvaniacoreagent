@@ -265,6 +265,35 @@ const migrations: { [version: number]: () => void } = {
     } catch (e: any) {
       console.warn("⚠️ Error creando tabla setter_handoff_conversations:", e.message);
     }
+  },
+  13: () => {
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS setter_booked_chats (
+          conversationKey TEXT PRIMARY KEY,
+          userId INTEGER NOT NULL,
+          unipileChatId TEXT,
+          channel TEXT NOT NULL,
+          leadName TEXT NOT NULL,
+          leadEmail TEXT,
+          eventId TEXT NOT NULL,
+          eventTitle TEXT NOT NULL,
+          eventLink TEXT NOT NULL,
+          meetLink TEXT,
+          fechaCita TEXT NOT NULL,
+          horaCita TEXT NOT NULL,
+          slotLabel TEXT NOT NULL,
+          sheetRecorded INTEGER NOT NULL DEFAULT 0,
+          sheetLink TEXT,
+          alreadySentToLead INTEGER NOT NULL DEFAULT 0,
+          updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      db.exec("CREATE INDEX IF NOT EXISTS idx_setter_booked_chat ON setter_booked_chats(userId, unipileChatId)");
+      db.exec("CREATE INDEX IF NOT EXISTS idx_setter_booked_email ON setter_booked_chats(userId, leadEmail)");
+    } catch (e: any) {
+      console.warn("⚠️ Error creando tabla setter_booked_chats:", e.message);
+    }
   }
 };
 
@@ -1463,6 +1492,169 @@ export const dbService = {
     if (!conversationKey) return;
     try {
       db.prepare("DELETE FROM setter_handoff_conversations WHERE conversationKey = ?").run(conversationKey);
+    } catch {}
+  },
+
+  upsertSetterBooking: (params: {
+    conversationKey: string;
+    userId: number;
+    unipileChatId?: string;
+    channel: string;
+    leadName: string;
+    leadEmail?: string;
+    eventId: string;
+    eventTitle: string;
+    eventLink: string;
+    meetLink?: string;
+    fechaCita: string;
+    horaCita: string;
+    slotLabel: string;
+    sheetRecorded?: boolean;
+    sheetLink?: string;
+    alreadySentToLead?: boolean;
+  }): void => {
+    if (!params.conversationKey || !params.eventId) return;
+    try {
+      db.prepare(`
+        INSERT INTO setter_booked_chats (
+          conversationKey, userId, unipileChatId, channel, leadName, leadEmail,
+          eventId, eventTitle, eventLink, meetLink, fechaCita, horaCita, slotLabel,
+          sheetRecorded, sheetLink, alreadySentToLead, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(conversationKey) DO UPDATE SET
+          unipileChatId = COALESCE(excluded.unipileChatId, setter_booked_chats.unipileChatId),
+          leadName = excluded.leadName,
+          leadEmail = COALESCE(excluded.leadEmail, setter_booked_chats.leadEmail),
+          eventId = excluded.eventId,
+          eventTitle = excluded.eventTitle,
+          eventLink = excluded.eventLink,
+          meetLink = COALESCE(excluded.meetLink, setter_booked_chats.meetLink),
+          fechaCita = excluded.fechaCita,
+          horaCita = excluded.horaCita,
+          slotLabel = excluded.slotLabel,
+          sheetRecorded = MAX(setter_booked_chats.sheetRecorded, excluded.sheetRecorded),
+          sheetLink = COALESCE(excluded.sheetLink, setter_booked_chats.sheetLink),
+          alreadySentToLead = MAX(setter_booked_chats.alreadySentToLead, excluded.alreadySentToLead),
+          updatedAt = CURRENT_TIMESTAMP
+      `).run(
+        params.conversationKey,
+        params.userId,
+        params.unipileChatId || null,
+        String(params.channel || "LINKEDIN").toUpperCase(),
+        params.leadName,
+        params.leadEmail ? params.leadEmail.trim().toLowerCase() : null,
+        params.eventId,
+        params.eventTitle,
+        params.eventLink,
+        params.meetLink || null,
+        params.fechaCita,
+        params.horaCita,
+        params.slotLabel,
+        params.sheetRecorded ? 1 : 0,
+        params.sheetLink || null,
+        params.alreadySentToLead ? 1 : 0
+      );
+    } catch (e: any) {
+      console.warn("⚠️ Error guardando reserva Setter en SQLite:", e?.message || e);
+    }
+  },
+
+  getSetterBookingByIdentity: (params: {
+    userId: number;
+    conversationKey?: string;
+    unipileChatId?: string;
+    leadEmail?: string;
+    leadName?: string;
+    todayYmd?: string;
+  }): {
+    conversationKey: string;
+    userId: number;
+    unipileChatId: string | null;
+    channel: string;
+    leadName: string;
+    leadEmail: string | null;
+    eventId: string;
+    eventTitle: string;
+    eventLink: string;
+    meetLink: string | null;
+    fechaCita: string;
+    horaCita: string;
+    slotLabel: string;
+    sheetRecorded: boolean;
+    sheetLink: string | null;
+    alreadySentToLead: boolean;
+  } | null => {
+    const mapRow = (row: any) => {
+      if (!row) return null;
+      if (params.todayYmd && row.fechaCita && String(row.fechaCita) < params.todayYmd) {
+        return null;
+      }
+      return {
+        conversationKey: String(row.conversationKey),
+        userId: Number(row.userId),
+        unipileChatId: row.unipileChatId ? String(row.unipileChatId) : null,
+        channel: String(row.channel || "LINKEDIN"),
+        leadName: String(row.leadName || ""),
+        leadEmail: row.leadEmail ? String(row.leadEmail) : null,
+        eventId: String(row.eventId),
+        eventTitle: String(row.eventTitle || "Reunión Silvania"),
+        eventLink: String(row.eventLink || ""),
+        meetLink: row.meetLink ? String(row.meetLink) : null,
+        fechaCita: String(row.fechaCita || ""),
+        horaCita: String(row.horaCita || ""),
+        slotLabel: String(row.slotLabel || `${row.fechaCita} ${row.horaCita}`),
+        sheetRecorded: Boolean(row.sheetRecorded),
+        sheetLink: row.sheetLink ? String(row.sheetLink) : null,
+        alreadySentToLead: Boolean(row.alreadySentToLead),
+      };
+    };
+
+    try {
+      if (params.conversationKey) {
+        const byKey = mapRow(
+          db.prepare("SELECT * FROM setter_booked_chats WHERE conversationKey = ? ORDER BY updatedAt DESC LIMIT 1").get(params.conversationKey)
+        );
+        if (byKey) return byKey;
+      }
+      if (params.unipileChatId && !params.unipileChatId.startsWith("sim_")) {
+        const byChat = mapRow(
+          db.prepare("SELECT * FROM setter_booked_chats WHERE userId = ? AND unipileChatId = ? ORDER BY updatedAt DESC LIMIT 1").get(
+            params.userId,
+            params.unipileChatId
+          )
+        );
+        if (byChat) return byChat;
+      }
+      const cleanEmail = String(params.leadEmail || "").trim().toLowerCase();
+      if (cleanEmail && cleanEmail.includes("@")) {
+        const byEmail = mapRow(
+          db.prepare("SELECT * FROM setter_booked_chats WHERE userId = ? AND LOWER(leadEmail) = ? ORDER BY updatedAt DESC LIMIT 1").get(
+            params.userId,
+            cleanEmail
+          )
+        );
+        if (byEmail) return byEmail;
+      }
+      const cleanName = String(params.leadName || "").trim().toLowerCase();
+      if (cleanName && cleanName.length >= 4 && cleanName !== "contacto" && cleanName !== "prospecto web") {
+        const byName = mapRow(
+          db.prepare("SELECT * FROM setter_booked_chats WHERE userId = ? AND LOWER(leadName) = ? ORDER BY updatedAt DESC LIMIT 1").get(
+            params.userId,
+            cleanName
+          )
+        );
+        if (byName) return byName;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  },
+
+  deleteSetterBooking: (conversationKey: string): void => {
+    if (!conversationKey) return;
+    try {
+      db.prepare("DELETE FROM setter_booked_chats WHERE conversationKey = ?").run(conversationKey);
     } catch {}
   },
 

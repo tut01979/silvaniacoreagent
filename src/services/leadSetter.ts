@@ -1,12 +1,17 @@
 import { InlineKeyboard } from "grammy";
+import { google } from "googleapis";
 import { llmService } from "./llm.js";
 import {
+  appendCalendarAuthUser,
+  buildCalendarDayUrl,
+  buildCanonicalCalendarLink,
   calendarCreateStructured,
   calendarFindFreeSlots,
   isCalendarSlotFree,
   type FindFreeSlotsOptions,
   type FreeSlotOption,
 } from "../tools/calendar.js";
+import { getGoogleAuthForUser } from "../tools/googleAuth.js";
 import {
   addDaysToYmd,
   getMadridOffsetStrForYmd,
@@ -454,8 +459,42 @@ function formatSetterSlotLabel(startMs: number, hm: string): string {
   return `${dayLabel} a las ${hm}`;
 }
 
+function normalizeHourWithMeridiem(rawHour: number, meridiemRaw?: string): number | null {
+  if (!Number.isFinite(rawHour) || rawHour < 0 || rawHour > 23) return null;
+  const meridiem = String(meridiemRaw || "").trim().toLowerCase();
+  let hour = rawHour;
+  if (meridiem === "pm" && hour >= 1 && hour <= 11) {
+    hour += 12;
+  } else if (meridiem === "am" && hour === 12) {
+    hour = 0;
+  }
+  return hour >= 0 && hour <= 23 ? hour : null;
+}
+
+export function extractMentionedHoursInText(rawText: string): string[] {
+  const norm = normalizeAccents(rawText);
+  if (!norm) return [];
+  const hours: string[] = [];
+  const seen = new Set<string>();
+  const re =
+    /\b(?:(?:a\s+las?|a\s+tus|sobre\s+las?|hacia\s+las?|alas|sobre|desde\s+las?|hasta\s+las?)\s*(\d{1,2})(?:[:.](\d{2}))?(?:\s*(am|pm|h|hs|hrs))?|(\d{1,2}):(\d{2})(?:\s*(am|pm|h|hs|hrs))?|(\d{1,2})\s*(am|pm|h|hs|hrs))\b/gi;
+  for (const m of norm.matchAll(re)) {
+    const rawH = Number(m[1] ?? m[4] ?? m[7]);
+    const rawMin = Number(m[2] ?? m[5] ?? "0");
+    const mer = m[3] ?? m[6] ?? m[8];
+    const hour = normalizeHourWithMeridiem(rawH, mer);
+    if (hour === null || !Number.isFinite(rawMin) || rawMin < 0 || rawMin > 59) continue;
+    const hm = `${String(hour).padStart(2, "0")}:${String(rawMin).padStart(2, "0")}`;
+    if (!seen.has(hm)) {
+      seen.add(hm);
+      hours.push(hm);
+    }
+  }
+  return hours;
+}
+
 /**
- * Extrae menciones concretas de día + hora en español (p. ej. "lunes, 14 dic a las 18:00" o "martes a las 16:30")
+ * Extrae menciones concretas de día + hora en español (p. ej. "lunes, 14 dic a las 18:00", "el lunes 14 a tus 16 pm" o "martes a las 16:30")
  * normalizadas a ISO real en Europe/Madrid.
  */
 export function extractExplicitMadridSlotsFromText(
@@ -467,7 +506,7 @@ export function extractExplicitMadridSlotsFromText(
 
   const today = getMadridYmdParts(now);
   const re =
-    /\b(hoy|pasado\s+manana|manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo)(?:,?\s*(\d{1,2})(?:\s+(?:de\s+)?[a-z]{3,10}\.?)?)?\s+(?:(?:a\s+las|sobre\s+las|hacia\s+las)\s+(\d{1,2})(?:[:.](\d{2}))?|(\d{1,2}):(\d{2}))\b/gi;
+    /\b(hoy|pasado\s+manana|manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo)(?:,?\s*(\d{1,2})(?:\s+(?:de\s+)?[a-z]{3,10}\.?)?)?\s+(?:(?:a\s+las?|a\s+tus|sobre\s+las?|hacia\s+las?|alas)\s+(\d{1,2})(?:[:.](\d{2}))?(?:\s*(am|pm|h|hs|hrs))?|(\d{1,2}):(\d{2})(?:\s*(am|pm|h|hs|hrs))?|(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|h|hs|hrs))\b/gi;
 
   const found: Array<{ start: string; label: string; weekdayWord: string; hm: string }> = [];
   const seen = new Set<string>();
@@ -476,11 +515,12 @@ export function extractExplicitMadridSlotsFromText(
   for (const m of matches) {
     const dayToken = String(m[1] || "").replace(/\s+/g, " ").trim();
     const explicitDayNum = m[2] ? Number(m[2]) : undefined;
-    const rawHour = m[3] ?? m[5];
-    const rawMin = m[4] ?? m[6] ?? "00";
-    const hour = Number(rawHour);
-    const min = Number(rawMin);
-    if (!Number.isFinite(hour) || !Number.isFinite(min) || hour < 0 || hour > 23 || min < 0 || min > 59) {
+    const rawHour = Number(m[3] ?? m[6] ?? m[9]);
+    const rawMin = Number(m[4] ?? m[7] ?? m[10] ?? "00");
+    const mer = m[5] ?? m[8] ?? m[11];
+    const hour = normalizeHourWithMeridiem(rawHour, mer);
+    const min = rawMin;
+    if (hour === null || !Number.isFinite(min) || min < 0 || min > 59) {
       continue;
     }
     const hm = `${String(hour).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
@@ -542,7 +582,7 @@ export function detectChosenSlotFromThread(
   slots: { primaryStart: string; primaryLabel: string; secondaryStart: string; secondaryLabel: string },
   now: Date = new Date()
 ): { start: string; label: string } | null {
-  // 1. Si el último mensaje del lead indica explícitamente un día y hora ("el lunes a las 18:00", "martes 15 a las 16:30")
+  // 1. Si el último mensaje del lead indica explícitamente un día y hora ("el lunes a las 18:00", "el lunes 14 a tus 16 pm", "martes 15 a las 16:30")
   const explicitInCurrent = extractExplicitMadridSlotsFromText(messageText, now);
   if (explicitInCurrent.length === 1) {
     return { start: explicitInCurrent[0].start, label: explicitInCurrent[0].label };
@@ -611,19 +651,29 @@ export function detectChosenSlotFromThread(
 
   for (const raw of leadTurnsNewestFirst) {
     const norm = normalizeAccents(raw);
+    const mentionedHours = extractMentionedHoursInText(raw);
+    const matchesHour1 = Boolean(opt1.hour) && (norm.includes(opt1.hour) || mentionedHours.includes(opt1.hour));
+    const matchesHour2 = opt2 !== opt1 && Boolean(opt2.hour) && (norm.includes(opt2.hour) || mentionedHours.includes(opt2.hour));
+    const conflictsHour1 = mentionedHours.length > 0 && !matchesHour1;
+    const conflictsHour2 = mentionedHours.length > 0 && !matchesHour2;
+
     const sameDay = Boolean(opt1.dayWord && opt2.dayWord && opt1.dayWord === opt2.dayWord);
     const match1 =
-      (!sameDay && Boolean(opt1.dayWord) && norm.includes(opt1.dayWord)) ||
-      (Boolean(opt1.hour) && norm.includes(opt1.hour)) ||
-      /\b(primer[oa]?|opci[oó]n 1)\b/i.test(norm);
+      (!sameDay && !conflictsHour1 && Boolean(opt1.dayWord) && norm.includes(opt1.dayWord)) ||
+      matchesHour1 ||
+      (!conflictsHour1 && /\b(primer[oa]?|opci[oó]n 1)\b/i.test(norm));
     const match2 =
       opt2 !== opt1 &&
-      ((!sameDay && Boolean(opt2.dayWord) && norm.includes(opt2.dayWord)) ||
-        (Boolean(opt2.hour) && norm.includes(opt2.hour)) ||
-        /\b(segund[oa]?|opci[oó]n 2)\b/i.test(norm));
+      ((!sameDay && !conflictsHour2 && Boolean(opt2.dayWord) && norm.includes(opt2.dayWord)) ||
+        matchesHour2 ||
+        (!conflictsHour2 && /\b(segund[oa]?|opci[oó]n 2)\b/i.test(norm)));
 
     if (match1 && !match2) return { start: opt1.start, label: opt1.label };
     if (match2 && !match1) return { start: opt2.start, label: opt2.label };
+    if (mentionedHours.length > 0 && !matchesHour1 && !matchesHour2) {
+      // El lead indicó otra hora distinta en su turno más reciente; no mapear por error a un slot con distinta hora de turnos antiguos
+      return null;
+    }
   }
   return null;
 }
@@ -692,6 +742,221 @@ function buildBookedConfirmationReply(firstName: string, booking: SetterBookingR
   return `¡Perfecto, ${firstName}! Ya tienes tu cita reservada para el ${booking.slotLabel}.${emailNote}${linkPart} ¡Nos vemos pronto!`;
 }
 
+export function buildAlreadyBookedFollowupReply(
+  firstName: string,
+  messageText: string,
+  priorHistory: Array<{ sender: "me" | "lead"; text: string }>,
+  booking: SetterBookingRecord
+): string {
+  const bookedHm = (booking.horaCita || "").slice(0, 5);
+  const mentionedHours = extractMentionedHoursInText(messageText);
+  const conflictingHour = mentionedHours.find((h) => h !== bookedHm);
+  const asksToReschedule = /\b(cambi\w*|mov\w*|reprogram\w*|otra\s+hora|otro\s+d[ií]a|no\s+puedo|aplaz\w*)\b/i.test(
+    normalizeAccents(messageText)
+  );
+
+  if (conflictingHour || asksToReschedule) {
+    const meetHint = booking.meetLink ? ` (${booking.meetLink})` : "";
+    const diffText = conflictingHour ? `mencionas las ${conflictingHour}, aunque ` : "";
+    return (
+      `¡Gracias, ${firstName}! Te confirmo que ${diffText}en nuestra agenda la cita figura reservada para el ${booking.slotLabel}${meetHint}. ` +
+      `¿Prefieres mantener el ${booking.slotLabel} o prefieres que la ajustemos a otro horario?`
+    );
+  }
+
+  const alreadySentDetailsInThread = priorHistory.some(
+    (m) =>
+      m.sender === "me" &&
+      (
+        (booking.meetLink && m.text.includes(booking.meetLink)) ||
+        /ya\s+tienes\s+tu\s+cita\s+reservada|invitaci[oó]n\s+oficial/i.test(normalizeAccents(m.text))
+      )
+  );
+
+  if (alreadySentDetailsInThread) {
+    return `¡Perfecto, ${firstName}! Queda todo confirmado para el ${booking.slotLabel}. ¡Nos vemos entonces!`;
+  }
+
+  const meetPart = booking.meetLink ? ` (${booking.meetLink})` : "";
+  return `¡Genial, ${firstName}! Te confirmo que ya tienes reservada la cita en agenda para el ${booking.slotLabel}${meetPart}. ¡Nos vemos entonces!`;
+}
+
+function doesCalendarEventMatchLead(
+  ev: any,
+  opts: { leadEmail?: string; leadName?: string }
+): boolean {
+  if (!ev || ev.status === "cancelled") return false;
+  const cleanEmail = String(opts.leadEmail || "").trim().toLowerCase();
+  if (cleanEmail && cleanEmail.includes("@")) {
+    const attendees: any[] = Array.isArray(ev.attendees) ? ev.attendees : [];
+    if (attendees.some((a) => String(a?.email || "").trim().toLowerCase() === cleanEmail)) {
+      return true;
+    }
+  }
+
+  const normName = normalizeAccents(opts.leadName || "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!normName || normName.length < 5 || /^(contacto(?:\s+whatsapp)?|prospecto(?:\s+web)?)$/i.test(normName)) {
+    return false;
+  }
+  const summaryNorm = normalizeAccents(String(ev.summary || ""));
+  const descNorm = normalizeAccents(String(ev.description || ""));
+  const haystack = `${summaryNorm} ${descNorm}`;
+  const escaped = normName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const wholeNameRegex = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, "i");
+  if (!wholeNameRegex.test(haystack)) return false;
+
+  const isSetterOrSilvaniaEvent =
+    /\b(silvania|acceso\s+anticipado|reuni[oó]n|demo|cita|leoncio|setter)\b/i.test(summaryNorm) ||
+    /\b(setter|participante:|observaciones:|acceso\s+anticipado)\b/i.test(descNorm);
+  return isSetterOrSilvaniaEvent;
+}
+
+export async function findExistingAppointmentForLead(
+  ownerUserId: number,
+  opts: {
+    cleanChatId?: string;
+    convKey?: string;
+    channel?: string;
+    leadName?: string;
+    leadEmail?: string;
+    calendarClientOverride?: FindFreeSlotsOptions["calendarClientOverride"];
+    eventsOverride?: any[];
+    now?: Date;
+  }
+): Promise<SetterBookingRecord | undefined> {
+  const now = opts.now || new Date();
+  const todayYmd = getMadridYmdParts(now).ymd;
+
+  // 1. Memoria en proceso
+  if (opts.cleanChatId) {
+    const mem = bookedLeadChats.get(opts.cleanChatId);
+    if (mem?.ok && (!mem.fechaCita || mem.fechaCita >= todayYmd)) {
+      return mem;
+    }
+  }
+
+  // 2. Persistencia SQLite (sobrevive reinicios de contenedor y comparte entre canales)
+  const stored = dbService.getSetterBookingByIdentity({
+    userId: ownerUserId,
+    conversationKey: opts.convKey,
+    unipileChatId: opts.cleanChatId,
+    leadEmail: opts.leadEmail,
+    leadName: opts.leadName,
+    todayYmd,
+  });
+  if (stored) {
+    const rec: SetterBookingRecord = {
+      ok: true,
+      eventId: stored.eventId,
+      eventTitle: stored.eventTitle,
+      eventLink: buildCanonicalCalendarLink(stored.eventId, stored.eventLink),
+      meetLink: stored.meetLink || undefined,
+      sheetRecorded: stored.sheetRecorded,
+      sheetLink: stored.sheetLink || undefined,
+      fechaCita: stored.fechaCita,
+      horaCita: stored.horaCita,
+      slotLabel: stored.slotLabel,
+      leadEmail: stored.leadEmail || undefined,
+      alreadySentToLead: stored.alreadySentToLead,
+    };
+    if (opts.cleanChatId) bookedLeadChats.set(opts.cleanChatId, rec);
+    return rec;
+  }
+
+  // 3. Consulta directa a eventos próximos de Google Calendar (detecta reservas manuales hechas fuera del Setter)
+  try {
+    let events: any[] | null = Array.isArray(opts.eventsOverride) ? opts.eventsOverride : null;
+    if (!events) {
+      let cal = opts.calendarClientOverride;
+      if (!cal) {
+        const auth = await getGoogleAuthForUser(ownerUserId).catch(() => null);
+        if (auth) cal = google.calendar({ version: "v3", auth }) as any;
+      }
+      if (cal?.events?.list) {
+        const timeMin = new Date(now.getTime() - 2 * 3600_000).toISOString();
+        const timeMax = new Date(now.getTime() + 21 * 86400_000).toISOString();
+        const resp = await cal.events.list({
+          calendarId: "primary",
+          timeMin,
+          timeMax,
+          timeZone: "Europe/Madrid",
+          singleEvents: true,
+          orderBy: "startTime",
+          maxResults: 50,
+        });
+        events = resp?.data?.items || [];
+      }
+    }
+
+    if (events && events.length > 0) {
+      const matched = events.find((ev) =>
+        doesCalendarEventMatchLead(ev, { leadEmail: opts.leadEmail, leadName: opts.leadName })
+      );
+      if (matched) {
+        const startRaw = matched.start?.dateTime || matched.start?.date;
+        if (startRaw) {
+          const { fechaCita, horaCita } = computeMadridSlotIsoRange(startRaw, 30);
+          const startMs = Date.parse(startRaw);
+          const slotLabel = Number.isFinite(startMs)
+            ? formatSetterSlotLabel(startMs, horaCita)
+            : `${fechaCita} ${horaCita}`;
+          const videoEntry = matched.conferenceData?.entryPoints?.find((ep: any) => ep.entryPointType === "video")?.uri;
+          const meetLink = String(matched.hangoutLink || videoEntry || "").trim() || undefined;
+          const eventTitle = String(matched.summary || "Reunión agendada").trim();
+          const eventId = String(matched.id || "");
+          const eventLink = buildCanonicalCalendarLink(eventId, matched.htmlLink || undefined);
+          const attendeeEmail =
+            opts.leadEmail ||
+            (Array.isArray(matched.attendees)
+              ? String(matched.attendees.find((a: any) => a?.email && !a?.self)?.email || "").trim()
+              : "") ||
+            undefined;
+
+          const rec: SetterBookingRecord = {
+            ok: true,
+            eventId,
+            eventTitle,
+            eventLink,
+            meetLink,
+            sheetRecorded: false,
+            fechaCita,
+            horaCita,
+            slotLabel,
+            leadEmail: attendeeEmail,
+          };
+
+          if (opts.cleanChatId) bookedLeadChats.set(opts.cleanChatId, rec);
+          if (opts.convKey && eventId) {
+            dbService.upsertSetterBooking({
+              conversationKey: opts.convKey,
+              userId: ownerUserId,
+              unipileChatId: opts.cleanChatId,
+              channel: opts.channel || "LINKEDIN",
+              leadName: opts.leadName || eventTitle,
+              leadEmail: attendeeEmail,
+              eventId,
+              eventTitle,
+              eventLink,
+              meetLink,
+              fechaCita,
+              horaCita,
+              slotLabel,
+            });
+          }
+          return rec;
+        }
+      }
+    }
+  } catch (calLookupErr: any) {
+    console.warn("⚠️ [SetterLookup] No se pudo verificar citas previas en Calendar:", calLookupErr?.message || calLookupErr);
+  }
+
+  return undefined;
+}
+
 async function notifyAdminSetterBooking(
   bot: any,
   adminId: number,
@@ -700,6 +965,9 @@ async function notifyAdminSetterBooking(
   opts?: { sendLeadMeetButton?: boolean }
 ): Promise<void> {
   if (!bot?.api?.sendMessage) return;
+  const ownerEmail = await dbService.getUserEmail(adminId).catch(() => null);
+  const ownerEventLink = appendCalendarAuthUser(booking.eventLink, ownerEmail);
+  const mobileDayLink = buildCalendarDayUrl(booking.fechaCita, ownerEmail);
   const meetLine = booking.meetLink ? `\n📹 **Google Meet:** [Google Meet](${booking.meetLink})` : "";
   const sheetLine = booking.sheetRecorded && booking.sheetLink
     ? `\n📊 **Sheet Leads:** [Leads y Citas Agendadas](${booking.sheetLink})`
@@ -716,7 +984,8 @@ async function notifyAdminSetterBooking(
     `👤 **Lead:** ${reply.leadName}\n` +
     `📧 **Email:** ${emailDisplay}\n` +
     `📅 **Fecha:** ${booking.slotLabel || `${booking.fechaCita} ${booking.horaCita}`}\n` +
-    `🔗 **Evento Calendar:** [${booking.eventTitle}](${booking.eventLink})` +
+    `🔗 **Evento Calendar:** [${booking.eventTitle}](${ownerEventLink})\n` +
+    `📱 **Vista móvil (día):** [Abrir día en Calendar](${mobileDayLink})` +
     `${meetLine}` +
     `${sheetLine}\n` +
     `🆔 **ID Evento:** \`${booking.eventId}\``;
@@ -1208,6 +1477,28 @@ export const leadSetter = {
       if (cleanChatId) {
         bookedLeadChats.set(cleanChatId, record);
       }
+      const convKeyPersist = buildSetterConversationKey(
+        reply.channel,
+        cleanChatId || reply.unipileChatId,
+        reply.leadProfileUrl || reply.leadName
+      );
+      dbService.upsertSetterBooking({
+        conversationKey: convKeyPersist,
+        userId: ownerUserId,
+        unipileChatId: cleanChatId || undefined,
+        channel: channelUpper,
+        leadName: reply.leadName,
+        leadEmail: leadEmail || undefined,
+        eventId: calRes.eventId,
+        eventTitle: calRes.eventTitle,
+        eventLink: calRes.eventLink,
+        meetLink: calRes.meetLink,
+        fechaCita: slotTimes.fechaCita,
+        horaCita: slotTimes.horaCita,
+        slotLabel,
+        sheetRecorded,
+        sheetLink,
+      });
 
       // Actualizar también el CRM de Leads (LinkedIn / WhatsApp) a `demo_agendada`
       await syncSetterLeadToCrm(ownerUserId, reply, {
@@ -1275,7 +1566,12 @@ export const leadSetter = {
 
     if (extra?.alreadyBooked?.ok) {
       const first = leadName.split(" ")[0] || leadName;
-      return buildBookedConfirmationReply(first === "Contacto" ? "qué tal" : first, extra.alreadyBooked);
+      return buildAlreadyBookedFollowupReply(
+        first === "Contacto" ? "qué tal" : first,
+        messageText,
+        priorHistory,
+        extra.alreadyBooked
+      );
     }
 
     if (extra?.spokenEmailNeedsText) {
@@ -1542,11 +1838,13 @@ export const leadSetter = {
     pilotAgentId?: string;
     inboundWasAudio?: boolean;
     channel?: string;
+    calendarClientOverride?: FindFreeSlotsOptions["calendarClientOverride"];
+    eventsOverride?: any[];
   }): Promise<PendingLeadReply> {
     const id = `lr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const slots = await this.getSuggestedCalendarSlots(opts.chatId);
     const threadHistory = opts.unipileChatId
-      ? await unipileService.getChatMessages(opts.unipileChatId, 10)
+      ? await unipileService.getChatMessages(opts.unipileChatId, 25)
       : [];
     const priorHistory = cleanPriorHistory(threadHistory, opts.messageText);
     const setterProfile = await agentProfilesService.ensureSetterStructure(opts.chatId, false);
@@ -1573,7 +1871,20 @@ export const leadSetter = {
     );
     const chosenSlot = detectChosenSlotFromThread(opts.messageText, priorHistory, slots);
 
-    const alreadyBooked = cleanChatId ? bookedLeadChats.get(cleanChatId) : undefined;
+    const convKey = buildSetterConversationKey(
+      opts.channel,
+      cleanChatId || opts.unipileChatId,
+      opts.leadProfileUrl || effectiveName
+    );
+    const alreadyBooked = await findExistingAppointmentForLead(opts.chatId, {
+      cleanChatId,
+      convKey,
+      channel: opts.channel,
+      leadName: effectiveName,
+      leadEmail: leadEmail || undefined,
+      calendarClientOverride: opts.calendarClientOverride,
+      eventsOverride: opts.eventsOverride,
+    });
 
     const askedEmailBefore = didAssistantAskForEmail(priorHistory);
     const mentionedSlotsBefore = didAssistantMentionSlots(priorHistory);
@@ -1683,8 +1994,10 @@ export const leadSetter = {
 
     const isWa = (reply.channel || "").toUpperCase() === "WHATSAPP";
     const keyboard = new InlineKeyboard()
-      .text(hasUnipile ? (isWa && reply.inboundWasAudio ? "✅ Aprobar (Texto + Voz)" : "✅ Aprobar y Enviar") : "✅ Aprobar Respuesta", `setter_app_${reply.id}`)
-      .text("📅 Enviar + Agendar Cita", `setter_appmeet_${reply.id}`);
+      .text(hasUnipile ? (isWa && reply.inboundWasAudio ? "✅ Aprobar (Texto + Voz)" : "✅ Aprobar y Enviar") : "✅ Aprobar Respuesta", `setter_app_${reply.id}`);
+    if (!reply.bookedRecord?.ok) {
+      keyboard.text("📅 Enviar + Agendar Cita", `setter_appmeet_${reply.id}`);
+    }
     if (hasUnipile && isWa && reply.inboundWasAudio) {
       keyboard.row().text("📝 Enviar Solo Texto", `setter_app_txt_${reply.id}`);
     }
@@ -1708,11 +2021,21 @@ export const leadSetter = {
       ? `⚠️ *Modo Autónomo activo, pero falló el envío/agenda automática:* \`${autoFailureReason}\`\n_(Te la dejo en espera HITL para reintentar.)_\n\n`
       : "";
 
-    const slotPreview = reply.readyToBook && reply.selectedSlotLabel
-      ? `📅 *Cita lista para confirmar al aprobar:* ${reply.selectedSlotLabel}${reply.leadEmail ? ` (${reply.leadEmail})` : ""}`
-      : reply.proposedSlotLabel
-        ? `📅 *Hueco Calendar listo:* ${reply.selectedSlotLabel || reply.proposedSlotLabel}`
-        : "";
+    let slotPreview = "";
+    if (reply.bookedRecord?.ok) {
+      const ownerEmail = await dbService.getUserEmail(chatId).catch(() => null);
+      const ownerEventLink = appendCalendarAuthUser(reply.bookedRecord.eventLink, ownerEmail);
+      const mobileDayLink = buildCalendarDayUrl(reply.bookedRecord.fechaCita, ownerEmail);
+      slotPreview =
+        `📅 *Cita YA existente en Calendar:* ${reply.bookedRecord.slotLabel}${reply.bookedRecord.leadEmail ? ` (${reply.bookedRecord.leadEmail})` : ""}\n` +
+        `🔗 [${reply.bookedRecord.eventTitle}](${ownerEventLink}) · 📱 [Agenda móvil](${mobileDayLink})` +
+        (reply.bookedRecord.meetLink ? `\n📹 [Google Meet](${reply.bookedRecord.meetLink})` : "") +
+        `\n🛡️ _Lead ya agendado: respuesta retenida en HITL para que apruebes o descartes sin re-agendar._`;
+    } else if (reply.readyToBook && reply.selectedSlotLabel) {
+      slotPreview = `📅 *Cita lista para confirmar al aprobar:* ${reply.selectedSlotLabel}${reply.leadEmail ? ` (${reply.leadEmail})` : ""}`;
+    } else if (reply.proposedSlotLabel) {
+      slotPreview = `📅 *Hueco Calendar listo:* ${reply.selectedSlotLabel || reply.proposedSlotLabel}`;
+    }
 
     const msgLinePrefix = reply.inboundWasAudio ? `🎙️ *Nota de voz (transcrita):*` : `💬`;
     const message =
@@ -2015,6 +2338,26 @@ export const leadSetter = {
 
       if (sendRes.ok) {
         item.bookedRecord.alreadySentToLead = true;
+        const cleanCid = item.unipileChatId && !item.unipileChatId.startsWith("sim_") ? item.unipileChatId : "";
+        const cKey = buildSetterConversationKey(item.channel, cleanCid || item.unipileChatId, item.leadProfileUrl || item.leadName);
+        dbService.upsertSetterBooking({
+          conversationKey: cKey,
+          userId: ctx.from?.id || item.chatId || 0,
+          unipileChatId: cleanCid || undefined,
+          channel: String(item.channel || "LINKEDIN").toUpperCase(),
+          leadName: item.leadName,
+          leadEmail: item.bookedRecord.leadEmail,
+          eventId: item.bookedRecord.eventId,
+          eventTitle: item.bookedRecord.eventTitle,
+          eventLink: item.bookedRecord.eventLink,
+          meetLink: item.bookedRecord.meetLink,
+          fechaCita: item.bookedRecord.fechaCita,
+          horaCita: item.bookedRecord.horaCita,
+          slotLabel: item.bookedRecord.slotLabel,
+          sheetRecorded: item.bookedRecord.sheetRecorded,
+          sheetLink: item.bookedRecord.sheetLink,
+          alreadySentToLead: true,
+        });
         await ctx.reply(
           `✅ Mensaje de confirmación y enlace de Google Meet enviado a *${item.leadName}* (${item.channel || "LINKEDIN"}):\n_"${confirmMsg}"_`,
           { parse_mode: "Markdown" }
@@ -2244,6 +2587,14 @@ export const leadSetter = {
         `📤 *Acción:* ${sendInfo}\n` +
         `🛡️ Hilo automático frenado (no se enviará ningún mensaje autónomo más).${crmSync.line}`
       );
+      return;
+    }
+
+    // 0C. Protección para leads con cita YA reservada/confirmada:
+    // No enviar respuestas repetitivas ni crear segundas citas autónomamente sin consultar al dueño en HITL.
+    if (reply.bookedRecord?.ok) {
+      clearPendingLinkedInReplyTimer(convKey);
+      await this.sendApprovalAlert(bot, chatId, reply);
       return;
     }
 

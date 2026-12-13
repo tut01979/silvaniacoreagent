@@ -1,5 +1,6 @@
 import { google } from "googleapis";
 import { getGoogleAuthForUser } from "./googleAuth.js";
+import { dbService } from "../database/db.js";
 import { formatEventLink } from "../services/linkFormatter.js";
 import { addDaysToYmd, buildMadridBoundaryDate, computeCalendarListWindows, getMadridYmdParts } from "./calendarDates.js";
 
@@ -7,30 +8,67 @@ export { addDaysToYmd, buildMadridBoundaryDate, computeCalendarListWindows, getM
 
 const SEP = "\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━";
 
-function safeCalendarLink(link?: string): string | undefined {
-  if (!link || typeof link !== "string") return undefined;
-  if (link.length > 500) return undefined;
+function extractEmailFromCalendarEid(urlOrEid?: string): string | undefined {
+  if (!urlOrEid) return undefined;
+  try {
+    const eidMatch = String(urlOrEid).match(/[?&]eid=([^&]+)/i);
+    const rawEid = decodeURIComponent(eidMatch?.[1] || urlOrEid).trim();
+    if (!rawEid || rawEid.includes(" ")) return undefined;
+    const decoded = Buffer.from(rawEid, "base64").toString("utf8");
+    const emailMatch = decoded.match(/\s([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})$/);
+    return emailMatch?.[1];
+  } catch {
+    return undefined;
+  }
+}
 
-  // Solo aceptar dominios legítimos de Google Calendar
-  if (!link.startsWith("https://www.google.com/calendar/") && !link.startsWith("https://calendar.google.com/")) {
+export function normalizeCalendarEventUrl(link?: string): string | undefined {
+  if (!link || typeof link !== "string") return undefined;
+  const trimmed = link.trim();
+  if (trimmed.length > 500) return undefined;
+
+  if (!trimmed.startsWith("https://www.google.com/calendar/") && !trimmed.startsWith("https://calendar.google.com/")) {
     return undefined;
   }
 
-  return link;
+  // Normalizar www.google.com/calendar/ -> calendar.google.com/calendar/ para soportar App Links (Android) y Universal Links (iOS)
+  return trimmed.replace(/^https:\/\/www\.google\.com\/calendar\//i, "https://calendar.google.com/calendar/");
 }
 
-function buildCanonicalCalendarLink(eventId?: string, htmlLink?: string): string {
-  const verified = safeCalendarLink(htmlLink);
+export function appendCalendarAuthUser(link: string, ownerEmail?: string | null): string {
+  const normalized = normalizeCalendarEventUrl(link) || link;
+  const cleanEmail = String(ownerEmail || extractEmailFromCalendarEid(normalized) || "").trim();
+  if (!normalized || !cleanEmail || !cleanEmail.includes("@")) return normalized;
+  if (/[?&]authuser=/i.test(normalized)) return normalized;
+  const sep = normalized.includes("?") ? "&" : "?";
+  return `${normalized}${sep}authuser=${encodeURIComponent(cleanEmail)}`;
+}
+
+export function buildCalendarDayUrl(rawIsoDate?: string | null, ownerEmail?: string | null): string {
+  if (!rawIsoDate) {
+    return appendCalendarAuthUser("https://calendar.google.com/calendar/r", ownerEmail);
+  }
+  const ymd = getMadridYmdParts(new Date(rawIsoDate)).ymd || "";
+  const m = ymd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const base = m
+    ? `https://calendar.google.com/calendar/r/day/${m[1]}/${m[2]}/${m[3]}`
+    : "https://calendar.google.com/calendar/r";
+  return appendCalendarAuthUser(base, ownerEmail);
+}
+
+export function buildCanonicalCalendarLink(eventId?: string, htmlLink?: string, ownerEmail?: string | null): string {
+  const verified = normalizeCalendarEventUrl(htmlLink);
   if (verified) return verified;
   if (eventId) {
     try {
-      const eid = Buffer.from(`${eventId} primary`).toString("base64").replace(/=/g, "");
-      return `https://www.google.com/calendar/event?eid=${eid}`;
+      const acct = String(ownerEmail || "primary").trim() || "primary";
+      const eid = Buffer.from(`${eventId} ${acct}`).toString("base64").replace(/=/g, "");
+      return `https://calendar.google.com/calendar/event?eid=${eid}`;
     } catch {
-      return `https://calendar.google.com/calendar/u/0/r/eventedit/${eventId}`;
+      return `https://calendar.google.com/calendar/r/eventedit/${eventId}`;
     }
   }
-  return "https://calendar.google.com/calendar/u/0/";
+  return "https://calendar.google.com/calendar/r";
 }
 
 function parseAttendeesList(attendees?: string[] | string): { email: string }[] {
@@ -64,10 +102,11 @@ function extractMeetLinkFromEvent(ev: any): string {
   return String(ev?.hangoutLink || videoUri || "").trim();
 }
 
-function formatCalendarEvents(items: any[]): string {
+function formatCalendarEvents(items: any[], ownerEmail?: string | null): string {
   if (!items || items.length === 0) return "📅 No hay eventos próximos.";
 
-  let out = `📅 **Agenda de Silvania** (${items.length} eventos)\n${SEP}\n\n`;
+  const agendaDayUrl = buildCalendarDayUrl(items[0]?.start?.dateTime || items[0]?.start?.date, ownerEmail);
+  let out = `📅 **Agenda de Silvania** (${items.length} eventos · 📱 [Abrir agenda en móvil](${agendaDayUrl}))\n${SEP}\n\n`;
   for (const e of items) {
     if (!e) continue;
     const title = e.summary || "(sin título)";
@@ -75,7 +114,8 @@ function formatCalendarEvents(items: any[]): string {
     const end   = e.end?.dateTime || e.end?.date || "";
     const location = e.location || "";
     const id    = e.id || "";
-    const link  = buildCanonicalCalendarLink(id, e.htmlLink || undefined);
+    const rawLink = buildCanonicalCalendarLink(id, e.htmlLink || undefined, ownerEmail);
+    const link  = appendCalendarAuthUser(rawLink, ownerEmail);
     const meetLink = extractMeetLinkFromEvent(e);
     
     let timeStr = "";
@@ -126,9 +166,10 @@ export const calendarList = async (userId: number, daysAhead = 7, startDate?: st
       maxResults: 100,
     });
 
+    const ownerEmail = await dbService.getUserEmail(userId).catch(() => null);
     const initialItems = response.data.items || [];
     if (initialItems.length > 0) {
-      return formatCalendarEvents(initialItems);
+      return formatCalendarEvents(initialItems, ownerEmail);
     }
 
     // Reintento automático ampliado en Europe/Madrid: semana actual (lunes-domingo) + próximos 14 días
@@ -147,7 +188,7 @@ export const calendarList = async (userId: number, daysAhead = 7, startDate?: st
       return (
         `ℹ️ En la ventana inicial (${windows.initial.minYmd} a ${windows.initial.maxYmd}, Europe/Madrid) no aparecieron eventos; ` +
         `ampliando automáticamente a la semana actual y próximos 14 días (${windows.expanded.minYmd} a ${windows.expanded.maxYmd}):\n\n` +
-        formatCalendarEvents(expandedItems)
+        formatCalendarEvents(expandedItems, ownerEmail)
       );
     }
 
@@ -234,9 +275,12 @@ export const calendarCreateStructured = async (
       timeZone: "Europe/Madrid", weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit"
     });
 
+    const ownerEmail = await dbService.getUserEmail(userId).catch(() => null);
     const eventTitle = (eventData.summary || summary || "Evento").replace(/[\[\]\r\n]+/g, " ").trim();
-    const realLink = buildCanonicalCalendarLink(eventId, eventData.htmlLink || undefined);
-    const fullMarkdown = `[${eventTitle}](${realLink})`;
+    const realLink = buildCanonicalCalendarLink(eventId, eventData.htmlLink || undefined, ownerEmail);
+    const ownerEventLink = appendCalendarAuthUser(realLink, ownerEmail);
+    const dayMobileLink = buildCalendarDayUrl(realStartIso, ownerEmail);
+    const fullMarkdown = `[${eventTitle}](${ownerEventLink})`;
     const attendeesStr = hasAttendees
       ? `\n> 👥 **Invitados:** ${attendeeList.map(a => a.email).join(", ")} (notificación de invitación enviada por email)`
       : "";
@@ -253,7 +297,8 @@ export const calendarCreateStructured = async (
       `> 📍 **Lugar:** ${eventData.location || "Google Meet"}` +
       `${meetStr}` +
       `${attendeesStr}\n` +
-      `> 🔗 **Enlace directo:** ${fullMarkdown}\n\n` +
+      `> 🔗 **Enlace directo:** ${fullMarkdown}\n` +
+      `> 📱 **Ver día en móvil:** [Abrir día en Calendar](${dayMobileLink})\n\n` +
       `⚠️ OBLIGATORIO: En tu respuesta al usuario incluye SIEMPRE en una línea el Markdown completo: ${fullMarkdown} (prohibido dejar solo "Abrir" o el título sin URL).`;
 
     return {
@@ -345,14 +390,34 @@ export const calendarUpdate = async (
     const existing = await calendar.events.get({ calendarId: "primary", eventId });
     const eventData = existing.data;
 
+    const normText = (v: any) => String(v ?? "").replace(/\r\n/g, "\n").trim();
+    const parseIsoMs = (iso?: string | null): number | null => {
+      if (!iso) return null;
+      const ms = Date.parse(iso);
+      return Number.isFinite(ms) ? ms : null;
+    };
+    const existingSummary = normText(eventData.summary);
+    const existingDesc = normText(eventData.description);
+    const existingLoc = normText(eventData.location);
+    const existingStartMs = parseIsoMs(eventData.start?.dateTime || eventData.start?.date);
+    const existingEndMs = parseIsoMs(eventData.end?.dateTime || eventData.end?.date);
+
+    const summaryChanged = summary !== undefined && normText(summary) !== existingSummary;
+    const descriptionChanged = description !== undefined && normText(description) !== existingDesc;
+    const locationChanged = location !== undefined && normText(location) !== existingLoc;
+    const startMs = start ? parseIsoMs(start) : null;
+    const startChanged = Boolean(start && (existingStartMs === null || startMs === null || startMs !== existingStartMs));
+    const endMs = end ? parseIsoMs(end) : null;
+    const endChanged = Boolean(end && (existingEndMs === null || endMs === null || endMs !== existingEndMs));
+
     const patchBody: any = {};
-    if (summary !== undefined) patchBody.summary = summary;
-    if (description !== undefined) patchBody.description = description;
-    if (location !== undefined) patchBody.location = location;
-    if (start) {
+    if (summaryChanged) patchBody.summary = summary;
+    if (descriptionChanged) patchBody.description = description;
+    if (locationChanged) patchBody.location = location;
+    if (startChanged && start) {
       patchBody.start = { dateTime: start, timeZone: eventData.start?.timeZone || "Europe/Madrid" };
     }
-    if (end) {
+    if (endChanged && end) {
       patchBody.end = { dateTime: end, timeZone: eventData.end?.timeZone || "Europe/Madrid" };
     }
 
@@ -387,11 +452,11 @@ export const calendarUpdate = async (
     }
 
     const hasOtherChanges =
-      summary !== undefined ||
-      description !== undefined ||
-      location !== undefined ||
-      Boolean(start) ||
-      Boolean(end);
+      summaryChanged ||
+      descriptionChanged ||
+      locationChanged ||
+      startChanged ||
+      endChanged;
     const willNotifyByCalendar = hasOtherChanges || addedEmails.length > 0;
     const effectiveSendUpdates = sendUpdates || (addedEmails.length > 0 ? "all" : "none");
 
@@ -407,12 +472,18 @@ export const calendarUpdate = async (
           ).data
         : eventData;
 
-    const startStr = new Date(updatedEvent.start?.dateTime || updatedEvent.start?.date || "").toLocaleString("es-ES", {
+    const ownerEmail = calendarClientOverride
+      ? extractEmailFromCalendarEid(updatedEvent.htmlLink) || null
+      : await dbService.getUserEmail(userId).catch(() => null);
+    const updatedStartRaw = updatedEvent.start?.dateTime || updatedEvent.start?.date || "";
+    const startStr = new Date(updatedStartRaw).toLocaleString("es-ES", {
       timeZone: "Europe/Madrid", weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit"
     });
 
-    const realLink = buildCanonicalCalendarLink(eventId, updatedEvent.htmlLink || undefined);
-    const linkStr = formatEventLink(updatedEvent.summary || summary || "Evento", realLink);
+    const realLink = buildCanonicalCalendarLink(eventId, updatedEvent.htmlLink || undefined, ownerEmail);
+    const ownerEventLink = appendCalendarAuthUser(realLink, ownerEmail);
+    const dayMobileLink = buildCalendarDayUrl(updatedStartRaw, ownerEmail);
+    const linkStr = formatEventLink(updatedEvent.summary || summary || "Evento", ownerEventLink);
     const meetLink = extractMeetLinkFromEvent(updatedEvent);
     const meetStr = meetLink ? `\n> 📹 **Google Meet:** [Google Meet](${meetLink})` : "";
 
@@ -437,7 +508,8 @@ export const calendarUpdate = async (
            `> 📍 **Lugar:** ${updatedEvent.location || "Google Meet"}` +
            `${meetStr}` +
            `${attendeesStr}\n` +
-           `> 🔗 **Enlace directo:** ${realLink}${honestNote}`;
+           `> 📱 **Ver día en móvil:** [Abrir día en Calendar](${dayMobileLink})\n` +
+           `> 🔗 **Enlace directo:** ${ownerEventLink}${honestNote}`;
   } catch (error: any) {
     return `❌ **Error al actualizar el evento:** ${error.message}`;
   }

@@ -401,18 +401,45 @@ function normalizeContactToken(val?: string): string {
     .replace(/\/+$/, "");
 }
 
+function trimSegmentedNote(text: string, maxLen: number): string {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean || clean.length <= maxLen) return clean;
+  const parts = clean
+    .split(/\s*·\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length > 1) {
+    const kept: string[] = [];
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const candidate = [parts[i], ...kept].join(" · ");
+      if (candidate.length <= maxLen || kept.length === 0) {
+        kept.unshift(parts[i]);
+      } else {
+        break;
+      }
+    }
+    const joined = kept.join(" · ");
+    if (joined.length <= maxLen) return joined;
+    const cut = joined.slice(0, maxLen);
+    const sp = cut.lastIndexOf(" ");
+    return (sp > Math.floor(maxLen * 0.6) ? cut.slice(0, sp) : cut).trim();
+  }
+  const cut = clean.slice(0, maxLen);
+  const sp = cut.lastIndexOf(" ");
+  return (sp > Math.floor(maxLen * 0.6) ? cut.slice(0, sp) : cut).trim();
+}
+
 function mergeNotes(existingNote: string, newNote: string, maxLen: number = 320): string {
   const prev = String(existingNote || "").replace(/\s+/g, " ").trim();
   const next = String(newNote || "").replace(/\s+/g, " ").trim();
-  if (!next) return prev;
-  if (!prev) return next.slice(0, maxLen);
-  if (prev.toLowerCase().includes(next.toLowerCase())) return prev;
-  const combined = `${prev} · ${next}`;
-  return combined.length <= maxLen ? combined : combined.slice(combined.length - maxLen);
+  if (!next) return trimSegmentedNote(prev, maxLen);
+  if (!prev) return trimSegmentedNote(next, maxLen);
+  if (prev.toLowerCase().includes(next.toLowerCase())) return trimSegmentedNote(prev, maxLen);
+  return trimSegmentedNote(`${prev} · ${next}`, maxLen);
 }
 
 const BOT_META_OR_GREETING_RE =
-  /(?:ha\s+contestado\s+tu\s+bot|eres\s+un\s+bot|eres\s+una\s+ia|gusto\s+en\s+saludarte|gracias\s+por\s+conectar\b)/i;
+  /(?:ha\s+contestado\s+tu\s+bot|eres\s+un\s+bot|eres\s+una\s+ia|gusto\s+en\s+saludarte|gracias\s+por\s+conectar\b|perfecto\s+confirmad[oa]|evento\s+confirmado|un\s+abrazo(?:\s+digital)?)/i;
 
 function mergeObservaciones(existingObs: string, newObs: string): string {
   const cleanPrev = String(existingObs || "")
@@ -422,7 +449,7 @@ function mergeObservaciones(existingObs: string, newObs: string): string {
     .join(" · ");
   const cleanNext = String(newObs || "").replace(/\s+/g, " ").trim();
   if (!cleanNext || BOT_META_OR_GREETING_RE.test(cleanNext)) {
-    return cleanPrev.slice(0, 260);
+    return trimSegmentedNote(cleanPrev, 260);
   }
   return mergeNotes(cleanPrev, cleanNext, 260);
 }

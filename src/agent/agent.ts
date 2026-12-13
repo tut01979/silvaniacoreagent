@@ -261,14 +261,111 @@ export async function resolveActiveSpreadsheetForEdit(
   return null;
 }
 
+const SHEET_TITLE_STOPWORDS = new Set([
+  "presupuesto",
+  "presupuestos",
+  "proforma",
+  "proformas",
+  "cotizacion",
+  "factura",
+  "facturas",
+  "invoice",
+  "budget",
+  "silvania",
+  "clinica",
+  "dental",
+  "estetica",
+  "medicina",
+  "taller",
+  "mecanico",
+  "reformas",
+  "agencia",
+  "servicios",
+  "web",
+  "inteligente",
+  "general",
+  "cliente",
+  "ejemplo",
+  "para",
+  "con",
+  "del",
+  "las",
+  "los",
+  "una",
+  "uno",
+]);
+
+function extractEntityTokens(raw: string): string[] {
+  const norm = String(raw || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  if (!norm) return [];
+  return norm
+    .split(/\s+/)
+    .filter((t) => t.length >= 3 && !SHEET_TITLE_STOPWORDS.has(t));
+}
+
+/**
+ * Evita que SheetEditGuard sobrescriba un presupuesto/factura de otro cliente distinto (ej. Gustavo -> Laura)
+ * o secuestre un pedido multi-tarea donde el verbo de edición iba dirigido a otra hoja ("añade columna a Leads... y haz presupuesto").
+ */
+export function shouldSkipSheetEditRedirect(
+  toolName: string,
+  safeArgs: any,
+  userMessage: string,
+  active: { id: string; title: string; kind: "budget" | "invoice" | "active" }
+): boolean {
+  if (!active || !active.id) return true;
+
+  // 1. Si es petición multi-tarea donde se edita Leads/CRM/Taller_Partes y luego se crea presupuesto/factura nueva
+  const msgNorm = String(userMessage || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  const editsLeadsOrCrm =
+    /\b(?:anad\w*|agreg\w*|inserta\w*|pon\w*|incluy\w*)\s+(?:la\s+|una\s+)?(?:columna|campo|fila)\b[^.?!\n]{0,60}\b(?:leads|citas\s+agendadas|crm|taller_partes)\b/i.test(
+      msgNorm
+    );
+  const createsNewBudgetOrInvoice =
+    (toolName === "sheets_create_budget" || toolName === "sheets_create_invoice") &&
+    /\b(?:haz\w*|crea\w*|genera\w*|prepara\w*|elabora\w*)\s+(?:un\w*\s+)?(?:presupuesto|proforma|cotizacion|factura)\b/i.test(
+      msgNorm
+    );
+  if (editsLeadsOrCrm && createsNewBudgetOrInvoice) {
+    return true;
+  }
+
+  // 2. Verificar coincidencia de cliente cuando la herramienta trae cliente/título nombrado
+  if (toolName === "sheets_create_budget" || toolName === "sheets_create_invoice") {
+    const clientTokens = extractEntityTokens(String(safeArgs?.client?.name || ""));
+    const titleTokens = extractEntityTokens(String(safeArgs?.title || ""));
+    const targetClientTokens = clientTokens.length > 0 ? clientTokens : titleTokens;
+    const activeTokens = extractEntityTokens(active.title);
+
+    if (targetClientTokens.length > 0 && activeTokens.length > 0) {
+      const sharesClient = targetClientTokens.some((tok) => activeTokens.includes(tok));
+      if (!sharesClient) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 /** Construye bloque informativo con las hojas activas del usuario para evitar creaciones duplicadas. */
 async function buildActiveSheetsContextBlock(userId: number): Promise<string> {
   try {
-    const [rawActive, rawBudget, rawInvoice, rawTaller] = await Promise.all([
+    const [rawActive, rawBudget, rawInvoice, rawTaller, rawLeadsCrm, rawLeadsSheetCached] = await Promise.all([
       dbService.getDriveFolder(userId, "sheet:LAST_ACTIVE"),
       dbService.getDriveFolder(userId, "sheet:LAST_BUDGET"),
       dbService.getDriveFolder(userId, "sheet:LAST_INVOICE"),
-      dbService.getDriveFolder(userId, "sheet:Taller_Partes")
+      dbService.getDriveFolder(userId, "sheet:Taller_Partes"),
+      dbService.getDriveFolder(userId, "crm:leads:silvania leads crm"),
+      dbService.getDriveFolder(userId, "sheet:Leads_y_Citas_Agendadas"),
     ]);
     const lines: string[] = [];
     const fmt = (label: string, raw?: string | null) => {
@@ -278,13 +375,18 @@ async function buildActiveSheetsContextBlock(userId: number): Promise<string> {
         lines.push(`  * ${label}: "${title || label}" (spreadsheet_id: \`${id}\`)`);
       }
     };
+    const canonicalLeadsId = (config.leads?.sheetId || "").trim() || (rawLeadsSheetCached ? rawLeadsSheetCached.split("|")[0] : "");
+    if (canonicalLeadsId && canonicalLeadsId.length >= 20) {
+      lines.push(`  * Leads y Citas Agendadas (citas web demo/Widget/WhatsApp): "Leads y Citas Agendadas" (spreadsheet_id: \`${canonicalLeadsId}\`)`);
+    }
+    fmt("Silvania Leads CRM (LinkedIn/WhatsApp Unipile)", rawLeadsCrm);
     fmt("Último presupuesto/proforma activo", rawBudget);
     fmt("Última factura activa", rawInvoice);
     fmt("Última hoja activa", rawActive);
     fmt("Libro canónico Taller_Partes", rawTaller);
     if (lines.length === 0) return "";
     return (
-      `\n- 📌 **HOJAS ACTIVAS DEL USUARIO EN MEMORIA (USAR ESTOS IDs SI PIDE MODIFICAR/AÑADIR, PROHIBIDO CREAR OTRA DUPLICADA):**\n` +
+      `\n- 📌 **HOJAS ACTIVAS DEL USUARIO EN MEMORIA (USAR ESTOS IDs SI PIDE MODIFICAR/CONSULTAR LEADS, PROHIBIDO CREAR OTRA DUPLICADA):**\n` +
       `${lines.join("\n")}\n`
     );
   } catch {
@@ -343,7 +445,7 @@ export async function executeToolWithSheetEditGuard(
     }
 
     const active = await resolveActiveSpreadsheetForEdit(userId, `${userMessage} ${titleStr} ${toolName}`, history);
-    if (active) {
+    if (active && !shouldSkipSheetEditRedirect(toolName, safeArgs, userMessage, active)) {
       const explicitRename = /\b(renombra\w*|cambia\s+(?:el\s+)?t[ií]tulo|nuevo\s+nombre|nuevo\s+t[ií]tulo)\b/i.test(userMessage);
       if (toolName === "sheets_create_budget" || /\b(presupuesto|presupuestos|proforma|proformas|cotizaci[oó]n|budget)\b/i.test(titleStr)) {
         safeArgs.spreadsheet_id = active.id;
@@ -1026,7 +1128,7 @@ ${userTier === "prod" ? `
    - Si el usuario indica un lugar, ubicación o sede (ej: "lugar palacio de congresos de valencia", "en la oficina", "Google Meet"): pásalo obligatoriamente en el parámetro \`location: "..."\` tanto al crear como al actualizar el evento.
    - Al invitar a eventos existentes o actualizarlos (\`calendar_update\`): si el usuario pide "añade a X a la reunión", "invita a X", "comparte el evento con X", etc.: ESTÁ ESTRICTAMENTE PROHIBIDO decir que es imposible o que no se puede invitar a un evento ya creado. Debes ejecutar de inmediato \`calendar_update\` con el \`event_id\` y \`attendees: ["correo@ejemplo.com"]\`.
    - REUTILIZACIÓN DE IDs (PROHIBIDO INVENTAR): Si acabas de crear un evento en este turno o en el anterior, REUTILIZA exactamente el \`ID\` devuelto por \`calendar_create\` o \`calendar_list\`. NUNCA inventes identificadores.
-   - ENLACE DIRECTO COMPLETO: Tras \`calendar_create\` o \`calendar_update\`, la respuesta al usuario DEBE incluir SIEMPRE en una línea el enlace Markdown completo con el título del evento: \`[Título del evento](url_https_completa)\` utilizando el \`htmlLink\` real devuelto por la herramienta (ej: \`https://www.google.com/calendar/event?eid=...\`). Prohibido dejar solo la palabra "Abrir" o el título sin URL.
+   - ENLACE DIRECTO COMPLETO: Tras \`calendar_create\` o \`calendar_update\`, la respuesta al usuario DEBE incluir SIEMPRE en una línea el enlace Markdown completo con el título del evento: \`[Título del evento](url_https_completa)\` utilizando el \`htmlLink\` real devuelto por la herramienta (ej: \`https://calendar.google.com/calendar/event?eid=...\`), conservando los parámetros reales como \`authuser=\` para que abra en móvil y multi-cuenta. Prohibido dejar solo la palabra "Abrir" o el título sin URL.
  11. RESOLUCIÓN DE FECHAS RELATIVAS Y CONSULTA DE AGENDA (EUROPE/MADRID):
    - Consulta OBLIGATORIAMENTE la tabla "CALENDARIO DE REFERENCIA OBLIGATORIO" de arriba antes de definir fechas y horas para el calendario.
    - Si el usuario dice "lunes", localiza la fila correspondiente a "LUNES" en la tabla. Si hoy es domingo 25/10/2026, el lunes siguiente es INVARIABLEMENTE 2026-10-26 (NO 2026-10-27).
@@ -1166,10 +1268,10 @@ Columnas:
 *(Nota técnica OBLIGATORIA: Si el usuario pide factura o plantilla de factura — ordinaria, proforma, rectificativa, simplificada, recurrente o exenta de IVA — es ESTRICTAMENTE OBLIGATORIO usar \`sheets_create_invoice\` pasando \`invoice_type\`, \`template_type\` acorde a su sector, \`tax_rate\` e \`irpf_rate\` si aplica. La herramienta devuelve \`SPREADSHEET_ID=<id>\` y \`LINK=https://docs.google.com/spreadsheets/d/<id>/edit\`. Si la escritura falla y la herramienta devuelve \`❌ Error\`, informa del error claramente y NUNCA digas que la factura fue creada con IVA. Si tiene éxito, entrega al usuario el enlace en una sola línea Markdown limpia: \`[Nombre](https://docs.google.com/spreadsheets/d/ID/edit)\` sin repetir el ID en texto suelto. Si el usuario pide después el enlace a la hoja/factura, usa ese mismo \`SPREADSHEET_ID\` del turno/sesión y NUNCA llames a \`sheets_list\`.)*
 
 **Plantilla de presupuesto / proforma multi-vertical:**
-- **PRESUPUESTO DESDE TABLA DE LEADS / CRM (OBLIGATORIO):** Si el usuario pide un presupuesto o proforma para un lead o cliente guardado ("para Laura", "según mi tabla de leads", "según lo que pidió en la web demo" o "según el CRM"), **ANTES de llamar a \`sheets_create_budget\`**:
-  1. Localiza la hoja de leads o CRM correspondiente: \`"Leads y Citas Agendadas"\` o el CRM del negocio/vertical (\`"${config.crm.title}"\` / \`"${config.crm.title} — Clínica Dental"\` / \`Taller\` / \`Reformas\`, usando \`leads_crm_ensure\` o \`sheets_list\`) y léela con \`sheets_read\` (rango \`A1:J100\`).
-  2. Busca la fila de ese lead y extrae el sector (\`Canal de Origen\`, \`Canal\`, \`Tipo\` o \`Empresa_Headline\` para elegir \`template_type\`, p. ej. *Clínica Dental* -> \`clinica_dental\`, *Reformas* -> \`reformas\`, *Taller* -> \`taller\`, *Medicina Estética* -> \`servicios\` o \`clinica_dental\`, *Agencia IA* -> \`agencia_ia\`) y lee la **Columna J (\`Observaciones\`)** (más \`Notas\` en Col H si hace falta) con su necesidad real recogida en el formulario o chat.
-  3. Genera el presupuesto con \`sheets_create_budget\` adaptado exactamente a ese sector y necesidad real recogida en \`Observaciones\` (sin mezclar datos en la hoja CRM).
+- **PRESUPUESTO O CONSULTA DESDE TABLA DE LEADS / CRM (OBLIGATORIO):** Si el usuario pide buscar un lead, preguntar de qué plataforma/canal vino ("por qué canal contactó Juan"), o hacer un presupuesto/proforma para un lead guardado ("para Laura", "según mi tabla de leads", "según lo que pidió en la web demo" o "según el CRM"), **ANTES de afirmar que no existe o llamar a \`sheets_create_budget\`**:
+  1. Comprueba **AMBAS** fuentes de leads si existen (no mires solo una hoja): primero \`"Leads y Citas Agendadas"\` (citas de demos web / Widget / Taller / Clínica Dental / Estética / Reformas) y también \`"${config.crm.title}"\` (\`leads_crm_ensure\` / \`sheets_list\`), leyéndolas con \`sheets_read\` (rango \`A1:J100\`).
+  2. Busca la fila de ese lead (si está en *"Leads y Citas Agendadas"*, el origen exacto figura en la columna **\`Canal de Origen\`**, ej. *"Demo Silvania – Clínica Dental"*, nunca digas que vino por WhatsApp si pone Widget o Demo!) y extrae el sector (\`Canal de Origen\`, \`Canal\`, \`Tipo\` o \`Empresa_Headline\` para elegir \`template_type\`, p. ej. *Clínica Dental* -> \`clinica_dental\`, *Reformas* -> \`reformas\`, *Taller* -> \`taller\`, *Medicina Estética* -> \`servicios\` o \`clinica_dental\`, *Agencia IA* -> \`agencia_ia\`) y lee la **Columna J (\`Observaciones\`)** (más \`Notas\` en Col H si hace falta) con su necesidad real recogida en el formulario o chat.
+  3. Genera el presupuesto con \`sheets_create_budget\` pasando su \`client.name\` real en hoja NUEVA si es otro cliente (nunca mezcles ni sobrescribas la hoja de otro cliente ni la hoja CRM).
 - Si el usuario pide un presupuesto, proforma o cotización, es OBLIGATORIO usar \`sheets_create_budget\` eligiendo \`template_type\` según su actividad o petición (y nunca inventando datos de taller si no es un taller):
   * \`agencia_ia\` (Silvania, mantenimiento web, plataformas/agentes IA): \`Servicio / Entregable | Modalidad (Setup/Mensual) | Cant./Horas | Tarifa (€) | Total (€)\` + IVA 21%.
   * \`clinica_dental\`: \`Tratamiento / Acto | Pieza / Arcada | Sesiones | Precio Unit. (€) | Importe (€)\` (por defecto exenta de IVA sanitario Art. 20 LIVA salvo estética/petición).
@@ -1650,7 +1752,7 @@ No afirmes que el correo se ha enviado sin haber ejecutado gmail_send en este tu
               content:
                 `⚠️ ACCIÓN OBLIGATORIA INMEDIATA: NO expliques lo que "vas a hacer" ni devuelvas respuesta vacía.\n` +
                 `Ejecuta AHORA la herramienta real en este mismo turno:\n` +
-                `- Si buscas un lead o necesitas ver \`Canal\` / \`Observaciones\` para presupuestar: llama a \`sheets_list\` / \`leads_crm_ensure\` y luego \`sheets_read\` (rango \`A1:J100\`) antes de crear nada.\n` +
+                `- Si buscas un lead o necesitas ver \`Canal\` / \`Canal de Origen\` / \`Observaciones\` para presupuestar: consulta OBLIGATORIAMENTE \`"Leads y Citas Agendadas"\` Y \`"${config.crm.title}"\` (via \`sheets_list\` / \`leads_crm_ensure\` + \`sheets_read\` rango \`A1:J100\`) antes de crear nada o decir que no aparece.\n` +
                 `- Si te pidieron añadir una columna a una hoja existente: usa \`sheets_add_column\`.\n` +
                 `- Si seleccionaron un elemento de la lista anterior ("el primero", "léelo", etc.): llama directamente a la herramienta de lectura correspondiente.`,
             });
@@ -2238,6 +2340,7 @@ export function sanitizeAlucinatedLinks(responseText: string, history: any[]): s
     "https://calendar.google.com/calendar/u/0/",
     "https://calendar.google.com/calendar/u/0",
     "https://calendar.google.com/calendar/u/0/r",
+    "https://calendar.google.com/calendar/r",
     "https://calendar.google.com/calendar",
     "https://calendar.google.com",
     "https://www.google.com/calendar",
@@ -2291,7 +2394,12 @@ export function sanitizeAlucinatedLinks(responseText: string, history: any[]): s
           continue;
         }
 
-        if (cleanLink.startsWith("https://calendar.google.com/calendar/u/0") || cleanLink === "https://calendar.google.com" || cleanLink === "https://www.google.com/calendar") {
+        if (
+          cleanLink.startsWith("https://calendar.google.com/calendar/u/0") ||
+          cleanLink.startsWith("https://calendar.google.com/calendar/r") ||
+          cleanLink === "https://calendar.google.com" ||
+          cleanLink === "https://www.google.com/calendar"
+        ) {
           continue;
         }
 
