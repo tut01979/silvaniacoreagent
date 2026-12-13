@@ -46,6 +46,24 @@ function parseAttendeesList(attendees?: string[] | string): { email: string }[] 
     .map(email => ({ email }));
 }
 
+function translateRsvpStatus(status?: string): string {
+  switch (String(status || "").trim()) {
+    case "accepted":
+      return "aceptada";
+    case "declined":
+      return "rechazada";
+    case "tentative":
+      return "tentativa";
+    default:
+      return "pendiente";
+  }
+}
+
+function extractMeetLinkFromEvent(ev: any): string {
+  const videoUri = ev?.conferenceData?.entryPoints?.find((ep: any) => ep.entryPointType === "video")?.uri;
+  return String(ev?.hangoutLink || videoUri || "").trim();
+}
+
 function formatCalendarEvents(items: any[]): string {
   if (!items || items.length === 0) return "📅 No hay eventos próximos.";
 
@@ -58,6 +76,7 @@ function formatCalendarEvents(items: any[]): string {
     const location = e.location || "";
     const id    = e.id || "";
     const link  = buildCanonicalCalendarLink(id, e.htmlLink || undefined);
+    const meetLink = extractMeetLinkFromEvent(e);
     
     let timeStr = "";
     if (start) {
@@ -74,8 +93,12 @@ function formatCalendarEvents(items: any[]): string {
     if (id) out += `> 🆔 **ID:** \`${id}\`\n`;
     if (timeStr) out += `> ⏰ ${timeStr}\n`;
     if (location) out += `> 📍 ${location}\n`;
+    if (meetLink) out += `> 📹 **Google Meet:** [Google Meet](${meetLink})\n`;
     if (e.attendees && e.attendees.length > 0) {
-      const attendeesEmails = e.attendees.map((a: any) => a.email).filter(Boolean).join(", ");
+      const attendeesEmails = e.attendees
+        .filter((a: any) => a?.email)
+        .map((a: any) => `${a.email} (${translateRsvpStatus(a.responseStatus)})`)
+        .join(", ");
       if (attendeesEmails) out += `> 👥 **Invitados:** ${attendeesEmails}\n`;
     }
     out += `\n`;
@@ -307,15 +330,16 @@ export const calendarUpdate = async (
   description?: string,
   attendees?: string[] | string,
   sendUpdates?: string,
-  location?: string
+  location?: string,
+  calendarClientOverride?: any
 ) => {
   try {
-    const auth = await getGoogleAuthForUser(userId);
-    if (!auth) {
+    const auth = calendarClientOverride ? null : await getGoogleAuthForUser(userId);
+    if (!calendarClientOverride && !auth) {
       return "❌ No has vinculado tu cuenta de Google. Usa el comando /auth para conectarla.";
     }
 
-    const calendar = google.calendar({ version: "v3", auth });
+    const calendar = calendarClientOverride || google.calendar({ version: "v3", auth: auth ?? undefined });
 
     // Obtener el evento actual para preservar otros campos y combinar asistentes
     const existing = await calendar.events.get({ calendarId: "primary", eventId });
@@ -333,55 +357,87 @@ export const calendarUpdate = async (
     }
 
     const newAttendees = parseAttendeesList(attendees);
-    let finalAttendees: { email: string }[] | undefined = undefined;
+    const addedEmails: string[] = [];
+    const alreadyInvitedEmails: string[] = [];
 
     if (newAttendees.length > 0) {
+      const existingList: any[] = Array.isArray(eventData?.attendees) ? eventData.attendees : [];
       const existingEmails = new Set<string>(
-        (eventData.attendees || [])
-          .map(a => a.email?.toLowerCase())
-          .filter((e): e is string => Boolean(e))
+        existingList
+          .map((a: any) => a?.email?.toLowerCase())
+          .filter((e: unknown): e is string => typeof e === "string" && e.length > 0)
       );
-      finalAttendees = (eventData.attendees || [])
-        .filter(a => Boolean(a.email))
-        .map(a => ({ email: a.email as string }));
+      const finalAttendees: { email: string }[] = existingList
+        .filter((a: any) => Boolean(a?.email))
+        .map((a: any) => ({ email: String(a.email) }));
 
       for (const na of newAttendees) {
-        if (!existingEmails.has(na.email.toLowerCase())) {
+        const low = na.email.toLowerCase();
+        if (!existingEmails.has(low)) {
           finalAttendees.push(na);
-          existingEmails.add(na.email.toLowerCase());
+          existingEmails.add(low);
+          addedEmails.push(na.email);
+        } else {
+          alreadyInvitedEmails.push(na.email);
         }
       }
-      patchBody.attendees = finalAttendees;
+      if (addedEmails.length > 0) {
+        patchBody.attendees = finalAttendees;
+      }
     }
 
-    const effectiveSendUpdates = sendUpdates || (newAttendees.length > 0 ? "all" : "none");
+    const hasOtherChanges =
+      summary !== undefined ||
+      description !== undefined ||
+      location !== undefined ||
+      Boolean(start) ||
+      Boolean(end);
+    const willNotifyByCalendar = hasOtherChanges || addedEmails.length > 0;
+    const effectiveSendUpdates = sendUpdates || (addedEmails.length > 0 ? "all" : "none");
 
-    const response = await calendar.events.patch({
-      calendarId: "primary",
-      eventId,
-      requestBody: patchBody,
-      sendUpdates: effectiveSendUpdates as any
-    });
+    const updatedEvent =
+      hasOtherChanges || addedEmails.length > 0
+        ? (
+            await calendar.events.patch({
+              calendarId: "primary",
+              eventId,
+              requestBody: patchBody,
+              sendUpdates: effectiveSendUpdates as any,
+            })
+          ).data
+        : eventData;
 
-    const updatedEvent = response.data;
     const startStr = new Date(updatedEvent.start?.dateTime || updatedEvent.start?.date || "").toLocaleString("es-ES", {
       timeZone: "Europe/Madrid", weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit"
     });
 
     const realLink = buildCanonicalCalendarLink(eventId, updatedEvent.htmlLink || undefined);
     const linkStr = formatEventLink(updatedEvent.summary || summary || "Evento", realLink);
-    
+    const meetLink = extractMeetLinkFromEvent(updatedEvent);
+    const meetStr = meetLink ? `\n> 📹 **Google Meet:** [Google Meet](${meetLink})` : "";
+
     const attendeesStr = updatedEvent.attendees && updatedEvent.attendees.length > 0
-      ? `\n> 👥 **Asistentes:** ${updatedEvent.attendees.map((a: any) => a.email).filter(Boolean).join(", ")}${newAttendees.length > 0 ? " (notificación enviada por email)" : ""}`
+      ? `\n> 👥 **Asistentes:** ${updatedEvent.attendees
+          .filter((a: any) => Boolean(a?.email))
+          .map((a: any) => `${a.email} (${translateRsvpStatus(a.responseStatus)})`)
+          .join(", ")}${addedEmails.length > 0 ? " _(invitación enviada por email)_" : ""}`
       : "";
 
-    return `✅ **EVENTO ACTUALIZADO CON ÉXITO**\n${SEP}\n\n` +
+    const headerLine = willNotifyByCalendar
+      ? `✅ **EVENTO ACTUALIZADO CON ÉXITO**`
+      : `ℹ️ **INVITACIÓN YA EXISTENTE EN GOOGLE CALENDAR**`;
+    const honestNote = !willNotifyByCalendar && alreadyInvitedEmails.length > 0
+      ? `\n\n⚠️ Nota: ${alreadyInvitedEmails.join(", ")} ya figuraba como invitado/a en este evento (estado actual en Calendar: ${updatedEvent.attendees?.filter((a: any) => Boolean(a?.email)).map((a: any) => translateRsvpStatus(a.responseStatus)).join(", ") || "pendiente"}). Google Calendar ya envió su invitación oficial al añadirlo y NO envía correos duplicados desde la API si no cambia la fecha, hora o lista de asistentes. Si deseas recordárselo por correo directo, envía un email con \`gmail_send\` incluyendo el enlace de Meet.`
+      : "";
+
+    return `${headerLine}\n${SEP}\n\n` +
            `${linkStr}\n` +
            `> 🆔 **ID:** \`${eventId}\`\n` +
            `> ⏰ **Cuándo:** ${startStr}\n` +
-           `> 📍 **Lugar:** ${updatedEvent.location || "No especificado"}` +
+           `> 📍 **Lugar:** ${updatedEvent.location || "Google Meet"}` +
+           `${meetStr}` +
            `${attendeesStr}\n` +
-           `> 🔗 **Enlace directo:** ${realLink}`;
+           `> 🔗 **Enlace directo:** ${realLink}${honestNote}`;
   } catch (error: any) {
     return `❌ **Error al actualizar el evento:** ${error.message}`;
   }

@@ -52,13 +52,23 @@ export const tools = {
   },
 
   // ─── GMAIL ───
-  gmail_list: async ({ max_results, userId }: { max_results?: number; userId?: number }) => {
+  gmail_list: async ({
+    max_results,
+    folder,
+    query,
+    userId,
+  }: {
+    max_results?: number;
+    folder?: "inbox" | "sent" | "all";
+    query?: string;
+    userId?: number;
+  }) => {
     const uId = userId || userContextStore.getStore()?.userId;
     if (!uId) return "❌ Error: Usuario no identificado.";
     if (!isBetaUser(uId)) {
       return "⚠️ **Permisos de Gmail limitados (Tier Producción):** Tu cuenta de Google vinculada opera bajo los permisos mínimos verificados de producción con alcance de solo envío (`gmail.send`) para proteger tu privacidad. No dispones de permisos de lectura (`gmail.readonly`) para listar o consultar correos de tu bandeja de entrada.\n\n✉️ Puedes pedirme que **redacte y envíe un correo nuevo** en tu nombre, o bien consultar tu correspondencia directamente en [Gmail](https://mail.google.com/mail/u/0/#inbox).";
     }
-    return await gmailList(uId, max_results);
+    return await gmailList(uId, max_results, folder, query);
   },
   gmail_search: async ({ query, max_results, userId }: { query: string; max_results?: number; userId?: number }) => {
     const uId = userId || userContextStore.getStore()?.userId;

@@ -98,23 +98,35 @@ function isTodayRequestQuery(query: string): boolean {
 }
 
 export function formatGmailList(messages: any[], query?: string): string {
-  if (messages.length === 0) return "📭 **Bandeja de entrada vacía.** No se han encontrado mensajes recientes.";
+  const isSentQuery = /\bin:sent\b|\bfrom:me\b/i.test(query || "");
+  if (messages.length === 0) {
+    return isSentQuery
+      ? "📭 **No se encontraron correos enviados** con esa consulta."
+      : "📭 **Bandeja de entrada vacía.** No se han encontrado mensajes recientes.";
+  }
   
-  let output = `📬 **CENTRO DE MENSAJERÍA GMAIL**\n${SEP}\n\n`;
-  messages.forEach((m: any, i: number) => {
+  let output = `${isSentQuery ? "📤 **CORREOS ENVIADOS (GMAIL)**" : "📬 **CENTRO DE MENSAJERÍA GMAIL**"}\n${SEP}\n\n`;
+  messages.forEach((m: any) => {
     const from = m.from || "Desconocido";
+    const to = m.to || "";
     const subject = m.subject || "(Sin asunto)";
     const date = m.date || "";
     const hasValidId = m.id && typeof m.id === "string" && m.id !== "N/A" && /^[a-zA-Z0-9_-]{8,65}$/.test(m.id);
     const labels = (m.labels || []).join(", ");
+    const mailboxHash = isSentQuery || (m.labels || []).includes("SENT") ? "sent" : "inbox";
     
     output += `📧 **${subject}**\n`;
     if (hasValidId) {
-      output += `> 🆔 ID: \`${m.id}\` | 🌐 Enlace: https://mail.google.com/mail/u/0/#inbox/${m.id}\n`;
+      output += `> 🆔 ID: \`${m.id}\` | 🌐 Enlace: https://mail.google.com/mail/u/0/#${mailboxHash}/${m.id}\n`;
     } else {
       output += `> ⚠️ [Enlace no disponible — no devuelto por la herramienta]\n`;
     }
-    output += `👤 Remitente: ${from}\n`;
+    if (isSentQuery && to) {
+      output += `📩 Para: ${to}\n`;
+    } else {
+      output += `👤 Remitente: ${from}\n`;
+      if (to) output += `📩 Para: ${to}\n`;
+    }
     if (date) {
       output += `📅 ${date}  |  🏷️ ${labels}\n\n`;
     } else {
@@ -127,6 +139,17 @@ export function formatGmailList(messages: any[], query?: string): string {
   return output.trim();
 }
 
+export function normalizeGmailSearchQuery(rawQuery: string): string {
+  const q = String(rawQuery || "").trim();
+  if (/^(?:enviados?|correos?\s+enviados?|[uú]ltimos?\s+enviados?|sent|label:sent)$/i.test(q)) {
+    return "in:sent";
+  }
+  if (/^(?:recibidos?|bandeja\s+de\s+entrada|inbox)$/i.test(q)) {
+    return "in:inbox";
+  }
+  return q;
+}
+
 export async function gmailSearch(userId: number, query: string, count?: number): Promise<string> {
   try {
     const auth = await getGoogleAuthForUser(userId);
@@ -136,8 +159,8 @@ export async function gmailSearch(userId: number, query: string, count?: number)
 
     const gmail = google.gmail({ version: "v1", auth });
     
-    let activeQuery = query;
-    const isToday = isTodayRequestQuery(query);
+    let activeQuery = normalizeGmailSearchQuery(query);
+    const isToday = isTodayRequestQuery(activeQuery);
     if (isToday) {
       activeQuery = `in:inbox after:${getTodayQueryDate()}`;
     }
@@ -162,12 +185,13 @@ export async function gmailSearch(userId: number, query: string, count?: number)
         userId: "me",
         id: msg.id!,
         format: "metadata",
-        metadataHeaders: ["Subject", "From", "Date"],
+        metadataHeaders: ["Subject", "From", "To", "Date"],
       });
 
       const headers = details.data.payload?.headers || [];
       const subject = headers.find(h => h.name === "Subject")?.value || "(Sin asunto)";
       const from = headers.find(h => h.name === "From")?.value || "Desconocido";
+      const to = headers.find(h => h.name === "To")?.value || "";
       const dateRaw = headers.find(h => h.name === "Date")?.value || "";
       
       let dateStr = dateRaw;
@@ -182,6 +206,7 @@ export async function gmailSearch(userId: number, query: string, count?: number)
         id: msg.id,
         subject,
         from,
+        to,
         date: dateStr,
         dateParsed: new Date(dateRaw),
         labels: details.data.labelIds || []
@@ -226,10 +251,23 @@ export async function gmailSearch(userId: number, query: string, count?: number)
   }
 }
 
-export async function gmailList(userId: number, count?: number): Promise<string> {
-  const query = "in:inbox";
+export async function gmailList(
+  userId: number,
+  count?: number,
+  folder: "inbox" | "sent" | "all" = "inbox",
+  query?: string
+): Promise<string> {
+  const cleanFolder = String(folder || "inbox").toLowerCase();
+  const effectiveQuery =
+    query && query.trim()
+      ? query.trim()
+      : cleanFolder === "sent"
+        ? "in:sent"
+        : cleanFolder === "all"
+          ? "-in:trash"
+          : "in:inbox";
   const limitCount = (count === undefined || count === 30) ? 15 : count;
-  return await gmailSearch(userId, query, limitCount);
+  return await gmailSearch(userId, effectiveQuery, limitCount);
 }
 
 export async function gmailThread(userId: number, threadId: string): Promise<string> {

@@ -1370,11 +1370,13 @@ export const llmService = {
           type: "function",
           function: {
             name: "gmail_list",
-            description: "Lista los correos más recientes en la bandeja de entrada (solo tier Beta).",
+            description: "Lista los correos más recientes de Gmail (recibidos o enviados, solo tier Beta). Si el usuario pide el último correo enviado, usa folder='sent'.",
             parameters: {
               type: "object",
               properties: {
-                max_results: { type: "number", description: "Máximo correos a mostrar (default 10)" }
+                max_results: { type: "number", description: "Máximo correos a mostrar (default 10)" },
+                folder: { type: "string", enum: ["inbox", "sent", "all"], description: "Bandeja a listar: 'inbox' (recibidos), 'sent' (enviados) o 'all'" },
+                query: { type: "string", description: "Filtro opcional de Gmail (ej: 'in:sent', 'to:cliente@ejemplo.com')" }
               }
             }
           }
@@ -1383,11 +1385,11 @@ export const llmService = {
           type: "function",
           function: {
             name: "gmail_search",
-            description: "Busca correos en Gmail usando filtros (ej: 'from:google', 'subject:factura') (solo tier Beta).",
+            description: "Busca correos en Gmail usando filtros (ej: 'in:sent', 'to:vivian@...', 'from:google', 'subject:factura') (solo tier Beta).",
             parameters: {
               type: "object",
               properties: {
-                query: { type: "string", description: "Consulta de búsqueda de Gmail" },
+                query: { type: "string", description: "Consulta de búsqueda de Gmail (usa 'in:sent' para enviados)" },
                 max_results: { type: "number", description: "Máximo correos a mostrar" }
               },
               required: ["query"]

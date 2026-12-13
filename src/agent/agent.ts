@@ -833,8 +833,9 @@ export async function runAgent(
       : `━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ## 🔷 MANEJO DE GMAIL (TIER BETA - LECTURA Y ENVÍO)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-- Para listar correos: remitente, fecha, categoría, enlace usando \`gmail_list\`.
-- Para buscar correos: usa \`gmail_search\` con filtros.
+- Para listar correos: usa \`gmail_list\` (para el último correo o bandeja de **enviados**, pasa \`folder: "sent"\`; para recibidos usa \`folder: "inbox"\`).
+- Para buscar correos: usa \`gmail_search\` con filtros (ej: \`in:sent\`, \`to:...\`, \`from:...\`).
+- Para reenviar invitación o verificar si alguien aceptó en Calendar: \`calendar_update\` / \`calendar_list\` muestran el estado real (\`pendiente\`, \`aceptada\`) y el enlace de Google Meet. Recuerda que Google Calendar envía las invitaciones directamente desde \`calendar-notification@google.com\` (no aparecen en Gmail Enviados).
 - Para leer correos: cuerpo completo usando \`gmail_thread\`.
 - Para enviar correos: destinatario + contenido usando \`gmail_send\`.
 - ADJUNTOS REALES (PDF / DOCX / PPTX / SHEETS EXPORTADO A PDF): Si el usuario pide enviar un PDF o presupuesto adjunto, pasa \`attachment_drive_id\` o \`attach_last_document: true\`. Nunca afirmes que adjuntaste un archivo si \`gmail_send\` devuelve \`ATTACHMENT_SENT=NONE\`.
