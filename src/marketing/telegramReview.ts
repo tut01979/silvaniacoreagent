@@ -6,6 +6,11 @@ import { marketingDb } from "./database.js";
 import { dbService } from "../database/db.js";
 import { config } from "../config/config.js";
 import { socialPublisher } from "./services/socialPublisher.js";
+import {
+  convertMarkdownToTelegramHtml,
+  sendTelegramMarkdownSafe,
+  stripTelegramMarkdownSafely,
+} from "../services/linkFormatter.js";
 
 function formatImageBreakdown(draft: MarketingDraft): string {
   if (draft.imageProvider === "motion-mp4-directo") {
@@ -123,53 +128,38 @@ export const telegramReview = {
 
     // 1. Enviar imagen si existe
     if (hasImage) {
-      if (summaryText.length <= 1000) {
-        try {
-          await bot.api.sendPhoto(draft.userId, new InputFile(draft.imageUrls[0]), {
-            caption: summaryText,
-            parse_mode: "Markdown",
-            reply_markup: keyboard,
-          });
-        } catch (err: any) {
-          // Fallback sin Markdown o con foto y texto separados
+      if (summaryText.length <= 950) {
+        const htmlCaption = convertMarkdownToTelegramHtml(summaryText);
+        if (htmlCaption.length <= 1020) {
           try {
             await bot.api.sendPhoto(draft.userId, new InputFile(draft.imageUrls[0]), {
-              caption: summaryText.slice(0, 1000).replace(/[*_`]/g, ""),
+              caption: htmlCaption,
+              parse_mode: "HTML",
               reply_markup: keyboard,
             });
           } catch {
-            await bot.api.sendPhoto(draft.userId, new InputFile(draft.imageUrls[0]));
-            await bot.api.sendMessage(draft.userId, summaryText.replace(/[*_`]/g, ""), {
-              reply_markup: keyboard,
-            });
+            try {
+              await bot.api.sendPhoto(draft.userId, new InputFile(draft.imageUrls[0]), {
+                caption: stripTelegramMarkdownSafely(summaryText).slice(0, 1000),
+                reply_markup: keyboard,
+              });
+            } catch {
+              await bot.api.sendPhoto(draft.userId, new InputFile(draft.imageUrls[0]));
+              await sendTelegramMarkdownSafe(bot.api, draft.userId, summaryText, { reply_markup: keyboard });
+            }
           }
+        } else {
+          await bot.api.sendPhoto(draft.userId, new InputFile(draft.imageUrls[0]));
+          await sendTelegramMarkdownSafe(bot.api, draft.userId, summaryText, { reply_markup: keyboard });
         }
       } else {
         // Si el texto supera los 1000 caracteres, Telegram rechaza caption > 1024.
         // Enviamos la imagen primero y el texto completo con los botones interactivos después.
         await bot.api.sendPhoto(draft.userId, new InputFile(draft.imageUrls[0]));
-        try {
-          await bot.api.sendMessage(draft.userId, summaryText, {
-            parse_mode: "Markdown",
-            reply_markup: keyboard,
-          });
-        } catch (err: any) {
-          await bot.api.sendMessage(draft.userId, summaryText.replace(/[*_`]/g, ""), {
-            reply_markup: keyboard,
-          });
-        }
+        await sendTelegramMarkdownSafe(bot.api, draft.userId, summaryText, { reply_markup: keyboard });
       }
     } else {
-      try {
-        await bot.api.sendMessage(draft.userId, summaryText, {
-          parse_mode: "Markdown",
-          reply_markup: keyboard,
-        });
-      } catch (err: any) {
-        await bot.api.sendMessage(draft.userId, summaryText.replace(/[*_`]/g, ""), {
-          reply_markup: keyboard,
-        });
-      }
+      await sendTelegramMarkdownSafe(bot.api, draft.userId, summaryText, { reply_markup: keyboard });
     }
 
     // 2. Enviar audio si existe
@@ -779,11 +769,7 @@ export const telegramReview = {
       `━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
       `💡 _Revisa cada pieza arriba de forma individual. Cada una cuenta con sus controles HITL interactivos de aprobación o regeneración._`;
 
-    try {
-      await bot.api.sendMessage(pack.userId, msg, { parse_mode: "Markdown" });
-    } catch {
-      await bot.api.sendMessage(pack.userId, msg.replace(/[*_`]/g, ""));
-    }
+    await sendTelegramMarkdownSafe(bot.api, pack.userId, msg);
   },
 };
 

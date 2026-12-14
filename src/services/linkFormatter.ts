@@ -52,3 +52,93 @@ export function formatWebLink(title: string, url: string): string {
   return cleanUrl ? `🔗 [${cleanTitle}](${cleanUrl})` : `🔗 **${cleanTitle}**`;
 }
 
+/**
+ * Elimina únicamente marcadores de formato Markdown sin destruir guiones bajos (_)
+ * dentro de URLs (p. ej. t.me/Silvania_Core_Agent_Bot), parámetros (?plan=pro_setter)
+ * ni identificadores snake_case (`en_conversacion`, `demo_agendada`).
+ */
+export function stripTelegramMarkdownSafely(text: string): string {
+  if (!text) return "";
+  return String(text)
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1 ($2)")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/(^|[\s\n(])\*([^\s*][^*\n]*[^\s*]|\S)\*(?=[\s\n.,;:!?)]|$)/g, "$1$2")
+    .replace(/(^|[\s\n(])_([^\s_][^_\n]*[^\s_]|\S)_(?=[\s\n.,;:!?)]|$)/g, "$1$2");
+}
+
+/**
+ * Convierte Markdown de estilo Telegram/LLM (**bold**, *bold*, _italic_, `code`, [texto](url))
+ * a HTML seguro para Telegram, preservando intactos los guiones bajos (_) en URLs e IDs.
+ */
+export function convertMarkdownToTelegramHtml(text: string): string {
+  if (!text) return "";
+  let processed = String(text);
+
+  // Proteger enlaces Markdown primero para que no se interpreten `*` o `_` dentro de URLs
+  const linkPlaceholders: string[] = [];
+  processed = processed.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, linkText, url) => {
+    const safeUrl = url.replace(/"/g, "%22").replace(/&amp;/g, "&").replace(/&/g, "&amp;");
+    const safeLabel = linkText.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    linkPlaceholders.push(`<a href="${safeUrl}">${safeLabel}</a>`);
+    return `___MD_LINK_${linkPlaceholders.length - 1}___`;
+  });
+
+  // Proteger código en línea antes de procesar énfasis
+  const codePlaceholders: string[] = [];
+  processed = processed.replace(/`([^`]+)`/g, (_, codeBody) => {
+    const safeCode = codeBody.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    codePlaceholders.push(`<code>${safeCode}</code>`);
+    return `___MD_CODE_${codePlaceholders.length - 1}___`;
+  });
+
+  // Negritas y cursivas delimitadas por límites reales (no dentro de URLs ni snake_case)
+  processed = processed.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+  processed = processed.replace(/__([^_]+)__/g, "<b>$1</b>");
+  processed = processed.replace(/(^|[\s\n(])\*([^\s*][^*\n]*?[^\s*]|\S)\*(?=[\s\n.,;:!?)]|$)/g, "$1<b>$2</b>");
+  processed = processed.replace(/(^|[\s\n(])_([^\s_][^_\n]*?[^\s_]|\S)_(?=[\s\n.,;:!?)]|$)/g, "$1<i>$2</i>");
+
+  // Restaurar enlaces y código en línea como etiquetas HTML protegidas
+  processed = processed
+    .replace(/___MD_LINK_(\d+)___/g, (_, idx) => linkPlaceholders[parseInt(idx, 10)] || "")
+    .replace(/___MD_CODE_(\d+)___/g, (_, idx) => codePlaceholders[parseInt(idx, 10)] || "");
+
+  // Proteger etiquetas HTML legítimas y escapar el resto
+  const htmlTokens: string[] = [];
+  processed = processed.replace(/<(\/?(?:b|i|code|pre|u|s|strike|del|span|a(?:\s+href="[^"]*")?))>/gi, (match) => {
+    htmlTokens.push(match);
+    return `___HTML_TOKEN_${htmlTokens.length - 1}___`;
+  });
+
+  processed = processed
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+
+  processed = processed.replace(/___HTML_TOKEN_(\d+)___/g, (_, idx) => htmlTokens[parseInt(idx, 10)] || "");
+  return processed;
+}
+
+export async function sendTelegramMarkdownSafe(
+  api: any,
+  chatId: number | string,
+  markdownText: string,
+  extraOptions: Record<string, any> = {}
+): Promise<void> {
+  if (!api?.sendMessage) return;
+  const html = convertMarkdownToTelegramHtml(markdownText);
+  try {
+    await api.sendMessage(chatId, html, {
+      parse_mode: "HTML",
+      link_preview_options: { is_disabled: true },
+      ...extraOptions,
+    });
+  } catch {
+    await api.sendMessage(chatId, stripTelegramMarkdownSafely(markdownText), {
+      link_preview_options: { is_disabled: true },
+      ...extraOptions,
+    }).catch(() => {});
+  }
+}
+

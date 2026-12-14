@@ -3585,17 +3585,18 @@ bot.use(async (ctx, next) => {
         const suiteUrl = buildPlanCheckoutUrl(baseUrl, userId, "suite");
         const authUrl = getAuthUrl(userId);
         const live = isLiveCheckoutEnabled();
-        await ctx.reply(
+        const showPrices = arePublicPricesVisible();
+        await safeReply(
+          ctx,
           `🔒 **Modo Gratuito Conversacional activo**\n\n` +
           `${caps.isBlocked ? "Tu periodo de prueba de 7 días ha finalizado." : "Aún no has conectado Google Workspace ni activado un plan."}\n` +
           `Puedes seguir hablando conmigo gratis en lenguaje natural sobre tu negocio o pedir información de Silvania (sin herramientas ni OCR).\n\n` +
           `📦 **Para desbloquear comandos y herramientas:**\n` +
           `${authUrl ? `• **Prueba 7 días CoreAgent Básico / Oficina:** [Conectar Google (/auth)](${authUrl})\n` : `• **Prueba 7 días CoreAgent Básico / Oficina:** ejecuta \`/auth\`\n`}` +
-          `• **${getPlanTierDisplayLabel("coreagent")}:** Workspace, OCR, YouTube y Voz → ${coreUrl}\n` +
-          `• **${getPlanTierDisplayLabel("pro_setter")}:** + WhatsApp QR, WhatsApp Jefe, Setter IA y Widget Web → ${proUrl}\n` +
-          `• **${getPlanTierDisplayLabel("suite")}:** + Marketing Studio HITL → ${suiteUrl}\n\n` +
-          `${live ? "👉 Elige la opción que prefieras para activarlo." : "🛡️ _Sin tarifas públicas ni cobro automático todavía: puedes probar 7 días gratis con `/auth` o solicitar activación asistida._"}`,
-          { parse_mode: "Markdown", link_preview_options: { is_disabled: true } }
+          `• **${getPlanTierDisplayLabel("coreagent", showPrices)}:** Workspace, OCR, YouTube y Voz → [Solicitar CoreAgent](${coreUrl})\n` +
+          `• **${getPlanTierDisplayLabel("pro_setter", showPrices)}:** + WhatsApp QR, WhatsApp Jefe, Setter IA y Widget Web → [Solicitar Pro Negocio](${proUrl})\n` +
+          `• **${getPlanTierDisplayLabel("suite", showPrices)}:** + Marketing Studio HITL → [Solicitar Premium](${suiteUrl})\n\n` +
+          `${live ? "👉 Elige la opción que prefieras para activarlo." : "🛡️ _Sin tarifas públicas ni cobro automático todavía: puedes probar 7 días gratis con `/auth` o solicitar activación asistida._"}`
         );
         return;
       }
@@ -4182,6 +4183,15 @@ bot.on("callback_query:data", async (ctx, next) => {
     }
 
     if (data.startsWith("onb_confirm_")) {
+      const activeSession = agentProfilesService.getActiveOnboarding(userId);
+      if (activeSession?.agent === "setter" && !isMetricsAdminUser(userId)) {
+        const caps = await resolveUserCapabilities(userId);
+        if (!caps.modules.setter && !hasExternalChannelsAccess(caps)) {
+          agentProfilesService.cancelOnboarding(userId);
+          await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+          return await replyChannelPaywall(ctx, userId, "Silvania Setter IA (/setter)");
+        }
+      }
       const res = await agentProfilesService.confirmOnboardingAndSave(userId);
       await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
       if (res.saved) {
@@ -5030,6 +5040,13 @@ async function handleSetterCommand(ctx: any, rawArgs: string): Promise<any> {
     return false;
   }
 
+  if (!isAdmin) {
+    const caps = await resolveUserCapabilities(userId);
+    if (!caps.modules.setter && !hasExternalChannelsAccess(caps)) {
+      return await replyChannelPaywall(ctx, userId, "Silvania Setter IA (/setter)");
+    }
+  }
+
   // Atajos cómodos dentro de /setter para gestionar WhatsApp/canales multi-cliente
   if (subCmd === "whatsapp" || subCmd === "canales" || subCmd === "conectar") {
     await handleWhatsAppCommand(ctx, parts.slice(1).join(" "));
@@ -5278,6 +5295,13 @@ async function handleSetterCommand(ctx: any, rawArgs: string): Promise<any> {
 }
 
 bot.command(["setter", "prospecting", "leads"], async (ctx, next) => {
+  const userId = ctx.from?.id || 0;
+  if (userId && !isMetricsAdminUser(userId)) {
+    const caps = await resolveUserCapabilities(userId);
+    if (!caps.modules.setter && !hasExternalChannelsAccess(caps)) {
+      return await replyChannelPaywall(ctx, userId, "Silvania Setter IA (/setter)");
+    }
+  }
   const rawArgs = ctx.match ? ctx.match.toString().trim() : "";
   const firstArg = (rawArgs.split(/\s+/)[0] || "").toLowerCase();
   if (rawArgs && !KNOWN_SETTER_SUBCOMMANDS.has(firstArg)) {
@@ -5787,6 +5811,15 @@ async function handleActiveOnboardingReply(userId: number, rawText: string, ctx:
   const { agentProfilesService } = await import("./services/agentProfiles.js");
   const session = agentProfilesService.getActiveOnboarding(userId);
   if (!session || rawText.trim().startsWith("/")) return false;
+
+  if (session.agent === "setter" && !isMetricsAdminUser(userId)) {
+    const caps = await resolveUserCapabilities(userId);
+    if (!caps.modules.setter && !hasExternalChannelsAccess(caps)) {
+      agentProfilesService.cancelOnboarding(userId);
+      await replyChannelPaywall(ctx, userId, "Silvania Setter IA (/setter)");
+      return true;
+    }
+  }
 
   const res = await agentProfilesService.handleOnboardingStep(userId, rawText);
   if (!res.handled) return false;

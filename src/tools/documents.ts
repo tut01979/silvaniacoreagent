@@ -1159,7 +1159,9 @@ export async function createPresentationTool(params: CreatePresentationParams): 
 
 export async function convertOrEditDriveDocumentTool(params: ConvertOrEditDocumentParams): Promise<string> {
   const userId = params.userId || 0;
-  const fileId = String(params.file_id || "").trim();
+  const rawFileRef = String(params.file_id || "").trim();
+  const urlIdMatch = rawFileRef.match(/\/d\/([a-zA-Z0-9_-]{12,128})/i);
+  const fileId = urlIdMatch?.[1] || rawFileRef;
   if (!fileId) return "❌ Falta el `file_id` del documento de Google Drive.";
 
   const auth = await getGoogleAuthForUser(userId);
@@ -1178,9 +1180,72 @@ export async function convertOrEditDriveDocumentTool(params: ConvertOrEditDocume
     return `⚠️ El archivo "${originalName}" pesa ${sizeMb} MB y supera el límite seguro de 10 MB para evitar consumo excesivo de memoria y cómputo en el servidor.`;
   }
 
+  const requestedFormat = params.output_format || (params.replacements?.length || params.append_text ? "pdf" : "gdoc");
+  const hasTextMutations = Boolean((params.replacements && params.replacements.length > 0) || (params.append_text && params.append_text.trim()));
+
+  // Conversión directa de Google Sheets / Docs / Slides a PDF oficial manteniendo diseño y fórmulas
+  if (
+    requestedFormat === "pdf" &&
+    !hasTextMutations &&
+    (
+      mimeType === "application/vnd.google-apps.spreadsheet" ||
+      mimeType === "application/vnd.google-apps.document" ||
+      mimeType === "application/vnd.google-apps.presentation"
+    )
+  ) {
+    const expPdf = await drive.files.export(
+      { fileId, mimeType: "application/pdf" },
+      { responseType: "arraybuffer" }
+    );
+    const pdfBuf = Buffer.from(expPdf.data as ArrayBuffer);
+    const cleanBase = sanitizeSafeSlug(params.new_title || originalName, "documento");
+    const pdfName = ensureExt(cleanBase, ".pdf");
+    const sendToTelegram = params.send_telegram !== false;
+
+    if (sendToTelegram && userId) {
+      const outPath = path.join(ensureTempDir(), `${Date.now()}_${pdfName}`);
+      fs.writeFileSync(outPath, pdfBuf);
+      queuePendingTelegramDocument(userId, outPath, pdfName, `📕 ${params.new_title || originalName}`);
+    }
+
+    const up = await uploadBufferToDrive({
+      userId,
+      name: pdfName,
+      targetMimeType: "application/pdf",
+      sourceMimeType: "application/pdf",
+      buffer: pdfBuf,
+      parentId: params.parent_id || "silvania/documentos",
+    });
+    if (up.ok) {
+      recordLastGeneratedDocument(userId, {
+        fileName: up.name || pdfName,
+        mimeType: "application/pdf",
+        buffer: pdfBuf,
+        driveFileId: up.fileId,
+      });
+      return (
+        `✅ **PDF oficial exportado desde Google Workspace y guardado en Drive**\n\n` +
+        `📕 **${up.name}** · 🔗 [Abrir PDF en Drive](${up.link})\n` +
+        `> 🆔 ID: \`${up.fileId}\`${sendToTelegram ? " | 📎 Enviado también al chat." : ""}\n` +
+        `🔄 **Conversión nativa directa:** formato y tabla originales preservados sin reescritura LLM.`
+      );
+    }
+
+    recordLastGeneratedDocument(userId, {
+      fileName: pdfName,
+      mimeType: "application/pdf",
+      buffer: pdfBuf,
+      driveFileId: fileId,
+    });
+    return `✅ **PDF oficial generado** (**${pdfName}**)${sendToTelegram ? " y adjuntado al chat." : "."}`;
+  }
+
   let extractedText = "";
-  if (mimeType === "application/vnd.google-apps.document") {
+  if (mimeType === "application/vnd.google-apps.document" || mimeType === "application/vnd.google-apps.presentation") {
     const exp = await drive.files.export({ fileId, mimeType: "text/plain" }, { responseType: "arraybuffer" });
+    extractedText = Buffer.from(exp.data as ArrayBuffer).toString("utf8");
+  } else if (mimeType === "application/vnd.google-apps.spreadsheet") {
+    const exp = await drive.files.export({ fileId, mimeType: "text/csv" }, { responseType: "arraybuffer" });
     extractedText = Buffer.from(exp.data as ArrayBuffer).toString("utf8");
   } else {
     const dl = await drive.files.get({ fileId, alt: "media" }, { responseType: "arraybuffer" });

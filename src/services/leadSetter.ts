@@ -34,6 +34,12 @@ import {
   getSetterHandoffAdminId,
 } from "./setterHandoff.js";
 import { notifyAdminTelegram } from "./security.js";
+import {
+  convertMarkdownToTelegramHtml,
+  sendTelegramMarkdownSafe,
+  stripTelegramMarkdownSafely,
+} from "./linkFormatter.js";
+import { hasExternalChannelsAccess, resolveUserCapabilities } from "./planCapabilities.js";
 
 function normalizeCrmChannelLabel(channel?: string): string {
   const up = String(channel || "").trim().toUpperCase();
@@ -725,7 +731,9 @@ export function sanitizeUnverifiedMeetingText(text: string, verifiedMeetLink?: s
       .replace(/\s{2,}/g, " ")
       .trim();
   }
-  clean = clean.replace(/t\.me\/SilvaniaCoreAgentBot\b/gi, "https://t.me/Silvania_Core_Agent_Bot");
+  clean = clean
+    .replace(/https?:\/\/t\.me\/SilvaniaCoreAgentBot\b|(?<![a-z0-9_/])t\.me\/SilvaniaCoreAgentBot\b/gi, "https://t.me/Silvania_Core_Agent_Bot")
+    .replace(/@SilvaniaCoreAgentBot\b/gi, "@Silvania_Core_Agent_Bot");
   return clean;
 }
 
@@ -1000,21 +1008,12 @@ async function notifyAdminSetterBooking(
     );
   }
 
-  try {
-    await bot.api.sendMessage(adminId, notifyMessage, {
-      parse_mode: "Markdown",
-      link_preview_options: { is_disabled: true },
-      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-    });
-  } catch {
-    const plain = notifyMessage
-      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1 ($2)")
-      .replace(/[*_`]/g, "");
-    await bot.api.sendMessage(adminId, plain, {
-      link_preview_options: { is_disabled: true },
-      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-    }).catch(() => {});
-  }
+  await sendTelegramMarkdownSafe(
+    bot.api,
+    adminId,
+    notifyMessage,
+    replyMarkup ? { reply_markup: replyMarkup } : {}
+  );
 }
 
 export const leadSetter = {
@@ -2047,16 +2046,7 @@ export const leadSetter = {
       `"${reply.suggestedReply}"\n\n` +
       slotPreview;
 
-    try {
-      await bot.api.sendMessage(chatId, message, {
-        parse_mode: "Markdown",
-        reply_markup: keyboard
-      });
-    } catch {
-      await bot.api.sendMessage(chatId, message.replace(/[*_`]/g, ""), {
-        reply_markup: keyboard
-      });
-    }
+    await sendTelegramMarkdownSafe(bot.api, chatId, message, { reply_markup: keyboard });
   },
 
   /**
@@ -2067,6 +2057,15 @@ export const leadSetter = {
     if (!data.startsWith("setter_")) return false;
 
     await ctx.answerCallbackQuery().catch(() => {});
+
+    const cbUserId = ctx.from?.id || 0;
+    if (cbUserId && !agentProfilesService.isAdminUser(cbUserId)) {
+      const caps = await resolveUserCapabilities(cbUserId);
+      if (!caps.modules.setter && !hasExternalChannelsAccess(caps)) {
+        await ctx.reply("🔒 Silvania Setter IA está disponible desde el Plan Pro Negocio. Consulta /plan.");
+        return true;
+      }
+    }
 
     // Aprobar y Enviar (Texto + Voz WhatsApp, Solo Texto WhatsApp, o Enviar + Agendar Cita en 1 clic)
     if (data.startsWith("setter_app_") || data.startsWith("setter_appmeet_")) {
@@ -2175,18 +2174,15 @@ export const leadSetter = {
         `${calendarLine}${crmSyncNote}`;
 
       try {
-        await ctx.editMessageText(approvedMsg, {
-          parse_mode: "Markdown",
+        await ctx.editMessageText(convertMarkdownToTelegramHtml(approvedMsg), {
+          parse_mode: "HTML",
           link_preview_options: { is_disabled: true },
-          ...(meetKeyboard ? { reply_markup: meetKeyboard } : {})
+          ...(meetKeyboard ? { reply_markup: meetKeyboard } : {}),
         });
       } catch {
-        const plain = approvedMsg
-          .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1 ($2)")
-          .replace(/[*_`]/g, "");
-        await ctx.reply(plain, {
+        await ctx.reply(stripTelegramMarkdownSafely(approvedMsg), {
           link_preview_options: { is_disabled: true },
-          ...(meetKeyboard ? { reply_markup: meetKeyboard } : {})
+          ...(meetKeyboard ? { reply_markup: meetKeyboard } : {}),
         });
       }
       return true;
@@ -2487,25 +2483,9 @@ export const leadSetter = {
     const sendHandoffAlert = async (msgText: string) => {
       const targets = Array.from(new Set([handoffAdminId, chatId].filter((id) => id && id > 0)));
       for (const target of targets) {
-        try {
-          if (bot?.api?.sendMessage) {
-            await bot.api.sendMessage(target, msgText, {
-              parse_mode: "Markdown",
-              link_preview_options: { is_disabled: true },
-              reply_markup: resumeKb,
-            });
-            continue;
-          }
-        } catch {
-          try {
-            if (bot?.api?.sendMessage) {
-              await bot.api.sendMessage(target, msgText.replace(/[*_`]/g, ""), {
-                link_preview_options: { is_disabled: true },
-                reply_markup: resumeKb,
-              });
-              continue;
-            }
-          } catch {}
+        if (bot?.api?.sendMessage) {
+          await sendTelegramMarkdownSafe(bot.api, target, msgText, { reply_markup: resumeKb });
+          continue;
         }
         if (target === handoffAdminId) {
           await notifyAdminTelegram(msgText);
@@ -2645,18 +2625,7 @@ export const leadSetter = {
               `🤖 *[MODO AUTÓNOMO] Respuesta enviada a ${reply.leadName}* (${reply.channel || "LINKEDIN"} · ${badge})\n\n` +
               `💬 *Mensaje del lead:* "${reply.messageText}"\n\n` +
               `✅ *Respuesta enviada:* "${reply.suggestedReply}"${crmSync.line}`;
-            try {
-              await bot.api.sendMessage(chatId, safeMsg, {
-                parse_mode: "Markdown",
-                link_preview_options: { is_disabled: true },
-                ...(kb ? { reply_markup: kb } : {}),
-              });
-            } catch {
-              await bot.api.sendMessage(chatId, safeMsg.replace(/[*_`]/g, ""), {
-                link_preview_options: { is_disabled: true },
-                ...(kb ? { reply_markup: kb } : {}),
-              }).catch(() => {});
-            }
+            await sendTelegramMarkdownSafe(bot.api, chatId, safeMsg, kb ? { reply_markup: kb } : {});
             return;
           }
           liFailureReason = sendRes.error || "Error enviando por Unipile";
@@ -2739,18 +2708,7 @@ export const leadSetter = {
             `${inboundPrefix} "${reply.messageText}"\n\n` +
             `✅ *Respuesta enviada:* "${reply.suggestedReply}"` +
             `${audioStatus}${crmSync.line}`;
-          try {
-            await bot.api.sendMessage(chatId, safeMsg, {
-              parse_mode: "Markdown",
-              link_preview_options: { is_disabled: true },
-              ...(hasButtons ? { reply_markup: kb } : {}),
-            });
-          } catch {
-            await bot.api.sendMessage(chatId, safeMsg.replace(/[*_`]/g, ""), {
-              link_preview_options: { is_disabled: true },
-              ...(hasButtons ? { reply_markup: kb } : {}),
-            }).catch(() => {});
-          }
+          await sendTelegramMarkdownSafe(bot.api, chatId, safeMsg, hasButtons ? { reply_markup: kb } : {});
           return;
         }
         autoFailureReason = waRes.textError || "Error enviando por Unipile";
