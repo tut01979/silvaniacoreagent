@@ -1251,6 +1251,78 @@ export function indexToColumnLetter(colIdxZeroBased: number): string {
  * Añade de forma atómica una columna al final de la fila 1 de una hoja sin sobrescribir cabeceras existentes
  * y reaplica el estilo corporativo Silvania a toda la cabecera (A1:{lastCol}1) + ancho/wrap de la nueva columna.
  */
+function normalizeColumnHeaderText(text: string): string {
+  return String(text || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[_\-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function columnLetterToIndex(letter: string): number {
+  const clean = String(letter || "").trim().toUpperCase();
+  if (!/^[A-Z]{1,2}$/.test(clean)) return -1;
+  let idx = 0;
+  for (let i = 0; i < clean.length; i++) {
+    idx = idx * 26 + (clean.charCodeAt(i) - 64);
+  }
+  return idx - 1;
+}
+
+async function loadFirstSheetHeaderContext(spreadsheetId: string, uId: number) {
+  const ctx = await getSheetGridAndClient(spreadsheetId, uId);
+  if (!ctx) return null;
+  const { sheets, sheetId } = ctx;
+  const meta = await sheets.spreadsheets.get({
+    spreadsheetId,
+    fields: "sheets(properties(sheetId,title,gridProperties(columnCount,rowCount)))",
+  });
+  const firstSheet = meta.data.sheets?.[0];
+  const resolvedSheetId = firstSheet?.properties?.sheetId ?? sheetId;
+  const tabTitle = firstSheet?.properties?.title || "Hoja 1";
+  const escapedTab = `'${tabTitle.replace(/'/g, "''")}'`;
+  const columnCount = Number(firstSheet?.properties?.gridProperties?.columnCount || 26);
+
+  const valsRes = await sheets.spreadsheets.values.get({
+    spreadsheetId,
+    range: `${escapedTab}!A1:Z`,
+    valueRenderOption: "UNFORMATTED_VALUE",
+  });
+  const allRows: any[][] = Array.isArray(valsRes.data.values) ? valsRes.data.values : [];
+  const headerRow: any[] = Array.isArray(allRows[0]) ? allRows[0] : [];
+
+  let lastNonEmptyCol = -1;
+  for (let c = 0; c < headerRow.length; c++) {
+    if (String(headerRow[c] ?? "").trim() !== "") {
+      lastNonEmptyCol = c;
+    }
+  }
+  let maxDataCol = lastNonEmptyCol;
+  for (const row of allRows) {
+    if (!Array.isArray(row)) continue;
+    for (let c = row.length - 1; c > maxDataCol; c--) {
+      if (String(row[c] ?? "").trim() !== "") {
+        maxDataCol = c;
+        break;
+      }
+    }
+  }
+
+  return {
+    sheets,
+    sheetId: resolvedSheetId,
+    tabTitle,
+    escapedTab,
+    columnCount,
+    allRows,
+    headerRow,
+    lastNonEmptyCol,
+    maxDataCol,
+  };
+}
+
 export async function sheetsAddColumn(
   spreadsheetId: string,
   columnName: string,
@@ -1266,38 +1338,17 @@ export async function sheetsAddColumn(
   const uId = userId || userContextStore.getStore()?.userId || 0;
 
   try {
-    const ctx = await getSheetGridAndClient(spreadsheetId, uId);
-    if (!ctx) {
+    const sheetCtx = await loadFirstSheetHeaderContext(spreadsheetId, uId);
+    if (!sheetCtx) {
       return `❌ Error: No hay acceso OAuth a Google Sheets para añadir columna.`;
     }
-    const { sheets, sheetId } = ctx;
-    const meta = await sheets.spreadsheets.get({
-      spreadsheetId,
-      fields: "sheets(properties(sheetId,title,gridProperties(columnCount,rowCount)))",
-    });
-    const firstSheet = meta.data.sheets?.[0];
-    const tabTitle = firstSheet?.properties?.title || "Hoja 1";
-    const escapedTab = `'${tabTitle.replace(/'/g, "''")}'`;
+    const { sheets, sheetId, tabTitle, escapedTab, allRows, headerRow, lastNonEmptyCol } = sheetCtx;
 
-    const valsRes = await sheets.spreadsheets.values.get({
-      spreadsheetId,
-      range: `${escapedTab}!A1:Z`,
-      valueRenderOption: "UNFORMATTED_VALUE",
-    });
-    const allRows: any[][] = Array.isArray(valsRes.data.values) ? valsRes.data.values : [];
-    const headerRow: any[] = Array.isArray(allRows[0]) ? allRows[0] : [];
-
-    // Idempotencia: comprobar si ya existe esa cabecera (case-insensitive)
+    // Idempotencia: comprobar si ya existe esa cabecera (case/accent-insensitive)
+    const normalizedNewCol = normalizeColumnHeaderText(cleanColName);
     const existingIdx = headerRow.findIndex(
-      (cell) => String(cell ?? "").trim().toLowerCase() === cleanColName.toLowerCase()
+      (cell) => normalizeColumnHeaderText(String(cell ?? "")) === normalizedNewCol
     );
-
-    let lastNonEmptyCol = -1;
-    for (let c = 0; c < headerRow.length; c++) {
-      if (String(headerRow[c] ?? "").trim() !== "") {
-        lastNonEmptyCol = c;
-      }
-    }
 
     const targetColIdx = existingIdx >= 0 ? existingIdx : Math.max(0, lastNonEmptyCol + 1);
     const totalOccupiedCols = Math.max(targetColIdx + 1, lastNonEmptyCol + 1);
@@ -1410,6 +1461,158 @@ export async function sheetsAddColumn(
     );
   } catch (err: any) {
     return `❌ **Error al añadir columna en la hoja:** ${err?.message || String(err)}`;
+  }
+}
+
+export function resolveColumnTargetIndex(
+  headerRow: any[],
+  maxDataCol: number,
+  cleanTarget: string
+): {
+  targetColIdx: number;
+  ambiguousMatches?: string[];
+  nonEmptyHeaders: Array<{ idx: number; label: string }>;
+} {
+  const nonEmptyHeaders = headerRow
+    .map((cell, idx) => ({ idx, label: String(cell ?? "").trim() }))
+    .filter((h) => h.label !== "");
+  const normTarget = normalizeColumnHeaderText(cleanTarget);
+
+  // 1. Coincidencia exacta normalizada por nombre de cabecera
+  let targetColIdx = headerRow.findIndex(
+    (cell) => normalizeColumnHeaderText(String(cell ?? "")) === normTarget
+  );
+
+  // 2. Coincidencia explícita por letra de columna ("K", "columna K", "col K") si no hubo nombre exacto
+  if (targetColIdx < 0) {
+    const colMatch = cleanTarget.match(/^(?:(?:la\s+)?(?:columna|casilla|col\.?)\s+)?([A-Z]{1,2})$/i);
+    if (colMatch) {
+      const letterIdx = columnLetterToIndex(colMatch[1]);
+      if (letterIdx >= 0 && letterIdx <= Math.max(maxDataCol, headerRow.length - 1)) {
+        targetColIdx = letterIdx;
+      }
+    }
+  }
+
+  // 3. Coincidencia única por tokens/subcadena relevante sobre cabeceras reales
+  if (targetColIdx < 0 && nonEmptyHeaders.length > 0) {
+    const stopWords = new Set(["la", "el", "los", "las", "de", "del", "para", "con", "por", "en", "y", "columna", "casilla", "campo"]);
+    const targetTokens = normTarget
+      .split(" ")
+      .filter((t) => t.length >= 2 && !stopWords.has(t));
+    const candidates = nonEmptyHeaders.filter((h) => {
+      const nh = normalizeColumnHeaderText(h.label);
+      if (nh.includes(normTarget) || normTarget.includes(nh)) return true;
+      return (
+        targetTokens.length > 0 &&
+        targetTokens.every((tok) => {
+          if (nh.includes(tok)) return true;
+          const singular = tok.length >= 4 ? tok.replace(/s$/i, "") : tok;
+          return singular !== tok && nh.includes(singular);
+        })
+      );
+    });
+    if (candidates.length === 1) {
+      targetColIdx = candidates[0].idx;
+    } else if (candidates.length > 1) {
+      return {
+        targetColIdx: -1,
+        ambiguousMatches: candidates.map((c) => `"${c.label}" (${indexToColumnLetter(c.idx)})`),
+        nonEmptyHeaders,
+      };
+    }
+  }
+
+  return { targetColIdx, nonEmptyHeaders };
+}
+
+export async function sheetsDeleteColumn(
+  spreadsheetId: string,
+  columnTarget: string,
+  userId?: number
+): Promise<string> {
+  if (!isValidSpreadsheetId(spreadsheetId)) {
+    return `❌ Error: spreadsheet_id inválido o alucinado.`;
+  }
+  const cleanTarget = String(columnTarget || "").trim();
+  if (!cleanTarget) {
+    return `❌ Error: debes indicar el nombre o letra de la columna que quieres eliminar.`;
+  }
+  const uId = userId || userContextStore.getStore()?.userId || 0;
+
+  try {
+    const sheetCtx = await loadFirstSheetHeaderContext(spreadsheetId, uId);
+    if (!sheetCtx) {
+      return `❌ Error: No hay acceso OAuth a Google Sheets para eliminar la columna.`;
+    }
+    const { sheets, sheetId, tabTitle, escapedTab, columnCount, headerRow, maxDataCol } = sheetCtx;
+
+    const { targetColIdx, ambiguousMatches, nonEmptyHeaders } = resolveColumnTargetIndex(
+      headerRow,
+      maxDataCol,
+      cleanTarget
+    );
+
+    if (ambiguousMatches && ambiguousMatches.length > 1) {
+      return `❌ Ambigüedad: hay varias columnas que coinciden con "${cleanTarget}": ${ambiguousMatches.join(", ")}. Indica el nombre exacto o su letra.`;
+    }
+
+    if (targetColIdx < 0) {
+      const currentList = nonEmptyHeaders.map((h) => `${indexToColumnLetter(h.idx)}: ${h.label}`).join(" | ");
+      return `❌ Error: No se encontró ninguna columna coincidente con "${cleanTarget}" en ${tabTitle}. Cabeceras actuales: ${currentList || "(ninguna)"}.`;
+    }
+
+    const cachedTallerId = await dbService.getDriveFolder(uId, "sheet:Taller_Partes");
+    if (cachedTallerId && cachedTallerId === spreadsheetId && targetColIdx < 15) {
+      return `❌ Error: No se pueden eliminar las 15 columnas oficiales protegidas del libro canónico Taller_Partes.`;
+    }
+
+    const occupiedCount = Math.max(nonEmptyHeaders.length, maxDataCol + 1);
+    if (occupiedCount <= 1 || columnCount <= 1) {
+      return `❌ Error: No se puede eliminar la única columna activa restante de ${tabTitle}.`;
+    }
+
+    const colLetter = indexToColumnLetter(targetColIdx);
+    const removedLabel = String(headerRow[targetColIdx] ?? "").trim() || `Columna ${colLetter}`;
+
+    await sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: [
+          {
+            deleteDimension: {
+              range: {
+                sheetId,
+                dimension: "COLUMNS",
+                startIndex: targetColIdx,
+                endIndex: targetColIdx + 1,
+              },
+            },
+          },
+        ],
+      },
+    });
+
+    // Verificar en Google Sheets tras el borrado real
+    const verifyRes = await sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${escapedTab}!A1:Z1`,
+      valueRenderOption: "UNFORMATTED_VALUE",
+    });
+    const remainingRow: any[] = Array.isArray(verifyRes.data.values?.[0]) ? verifyRes.data.values[0] : [];
+    const remainingHeaders = remainingRow
+      .map((cell, idx) => ({ letter: indexToColumnLetter(idx), label: String(cell ?? "").trim() }))
+      .filter((c) => c.label !== "")
+      .map((c) => `${c.letter}: ${c.label}`);
+
+    const link = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
+    return (
+      `✅ Columna "${removedLabel}" (${colLetter}) eliminada físicamente de ${tabTitle} (celdas y estilo).\n` +
+      `📋 Cabeceras actuales verificadas: ${remainingHeaders.join(" | ") || "(vacío)"}\n` +
+      `🔗 [Abrir en Google Sheets](${link})`
+    );
+  } catch (err: any) {
+    return `❌ **Error al eliminar columna en la hoja:** ${err?.message || String(err)}`;
   }
 }
 

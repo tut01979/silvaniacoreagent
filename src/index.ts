@@ -5981,11 +5981,8 @@ bot.on("message:text", async (ctx) => {
     }
   }
 
-  // Notificar que está pensando con un intervalo para mantener el estado "escribiendo"
-  await ctx.replyWithChatAction("typing");
-  const typingInterval = setInterval(() => {
-    ctx.replyWithChatAction("typing").catch(() => {});
-  }, 4000);
+  // Notificar que está pensando sin bloquear si Telegram da timeout en sendChatAction
+  const stopTyping = startTypingIndicator(ctx);
 
   try {
     // Asegurar bootstrap idempotente en el primer uso con Google vinculado (si aún no existe en disco)
@@ -5999,7 +5996,7 @@ bot.on("message:text", async (ctx) => {
     }
 
     const response = await runAgent(userId, text);
-    clearInterval(typingInterval);
+    stopTyping();
     
     // Enviar respuesta de texto
     await safeReply(ctx, response);
@@ -6027,13 +6024,68 @@ bot.on("message:text", async (ctx) => {
       }
     }
   } catch (error: any) {
-    clearInterval(typingInterval);
+    stopTyping();
     console.error("Error procesando mensaje:", error);
-    await ctx.reply("❌ Ups, ocurrió un error en mi matriz de pensamiento.");
+    await ctx.reply(formatAgentFailureReply(error, "texto", userId)).catch(() => {});
   } finally {
-    clearInterval(typingInterval);
+    stopTyping();
   }
 });
+
+function startTypingIndicator(ctx: any, safetyMs?: number): () => void {
+  ctx.replyWithChatAction("typing").catch(() => {});
+  const typingInterval = setInterval(() => {
+    ctx.replyWithChatAction("typing").catch(() => {});
+  }, 4000);
+  const safetyTimeout = safetyMs
+    ? setTimeout(() => {
+        clearInterval(typingInterval);
+      }, safetyMs)
+    : null;
+  let cleared = false;
+  return () => {
+    if (cleared) return;
+    cleared = true;
+    clearInterval(typingInterval);
+    if (safetyTimeout) clearTimeout(safetyTimeout);
+  };
+}
+
+function formatAgentFailureReply(
+  error: any,
+  channelKind: "texto" | "voz" | "video" | "videonota",
+  userId: number
+): string {
+  const errMsg = String(error?.message || error?.description || "");
+  const isTelegramTimeout = channelKind === "voz" && (errMsg.includes("504") || /Timeout/i.test(errMsg));
+  if (isTelegramTimeout) {
+    return "❌ Los servidores de Telegram tardaron demasiado en entregar el mensaje de voz (504 Timeout). Por favor, prueba a enviarlo de nuevo.";
+  }
+
+  const adminIds = new Set<number>([
+    ...(config.marketing?.adminIds || []),
+    ...(config.telegram?.allowedUsers?.slice(0, 1) || []),
+    1572946817,
+  ]);
+  const isAdmin = adminIds.has(userId);
+  const isCreditsError = Boolean(error?.creditExhausted) || /OPENROUTER_CREDITS_EXHAUSTED|insufficient credits|\b402\b/i.test(errMsg);
+  const isSizeOrRateLimit = Boolean(error?.isPayloadOrRateLimit) || /\b413\b|rate_limit_exceeded|request too large/i.test(errMsg);
+
+  if (isCreditsError) {
+    return isAdmin
+      ? "💳 El proveedor principal (OpenRouter) se quedó sin créditos suficientes y el respaldo temporal no pudo completar esta petición. Recarga saldo en OpenRouter o usa /clear si vienes de pegar un texto enorme."
+      : "⏳ El servicio de IA está momentáneamente saturado. Por favor, inténtalo de nuevo en unos segundos.";
+  }
+
+  if (isSizeOrRateLimit) {
+    return "⚠️ Tu historial reciente o el texto enviado supera temporalmente el límite de tamaño del modelo de respaldo. Envía mensajes más cortos o ejecuta `/clear` para reiniciar la conversación (no borra tu Google Workspace) y reinténtalo.";
+  }
+
+  if (channelKind === "voz") return "❌ No pude procesar tu mensaje de voz en este momento. Inténtalo de nuevo.";
+  if (channelKind === "video") return "❌ No pude transcribir o procesar el audio del video.";
+  if (channelKind === "videonota") return "❌ No pude transcribir o procesar tu videonota.";
+  return "❌ Ups, ocurrió un error en mi matriz de pensamiento.";
+}
 
 async function handleTelegramMarketingImageUpload(
   ctx: any,
@@ -6144,10 +6196,7 @@ bot.on("message:photo", async (ctx) => {
     return;
   }
 
-  await ctx.replyWithChatAction("typing");
-  const typingInterval = setInterval(() => {
-    ctx.replyWithChatAction("typing").catch(() => {});
-  }, 4000);
+  const stopTyping = startTypingIndicator(ctx);
 
   try {
     const file = await ctx.api.getFile(photo.file_id);
@@ -6158,7 +6207,7 @@ bot.on("message:photo", async (ctx) => {
     const { descriptiveName, description, fileId, capacityAssessment } = await userContextStore.run({ userId }, () =>
       fileManager.processAndUpload(userId, fileUrl, originalName, true, undefined, false)
     );
-    clearInterval(typingInterval);
+    stopTyping();
 
     if (capacityAssessment && !capacityAssessment.allowVisionOrLlm) {
       await safeReply(ctx, `⚠️ ${capacityAssessment.userMessage || description}`);
@@ -6183,7 +6232,7 @@ bot.on("message:photo", async (ctx) => {
     console.error("Error procesando foto:", error);
     await ctx.reply("❌ No pude procesar o subir la imagen.");
   } finally {
-    clearInterval(typingInterval);
+    stopTyping();
   }
 });
 
@@ -6238,10 +6287,7 @@ bot.on("message:document", async (ctx) => {
     }
   }
 
-  await ctx.replyWithChatAction("typing");
-  const typingInterval = setInterval(() => {
-    ctx.replyWithChatAction("typing").catch(() => {});
-  }, 4000);
+  const stopTyping = startTypingIndicator(ctx);
 
   try {
     const file = await ctx.api.getFile(doc.file_id);
@@ -6251,7 +6297,7 @@ bot.on("message:document", async (ctx) => {
     const { descriptiveName, description, fileId, descriptionFileId, capacityAssessment } = await userContextStore.run({ userId }, () =>
       fileManager.processAndUpload(userId, fileUrl, originalName, false)
     );
-    clearInterval(typingInterval);
+    stopTyping();
 
     if (capacityAssessment && !capacityAssessment.allowVisionOrLlm && !docCaption) {
       const fileLink = fileId ? `\n🔗 [Abrir archivo en Drive](${generateDriveLink(fileId, false)})` : "";
@@ -6275,7 +6321,7 @@ bot.on("message:document", async (ctx) => {
     console.error("Error procesando documento:", error);
     await ctx.reply("❌ No pude procesar o subir el documento.");
   } finally {
-    clearInterval(typingInterval);
+    stopTyping();
   }
 });
 
@@ -6283,13 +6329,7 @@ bot.on("message:document", async (ctx) => {
 // Manejador de voz
 bot.on("message:voice", async (ctx) => {
   const userId = ctx.from.id;
-  await ctx.replyWithChatAction("typing");
-  const typingInterval = setInterval(() => {
-    ctx.replyWithChatAction("typing").catch(() => {});
-  }, 4000);
-  const safetyTimeout = setTimeout(() => {
-    clearInterval(typingInterval);
-  }, 90000);
+  const stopTyping = startTypingIndicator(ctx, 90000);
 
   try {
     const file = await ctx.api.getFile(ctx.message.voice.file_id);
@@ -6304,7 +6344,7 @@ bot.on("message:voice", async (ctx) => {
     // Escaneo de seguridad del audio transcrito
     const voiceThreat = checkMaliciousPattern(transcribedText);
     if (voiceThreat) {
-      clearInterval(typingInterval);
+      stopTyping();
       const warning = await handleSecurityAlert(userId, ctx.from.username || "Usuario de Telegram", `Transcripción de voz: "${transcribedText}" (${voiceThreat})`);
       return await ctx.reply(warning);
     }
@@ -6313,13 +6353,13 @@ bot.on("message:voice", async (ctx) => {
 
     // Onboarding escalonado activo por voz
     if (await handleActiveOnboardingReply(userId, transcribedText, ctx)) {
-      clearInterval(typingInterval);
+      stopTyping();
       return;
     }
 
     // Intención de cambio de voz detectada en nota de voz
     if (await handleVoiceChangeIntent(userId, transcribedText, ctx)) {
-      clearInterval(typingInterval);
+      stopTyping();
       return;
     }
 
@@ -6329,7 +6369,7 @@ bot.on("message:voice", async (ctx) => {
     if (!isAwaiting) {
       const courtesyReply = checkCourtesyGreeting(transcribedText);
       if (courtesyReply) {
-        clearInterval(typingInterval);
+        stopTyping();
         await dbService.addMessage(userId, "user", transcribedText);
         await dbService.addMessage(userId, "assistant", courtesyReply);
         await ctx.reply(courtesyReply);
@@ -6349,7 +6389,7 @@ bot.on("message:voice", async (ctx) => {
 
     // 2. Procesar con el agente (marcando origen de nota de voz para validar correos escritos)
     const response = await runAgent(userId, transcribedText, { inboundWasAudio: true });
-    clearInterval(typingInterval);
+    stopTyping();
     
     // 3. Responder con texto
     await safeReply(ctx, response);
@@ -6368,25 +6408,16 @@ bot.on("message:voice", async (ctx) => {
     }
   } catch (error: any) {
     console.error("Error procesando audio:", error);
-    const isTimeout = error?.message?.includes("504") || error?.description?.includes("Timeout");
-    if (isTimeout) {
-      await ctx.reply("❌ Los servidores de Telegram tardaron demasiado en entregar el mensaje de voz (504 Timeout). Por favor, prueba a enviarlo de nuevo.");
-    } else {
-      await ctx.reply("❌ No pude procesar tu mensaje de voz.");
-    }
+    await ctx.reply(formatAgentFailureReply(error, "voz", userId)).catch(() => {});
   } finally {
-    clearInterval(typingInterval);
-    clearTimeout(safetyTimeout);
+    stopTyping();
   }
 });
 
 // Manejador de videonotas (mensajes de video redondos)
 bot.on("message:video_note", async (ctx) => {
   const userId = ctx.from.id;
-  await ctx.replyWithChatAction("typing");
-  const typingInterval = setInterval(() => {
-    ctx.replyWithChatAction("typing").catch(() => {});
-  }, 4000);
+  const stopTyping = startTypingIndicator(ctx);
 
   try {
     const file = await ctx.api.getFile(ctx.message.video_note.file_id);
@@ -6401,7 +6432,7 @@ bot.on("message:video_note", async (ctx) => {
     // Escaneo de seguridad del texto
     const threat = checkMaliciousPattern(transcribedText);
     if (threat) {
-      clearInterval(typingInterval);
+      stopTyping();
       const warning = await handleSecurityAlert(userId, ctx.from.username || "Usuario de Telegram", `Transcripción de videonota: "${transcribedText}" (${threat})`);
       return await ctx.reply(warning);
     }
@@ -6413,7 +6444,7 @@ bot.on("message:video_note", async (ctx) => {
     if (!isAwaiting) {
       const courtesyReply = checkCourtesyGreeting(transcribedText);
       if (courtesyReply) {
-        clearInterval(typingInterval);
+        stopTyping();
         await dbService.addMessage(userId, "user", transcribedText);
         await dbService.addMessage(userId, "assistant", courtesyReply);
         await ctx.reply(courtesyReply);
@@ -6432,7 +6463,7 @@ bot.on("message:video_note", async (ctx) => {
 
     // 2. Procesar con el agente (marcando origen de nota de voz para validar correos escritos)
     const response = await runAgent(userId, transcribedText, { inboundWasAudio: true });
-    clearInterval(typingInterval);
+    stopTyping();
 
     // 3. Responder con texto
     await safeReply(ctx, response);
@@ -6451,9 +6482,9 @@ bot.on("message:video_note", async (ctx) => {
     }
   } catch (error) {
     console.error("Error procesando videonota:", error);
-    await ctx.reply("❌ No pude transcribir tu videonota.");
+    await ctx.reply(formatAgentFailureReply(error, "videonota", userId)).catch(() => {});
   } finally {
-    clearInterval(typingInterval);
+    stopTyping();
   }
 });
 
@@ -6590,10 +6621,7 @@ bot.on("message:video", async (ctx) => {
     }
   }
 
-  await ctx.replyWithChatAction("typing");
-  const typingInterval = setInterval(() => {
-    ctx.replyWithChatAction("typing").catch(() => {});
-  }, 4000);
+  const stopTyping = startTypingIndicator(ctx);
 
   try {
     const file = await ctx.api.getFile(ctx.message.video.file_id);
@@ -6608,7 +6636,7 @@ bot.on("message:video", async (ctx) => {
     // Escaneo de seguridad del texto
     const threat = checkMaliciousPattern(transcribedText);
     if (threat) {
-      clearInterval(typingInterval);
+      stopTyping();
       const warning = await handleSecurityAlert(userId, ctx.from.username || "Usuario de Telegram", `Transcripción de video: "${transcribedText}" (${threat})`);
       return await ctx.reply(warning);
     }
@@ -6617,16 +6645,16 @@ bot.on("message:video", async (ctx) => {
 
     // 2. Procesar con el agente (marcando origen de nota de voz para validar correos escritos)
     const response = await runAgent(userId, transcribedText, { inboundWasAudio: true });
-    clearInterval(typingInterval);
+    stopTyping();
 
     // 3. Responder con texto
     await safeReply(ctx, response);
     await sendPendingGeneratedDocuments(ctx, userId);
   } catch (error) {
     console.error("Error procesando video:", error);
-    await ctx.reply("❌ No pude transcribir el audio del video.");
+    await ctx.reply(formatAgentFailureReply(error, "video", userId)).catch(() => {});
   } finally {
-    clearInterval(typingInterval);
+    stopTyping();
   }
 });
 

@@ -59,25 +59,206 @@ function buildUniqueModels(candidates: Array<string | undefined>): string[] {
   return out;
 }
 
-function prepareGroqMessages(messages: any[], maxMessages?: number): any[] {
-  const clean = messages.map((m) => {
-    if (typeof m === "object" && m !== null) {
+function isOpenRouterCreditsError(error: any): boolean {
+  const status = Number(error?.status ?? error?.response?.status ?? 0);
+  const msg = String(error?.message || error?.error?.message || "");
+  return (
+    status === 402 ||
+    /\b402\b|insufficient credits|requires more credits|not enough credits|out of credits/i.test(msg)
+  );
+}
+
+function isRateOrPayloadLimitError(error: any): boolean {
+  const status = Number(error?.status ?? error?.response?.status ?? 0);
+  const msg = String(error?.message || "");
+  return status === 413 || /\b413\b|request too large|rate_limit_exceeded/i.test(msg);
+}
+
+function decorateLlmError(lastError: any, creditExhausted: boolean, fallbackMessage: string): Error {
+  const errMsg = String(lastError?.message || fallbackMessage);
+  const enriched: any =
+    lastError instanceof Error ? lastError : new Error(errMsg);
+  if (creditExhausted) {
+    enriched.creditExhausted = true;
+    if (!/OPENROUTER_CREDITS_EXHAUSTED/i.test(enriched.message || "")) {
+      enriched.message = `[OPENROUTER_CREDITS_EXHAUSTED] ${enriched.message || errMsg}`;
+    }
+  }
+  if (isRateOrPayloadLimitError(lastError)) {
+    enriched.isPayloadOrRateLimit = true;
+  }
+  return enriched;
+}
+
+export function compactLongText(text: string, maxChars: number): string {
+  const raw = String(text ?? "");
+  if (!maxChars || maxChars <= 0 || raw.length <= maxChars) return raw;
+  if (maxChars < 320) return raw.slice(0, maxChars);
+
+  const reserveForNotice = 130;
+  const usable = Math.max(180, maxChars - reserveForNotice);
+  const headChars = Math.floor(usable * 0.62);
+  const tailChars = Math.max(0, usable - headChars);
+  const omitted = Math.max(0, raw.length - headChars - tailChars);
+
+  return (
+    raw.slice(0, headChars).trimEnd() +
+    `\n\n... [texto largo compactado: ${omitted} caracteres centrales omitidos para ahorrar tokens y evitar saturación] ...\n\n` +
+    (tailChars > 0 ? raw.slice(-tailChars).trimStart() : "")
+  );
+}
+
+function cloneAndCompactMessageContent(msg: any, maxChars: number): any {
+  if (!msg || typeof msg !== "object") return msg;
+  const copy: any = { ...msg };
+  delete copy.refusal;
+
+  if (typeof copy.content === "string") {
+    copy.content = compactLongText(copy.content, maxChars);
+  } else if (Array.isArray(copy.content)) {
+    copy.content = copy.content.map((part: any) => {
+      if (part && typeof part === "object" && part.type === "text" && typeof part.text === "string") {
+        return { ...part, text: compactLongText(part.text, maxChars) };
+      }
+      return part;
+    });
+  }
+  return copy;
+}
+
+function measureMessageChars(msg: any): number {
+  if (!msg || typeof msg !== "object") return String(msg ?? "").length;
+  let total = 0;
+  if (typeof msg.content === "string") {
+    total += msg.content.length;
+  } else if (Array.isArray(msg.content)) {
+    for (const part of msg.content) {
+      if (part && typeof part === "object" && part.type === "text" && typeof part.text === "string") {
+        total += part.text.length;
+      }
+    }
+  }
+  if (Array.isArray(msg.tool_calls)) {
+    total += JSON.stringify(msg.tool_calls).length;
+  }
+  return total;
+}
+
+export interface CompactContextOptions {
+  maxHistoryMsgChars: number;
+  maxCurrentUserMsgChars: number;
+  maxToolMsgChars: number;
+  maxMessages?: number;
+  maxNonSystemTotalChars?: number;
+}
+
+export function compactMessagesForContext(messages: any[], opts: CompactContextOptions): any[] {
+  if (!Array.isArray(messages) || messages.length === 0) return [];
+
+  let lastUserIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+
+  const clean = messages.map((m, idx) => {
+    if (!m || typeof m !== "object") return m;
+    if (idx === 0 && m.role === "system") {
       const copy = { ...m };
       delete (copy as any).refusal;
-      if (copy.role === "tool" && typeof copy.content === "string" && copy.content.length > 2500) {
-        copy.content = copy.content.substring(0, 2500) + "\n...[contenido truncado para optimizar tokens]";
-      }
       return copy;
     }
-    return m;
+
+    let limit = opts.maxHistoryMsgChars;
+    if (m.role === "system") {
+      limit = Math.max(opts.maxCurrentUserMsgChars, 12000);
+    } else if (m.role === "tool") {
+      limit = opts.maxToolMsgChars;
+    } else if (idx === lastUserIdx) {
+      limit = opts.maxCurrentUserMsgChars;
+    }
+    return cloneAndCompactMessageContent(m, limit);
   });
 
-  if (maxMessages && clean.length > maxMessages) {
-    const sys = clean[0]?.role === "system" ? [clean[0]] : [];
-    const tail = clean.slice(-(maxMessages - sys.length));
-    return [...sys, ...tail];
+  const hasLeadingSystem = clean[0]?.role === "system";
+  const sys = hasLeadingSystem ? [clean[0]] : [];
+  const restStart = sys.length;
+
+  // Agrupar assistant(tool_calls) + tool results para no romper tool_call_id al recortar historial
+  type MsgGroup = { msgs: any[]; chars: number; includesLastUser: boolean };
+  const groups: MsgGroup[] = [];
+  for (let i = restStart; i < clean.length; ) {
+    const cur = clean[i];
+    if (cur?.role === "assistant" && Array.isArray(cur.tool_calls) && cur.tool_calls.length > 0) {
+      const chunk = [cur];
+      let j = i + 1;
+      while (j < clean.length && clean[j]?.role === "tool") {
+        chunk.push(clean[j]);
+        j++;
+      }
+      const chars = chunk.reduce((acc, item) => acc + measureMessageChars(item), 0);
+      groups.push({ msgs: chunk, chars, includesLastUser: false });
+      i = j;
+    } else {
+      groups.push({
+        msgs: [cur],
+        chars: measureMessageChars(cur),
+        includesLastUser: i === lastUserIdx,
+      });
+      i++;
+    }
   }
-  return clean;
+
+  let kept = groups;
+  const maxNonSysCount =
+    opts.maxMessages && opts.maxMessages > sys.length ? opts.maxMessages - sys.length : Infinity;
+
+  const countMsgs = (arr: MsgGroup[]) => arr.reduce((acc, g) => acc + g.msgs.length, 0);
+  const countChars = (arr: MsgGroup[]) => arr.reduce((acc, g) => acc + g.chars, 0);
+
+  while (kept.length > 1 && countMsgs(kept) > maxNonSysCount && !kept[0].includesLastUser) {
+    kept = kept.slice(1);
+  }
+
+  if (opts.maxNonSystemTotalChars && opts.maxNonSystemTotalChars > 0) {
+    while (kept.length > 1 && countChars(kept) > opts.maxNonSystemTotalChars && !kept[0].includesLastUser) {
+      kept = kept.slice(1);
+    }
+
+    if (countChars(kept) > opts.maxNonSystemTotalChars) {
+      kept = kept.map((g, gIdx) => {
+        const isLastGroup = gIdx === kept.length - 1;
+        const shrunkMsgs = g.msgs.map((msg) => {
+          if (msg.role === "tool") {
+            return cloneAndCompactMessageContent(msg, Math.min(opts.maxToolMsgChars, isLastGroup ? 1600 : 900));
+          }
+          if (msg.role === "user" && g.includesLastUser) {
+            return cloneAndCompactMessageContent(msg, Math.min(opts.maxCurrentUserMsgChars, 3500));
+          }
+          return cloneAndCompactMessageContent(msg, Math.min(opts.maxHistoryMsgChars, 900));
+        });
+        return {
+          ...g,
+          msgs: shrunkMsgs,
+          chars: shrunkMsgs.reduce((acc, item) => acc + measureMessageChars(item), 0),
+        };
+      });
+    }
+  }
+
+  return [...sys, ...kept.flatMap((g) => g.msgs)];
+}
+
+function prepareGroqMessages(messages: any[], maxMessages?: number): any[] {
+  return compactMessagesForContext(messages, {
+    maxHistoryMsgChars: 1400,
+    maxCurrentUserMsgChars: 4200,
+    maxToolMsgChars: 2000,
+    maxMessages,
+    maxNonSystemTotalChars: 12000,
+  });
 }
 
 export const llmService = {
@@ -173,12 +354,18 @@ export const llmService = {
       ...OPENROUTER_CHAT_FALLBACKS,
     ]);
     let lastError: any = null;
+    let creditExhausted = false;
+    const openRouterMessages = compactMessagesForContext(messages, {
+      maxHistoryMsgChars: 3500,
+      maxCurrentUserMsgChars: 18000,
+      maxToolMsgChars: 10000,
+    });
 
     if (config.llm.openRouterKey) {
       for (const target of openRouterModels) {
         try {
           const response = await openRouter.chat.completions.create({
-            messages,
+            messages: openRouterMessages,
             model: target,
           });
           const msg = response.choices[0].message;
@@ -188,6 +375,11 @@ export const llmService = {
           return msg;
         } catch (error: any) {
           lastError = error;
+          if (isOpenRouterCreditsError(error)) {
+            creditExhausted = true;
+            console.warn(`💳 [LLM chatSimple] Créditos de OpenRouter agotados (${target}). Saltando a Groq.`);
+            break;
+          }
           console.warn(`⚠️ [LLM chatSimple] OpenRouter (${target}) falló:`, error.message);
         }
       }
@@ -216,7 +408,7 @@ export const llmService = {
     }
 
     console.error("❌ Error en llmService.chatSimple (todos los modelos fallaron):", lastError?.message || "Sin proveedores");
-    throw lastError || new Error("No hay modelos LLM disponibles");
+    throw decorateLlmError(lastError, creditExhausted, "No hay modelos LLM disponibles");
   },
 
   async chat(messages: any[], model?: string, userId?: number) {
@@ -835,7 +1027,7 @@ export const llmService = {
         type: "function",
         function: {
           name: "sheets_write",
-          description: "Escribe o actualiza datos en una hoja de cálculo. values DEBE ser una matriz 2D (array de arrays: [[fila1_col1, fila1_col2], [fila2_col1, fila2_col2]]). Está estrictamente prohibido pasar strings con punto y coma (';') o texto plano para matrices. Tras crear Taller_Partes formateado, añadir partes solo con append/write en la siguiente fila vacía (ej: 'A3'); no volver a escribir cabeceras.",
+          description: "Escribe o actualiza datos en una hoja de cálculo. values DEBE ser una matriz 2D (array de arrays: [[fila1_col1, fila1_col2], [fila2_col1, fila2_col2]]). Está estrictamente prohibido pasar strings con punto y coma (';') o texto plano para matrices. IMPORTANTE: sheets_write SOLO sobrescribe las celdas del rango indicado (p.ej. A1:J3) y NO borra ni limpia columnas existentes a la derecha (como K1); si quieres añadir o eliminar una columna, usa sheets_add_column o sheets_delete_column. Tras crear Taller_Partes formateado, añadir partes solo con append/write en la siguiente fila vacía (ej: 'A3'); no volver a escribir cabeceras.",
           parameters: {
             type: "object",
             properties: {
@@ -867,6 +1059,21 @@ export const llmService = {
             properties: {
               spreadsheet_id: { type: "string", description: "ID real de la hoja de cálculo" },
               column_name: { type: "string", description: "Nombre exacto de la columna nueva a añadir (ej: 'Observaciones')" }
+            },
+            required: ["spreadsheet_id", "column_name"]
+          }
+        }
+      },
+      {
+        type: "function",
+        function: {
+          name: "sheets_delete_column",
+          description: "Elimina físicamente una columna completa (valores, cabecera azul, bordes y ancho) de una hoja de Google Sheets existente por su nombre de cabecera (ej: 'Enlace PDF Propuesta') o letra de columna (ej: 'K'). Úsala SIEMPRE que el usuario pida borrar, quitar o eliminar una columna/casilla; PROHIBIDO intentar borrar columnas reescribiendo A1:J con sheets_write.",
+          parameters: {
+            type: "object",
+            properties: {
+              spreadsheet_id: { type: "string", description: "ID real de la hoja de cálculo" },
+              column_name: { type: "string", description: "Nombre exacto (o parcial único) de la cabecera o letra de columna a eliminar (ej: 'Enlace PDF Propuesta' o 'K')" }
             },
             required: ["spreadsheet_id", "column_name"]
           }
@@ -1567,14 +1774,20 @@ export const llmService = {
     }
 
     const openRouterModels = buildUniqueModels([targetModel, ...OPENROUTER_CHAT_FALLBACKS]);
+    const openRouterMessages = compactMessagesForContext(messages, {
+      maxHistoryMsgChars: 3500,
+      maxCurrentUserMsgChars: 18000,
+      maxToolMsgChars: 10000,
+    });
     let lastError: any = null;
+    let creditExhausted = false;
 
     if (config.llm.openRouterKey) {
       for (const orModel of openRouterModels) {
         try {
           console.log(`🤖 [LLM] Usando OpenRouter (${orModel})...`);
           const response = await openRouter.chat.completions.create({
-            messages,
+            messages: openRouterMessages,
             model: orModel,
             temperature: 0.5,
             tools,
@@ -1582,6 +1795,11 @@ export const llmService = {
           return response.choices[0].message;
         } catch (error: any) {
           lastError = error;
+          if (isOpenRouterCreditsError(error)) {
+            creditExhausted = true;
+            console.warn(`💳 [LLM] Créditos de OpenRouter agotados o insuficientes (${orModel}). Saltando a Groq.`);
+            break;
+          }
           console.warn(`⚠️ OpenRouter (${orModel}) falló:`, error.message);
         }
       }
@@ -1612,7 +1830,7 @@ export const llmService = {
     }
 
     console.error("❌ Todos los modelos de LLM fallaron:", lastError?.message || "Sin proveedores");
-    throw lastError || new Error("No hay modelos LLM disponibles");
+    throw decorateLlmError(lastError, creditExhausted, "No hay modelos LLM disponibles");
   },
 
   async chatWithoutTools(messages: any[], model?: string): Promise<string> {
@@ -1620,20 +1838,31 @@ export const llmService = {
       model || config.llm.openRouterModel,
       ...OPENROUTER_CHAT_FALLBACKS,
     ]);
+    const openRouterMessages = compactMessagesForContext(messages, {
+      maxHistoryMsgChars: 3500,
+      maxCurrentUserMsgChars: 18000,
+      maxToolMsgChars: 10000,
+    });
     let lastError: any = null;
+    let creditExhausted = false;
 
     if (config.llm.openRouterKey) {
       for (const orModel of openRouterModels) {
         try {
           console.log(`🤖 [LLM] Chat sin herramientas usando OpenRouter (${orModel})...`);
           const response = await openRouter.chat.completions.create({
-            messages,
+            messages: openRouterMessages,
             model: orModel,
             temperature: 0.3,
           });
           return stripThinkingTags(response.choices[0].message.content || "");
         } catch (error: any) {
           lastError = error;
+          if (isOpenRouterCreditsError(error)) {
+            creditExhausted = true;
+            console.warn(`💳 [LLM] Créditos de OpenRouter agotados (${orModel}). Saltando a Groq.`);
+            break;
+          }
           console.warn(`⚠️ OpenRouter sin herramientas (${orModel}) falló:`, error.message);
         }
       }
@@ -1658,7 +1887,7 @@ export const llmService = {
     }
 
     console.error("❌ Todos los fallbacks de chat sin herramientas fallaron:", lastError?.message || "Sin proveedores");
-    throw lastError || new Error("No hay modelos LLM disponibles");
+    throw decorateLlmError(lastError, creditExhausted, "No hay modelos LLM disponibles");
   },
 
   async chatEva(messages: any[]): Promise<string> {

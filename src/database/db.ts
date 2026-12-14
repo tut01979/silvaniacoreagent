@@ -347,12 +347,24 @@ export const dbService = {
   },
 
   addMessage: async (userId: number, role: string, content: string) => {
+    // Compactar solo mensajes individuales verdaderamente gigantes (>24k chars, p.ej. logs pegados)
+    // para no saturar SQLite, Drive ni la ventana de tokens en turnos posteriores.
+    let storedContent = typeof content === "string" ? content : String(content ?? "");
+    const MAX_STORED_MESSAGE_CHARS = 24000;
+    if (storedContent.length > MAX_STORED_MESSAGE_CHARS) {
+      const head = storedContent.slice(0, 14500).trimEnd();
+      const tail = storedContent.slice(-9000).trimStart();
+      const omitted = Math.max(0, storedContent.length - 14500 - 9000);
+      storedContent =
+        `${head}\n\n... [mensaje gigante compactado al guardar: ${omitted} caracteres centrales omitidos] ...\n\n${tail}`;
+    }
+
     // Siempre guardamos en local como respaldo
     const stmt = db.prepare("INSERT INTO messages (userId, role, content) VALUES (?, ?, ?)");
-    stmt.run(userId, role, content);
+    stmt.run(userId, role, storedContent);
 
     if (config.db.useFirebase) {
-      await firestoreService.addMessage(userId, role, content);
+      await firestoreService.addMessage(userId, role, storedContent);
     }
   },
 
