@@ -357,9 +357,10 @@ export interface LeadsCrmBackendAdapter {
   isSpreadsheetAlive(spreadsheetId: string, userId: number): Promise<boolean>;
   findSpreadsheetByTitle(title: string, userId: number): Promise<string | null>;
   createSpreadsheet(title: string, userId: number): Promise<{ ok: boolean; spreadsheetId?: string; error?: string }>;
-  readRows(spreadsheetId: string, userId: number): Promise<{ ok: boolean; tabTitle: string; rows: any[][]; error?: string }>;
+  readRows(spreadsheetId: string, userId: number): Promise<{ ok: boolean; tabTitle: string; sheetTitle?: string; rows: any[][]; error?: string }>;
   batchWriteRange(spreadsheetId: string, range: string, values: any[][], userId: number, skipStyle?: boolean): Promise<{ ok: boolean; error?: string }>;
   applyVisualStyle?(spreadsheetId: string, tabTitle: string, totalRows: number, userId: number): Promise<void>;
+  renameSpreadsheetIfMismatch?(spreadsheetId: string, expectedTitle: string, userId: number): Promise<void>;
 }
 
 function escapeTabName(title: string): string {
@@ -522,15 +523,16 @@ const defaultAdapter: LeadsCrmBackendAdapter = {
     return { ok: true, spreadsheetId: id };
   },
 
-  async readRows(spreadsheetId: string, userId: number): Promise<{ ok: boolean; tabTitle: string; rows: any[][]; error?: string }> {
+  async readRows(spreadsheetId: string, userId: number): Promise<{ ok: boolean; tabTitle: string; sheetTitle?: string; rows: any[][]; error?: string }> {
     try {
       const auth = await getGoogleAuthForUser(userId);
       if (auth) {
         const sheets = google.sheets({ version: "v4", auth });
         const meta = await sheets.spreadsheets.get({
           spreadsheetId,
-          fields: "sheets(properties(title))",
+          fields: "properties.title,sheets(properties(title))",
         });
+        const sheetTitle = meta?.data?.properties?.title || undefined;
         const tabTitle = meta?.data?.sheets?.[0]?.properties?.title || "Hoja 1";
         const vals = await sheets.spreadsheets.values.get({
           spreadsheetId,
@@ -540,6 +542,7 @@ const defaultAdapter: LeadsCrmBackendAdapter = {
         return {
           ok: true,
           tabTitle,
+          sheetTitle,
           rows: Array.isArray(vals?.data?.values) ? vals.data.values : [],
         };
       }
@@ -587,6 +590,27 @@ const defaultAdapter: LeadsCrmBackendAdapter = {
       });
     } catch (styleErr: any) {
       console.warn("⚠️ [LeadsCRM] No se pudo aplicar formato visual homogéneo:", styleErr?.message || styleErr);
+    }
+  },
+
+  async renameSpreadsheetIfMismatch(
+    spreadsheetId: string,
+    expectedTitle: string,
+    userId: number
+  ): Promise<void> {
+    try {
+      const auth = await getGoogleAuthForUser(userId);
+      if (!auth) return;
+      const sheets = google.sheets({ version: "v4", auth });
+      await sheets.spreadsheets.batchUpdate({
+        spreadsheetId,
+        requestBody: {
+          requests: [{ updateSpreadsheetProperties: { properties: { title: expectedTitle }, fields: "title" } }],
+        },
+      });
+      console.log(`🛡️ [LeadsCRM] Título restaurado a "${expectedTitle}" en ${spreadsheetId}`);
+    } catch (err: any) {
+      console.warn("⚠️ [LeadsCRM] No se pudo restaurar título CRM:", err?.message || err);
     }
   },
 };
@@ -640,6 +664,31 @@ export function createLeadsCrmService(adapter: LeadsCrmBackendAdapter = defaultA
     const title = getTitle(opts);
     const cacheKey = `crm:leads:${title.toLowerCase()}`;
 
+    const isBudgetDumpRow = (row: any[]): boolean => {
+      if (!Array.isArray(row) || row.length === 0) return false;
+      const c0 = String(row[0] ?? "").trim();
+      const c1 = String(row[1] ?? "").trim();
+      const c2 = String(row[2] ?? "").trim();
+      const c3 = String(row[3] ?? "").trim();
+      const c4 = String(row[4] ?? "").trim();
+      if (/^(?:fecha:|proforma\b|presupuesto\b|factura\b|cliente:|veh[ií]culo:|tel[eé]fono:|unidad$|concepto$|servicio\s*\/|tratamiento\s*\/|cap[ií]tulo\s*\/|datos del emisor|nota(?:\s+fiscal)?:|condiciones:|especialista:|validez:|proyecto:)/i.test(c0)) {
+        return true;
+      }
+      if (/^(?:total|subtotal|iva\b|irpf\b)/i.test(c2) || /^(?:total|subtotal|iva\b|irpf\b)/i.test(c3)) {
+        return true;
+      }
+      if (/^=/.test(c3) || /^=/.test(c4) || /^=SUMA?\(/i.test(`${c2} ${c3} ${c4}`)) {
+        return true;
+      }
+      if (/^(?:diagn[oó]stico\s+inicial|presupuesto\s+sujeto)/i.test(c0) && /^(?:total|subtotal)/i.test(c2)) {
+        return true;
+      }
+      if (/^\d+(?:[.,]\d+)?$/.test(c0) && c1 && !/^\d{4}-\d{2}-\d{2}$/.test(c0) && Number(c0.replace(",", ".")) < 1000 && (!c3 || /^[\d=]/.test(c3))) {
+        return true;
+      }
+      return false;
+    };
+
     const ensureHeadersAndStyle = async (
       spreadsheetId: string
     ): Promise<{ ok: boolean; tabTitle?: string; rowCount?: number; error?: string }> => {
@@ -647,15 +696,55 @@ export function createLeadsCrmService(adapter: LeadsCrmBackendAdapter = defaultA
       if (!readRes.ok) {
         return { ok: false, error: readRes.error || "No se pudo leer cabecera del CRM." };
       }
+      if (
+        adapter.renameSpreadsheetIfMismatch &&
+        readRes.sheetTitle &&
+        /^(?:presupuesto|proforma|factura|cotizaci[oó]n)/i.test(readRes.sheetTitle.trim()) &&
+        !/crm/i.test(readRes.sheetTitle)
+      ) {
+        await adapter.renameSpreadsheetIfMismatch(spreadsheetId, title, userId);
+      }
+
       const firstRow = readRes.rows[0] || [];
       const secondRowStr = (readRes.rows[1] || []).map((c: any) => String(c || "").toLowerCase()).join(" ");
       const hasCorruptedTallerRow2 =
         secondRowStr.includes("matrícula") && secondRowStr.includes("diagnóstico") && secondRowStr.includes("avería");
+      const hasBudgetContamination = readRes.rows.slice(0, 25).some((r) => isBudgetDumpRow(r));
       const hasHeader =
         firstRow.length >= 2 &&
         String(firstRow[0] || "").trim().toLowerCase() === "fecha" &&
         String(firstRow[1] || "").trim().toLowerCase() === "nombre";
       let headersUpdated = false;
+
+      if (hasBudgetContamination) {
+        const cleanDataRows = readRes.rows
+          .slice(1)
+          .filter((r) => Array.isArray(r) && r.some((c) => String(c ?? "").trim() !== "") && !isBudgetDumpRow(r))
+          .filter((r) => {
+            const nameVal = String(r[1] ?? "").trim();
+            const chanOrDate = String(r[0] ?? "").trim() || String(r[2] ?? "").trim();
+            return nameVal.length > 0 && chanOrDate.length > 0;
+          })
+          .map((r) => LEADS_CRM_HEADERS.map((_, idx) => r[idx] ?? ""));
+        const totalPad = Math.max(readRes.rows.length + 2, cleanDataRows.length + 1, 16);
+        const healedMatrix: any[][] = [[...LEADS_CRM_HEADERS], ...cleanDataRows];
+        while (healedMatrix.length < totalPad) {
+          healedMatrix.push(["", "", "", "", "", "", "", "", "", ""]);
+        }
+        const healWrite = await adapter.batchWriteRange(
+          spreadsheetId,
+          `${escapeTabName(readRes.tabTitle)}!A1:J${healedMatrix.length}`,
+          healedMatrix,
+          userId,
+          true
+        );
+        if (!healWrite.ok) return { ok: false, error: healWrite.error };
+        headersUpdated = true;
+        const healedRowCount = Math.max(cleanDataRows.length + 1, 2);
+        await ensureVisualStyle(spreadsheetId, readRes.tabTitle || "Hoja 1", healedRowCount, userId, true);
+        return { ok: true, tabTitle: readRes.tabTitle, rowCount: healedRowCount };
+      }
+
       if (!hasHeader || firstRow.length < LEADS_CRM_HEADERS.length || !String(firstRow[9] || "").trim()) {
         const w = await adapter.batchWriteRange(
           spreadsheetId,

@@ -3,6 +3,7 @@ import { formatFolderLink } from "../services/linkFormatter.js";
 import { folderCacheService, isNotFoundError, isZombieFolder } from "../services/folderCache.js";
 import { userContextStore } from "../services/context.js";
 import { dbService } from "../database/db.js";
+import { config } from "../config/config.js";
 import { getGoogleAuthForUser } from "./googleAuth.js";
 import { google } from "googleapis";
 import {
@@ -1125,7 +1126,7 @@ export const sheetsCreate = async (title: string, userId?: number) => {
   try {
     const uId = userId || userContextStore.getStore()?.userId || 0;
     const isBudgetOrInvoice = /\b(presupuesto|proforma|cotizaci[oó]n|budget|factura|invoice)\b/i.test(title);
-    const isCrmSheet = /\b(crm|leads\s*crm|silvania leads)\b/i.test(title);
+    const isCrmSheet = /\b(?:silvania\s+leads\s+crm|leads\s*(?:crm|y\s+citas)|crm)\b/i.test(title);
     const isTallerOrPartes = !isBudgetOrInvoice && !isCrmSheet && /\b(taller|partes)\b/i.test(title);
     const isCanonicalPartes = !isBudgetOrInvoice && !isCrmSheet && /taller[-_ ]?partes/i.test(title);
 
@@ -1222,7 +1223,9 @@ export const sheetsCreate = async (title: string, userId?: number) => {
       }
     }
     
-    await dbService.saveDriveFolder(uId, "sheet:LAST_ACTIVE", `${id}|${cleanTitle}`);
+    if (!isCrmSheet && !isCanonicalPartes && !/leads\s+y\s+citas/i.test(cleanTitle)) {
+      await dbService.saveDriveFolder(uId, "sheet:LAST_ACTIVE", `${id}|${cleanTitle}`);
+    }
 
     return `SPREADSHEET_ID=${id}\n` +
            `LINK=${link}\n` +
@@ -1802,18 +1805,141 @@ async function readExistingSheetValues(spreadsheetId: string, uId: number): Prom
   }
 }
 
+const GUARD_STOPWORDS = new Set([
+  "cliente", "ejemplo", "particular", "nombre", "pendiente", "taller", "clinica", "dental",
+  "agencia", "reformas", "silvania", "empresa", "sociedad", "limitada", "anonima", "sl", "slu", "sa",
+]);
+
+function extractGuardTokens(raw: string): string[] {
+  return String(raw || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length >= 3 && !GUARD_STOPWORDS.has(t));
+}
+
+export function isProtectedCrmOrLeadsSheet(title?: string | null, rows?: any[][]): boolean {
+  const cleanTitle = String(title || "").trim();
+  if (/\b(?:silvania\s+leads\s+crm|leads\s*(?:crm|y\s+citas)|crm|taller[_ ]?partes)\b/i.test(cleanTitle)) {
+    return true;
+  }
+  const r0 = Array.isArray(rows?.[0]) ? rows[0].map((c: any) => String(c || "").trim().toLowerCase()) : [];
+  if (
+    r0.length >= 3 &&
+    ((r0[0] === "fecha" && r0[1] === "nombre" && r0.some((c) => c === "canal" || c === "observaciones" || c === "estado")) ||
+      (r0[0] === "nombre" && r0[1] === "email" && r0.some((c) => c.includes("fecha cita") || c.includes("link"))))
+  ) {
+    return true;
+  }
+  const r1 = Array.isArray(rows?.[1]) ? rows[1].map((c: any) => String(c || "").trim().toLowerCase()) : [];
+  if (
+    r1.some((c) => c.includes("matrícula") || c === "matricula") &&
+    r1.some((c) => c.includes("diagnóstico") || c.includes("averia") || c.includes("avería"))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export async function isKnownProtectedSheetId(spreadsheetId: string, uId: number): Promise<boolean> {
+  if (!spreadsheetId || !isValidSpreadsheetId(spreadsheetId)) return false;
+  if ((config.leads?.sheetId || "").trim() === spreadsheetId) return true;
+  if (!uId) return false;
+  try {
+    const [rawLeadsCitas, rawTaller, crmEntries] = await Promise.all([
+      dbService.getDriveFolder(uId, "sheet:Leads_y_Citas_Agendadas"),
+      dbService.getDriveFolder(uId, "sheet:Taller_Partes"),
+      dbService.listDriveFoldersByPrefix(uId, "crm:leads:"),
+    ]);
+    if (rawLeadsCitas && rawLeadsCitas.split("|")[0] === spreadsheetId) return true;
+    if (rawTaller && rawTaller.split("|")[0] === spreadsheetId) return true;
+    if (crmEntries.some((e) => e.folderId === spreadsheetId)) return true;
+  } catch {}
+  return false;
+}
+
+function inspectExistingDocumentGuardMeta(rows: any[][]): {
+  isIssuedInvoice: boolean;
+  isBudget: boolean;
+  clientName: string;
+} {
+  const r0 = String(rows?.[0]?.[0] || "").trim();
+  const r2 = String(rows?.[2]?.[0] || "").trim();
+  const banner = `${r0} ${r2}`.trim();
+  const isIssuedInvoice = /^FACTURA\b/i.test(r0) && !/PROFORMA/i.test(banner);
+  const isBudget = /^(?:PRESUPUESTO|PROPUESTA\s+DE\s+HONORARIOS|PROFORMA)\b/i.test(r0) || /^PRESUPUESTO\b/i.test(r2);
+
+  let clientName = "";
+  for (let r = 3; r < Math.min(rows.length, 12); r++) {
+    const c0 = String(rows[r]?.[0] || "").trim();
+    const c1 = String(rows[r]?.[1] || "").trim();
+    const c2 = String(rows[r]?.[2] || "").trim();
+    const c3 = String(rows[r]?.[3] || "").trim();
+    if (/^cliente:?$/i.test(c0) && c1) {
+      clientName = c1;
+      break;
+    }
+    if (/^nombre:?$/i.test(c2) && c3) {
+      clientName = c3;
+      break;
+    }
+  }
+  return { isIssuedInvoice, isBudget, clientName };
+}
+
 async function resolveTargetSpreadsheet(
   requestedId: string | undefined,
   title: string,
-  uId: number
-): Promise<{ spreadsheetId?: string; isInPlaceUpdate: boolean; existingTitle: string | null; error?: string }> {
+  uId: number,
+  guardOpts?: {
+    docKind?: "budget" | "invoice";
+    clientName?: string;
+    invoiceType?: string;
+    allowClientReplace?: boolean;
+  }
+): Promise<{ spreadsheetId?: string; isInPlaceUpdate: boolean; existingTitle: string | null; existingRows?: any[][]; error?: string }> {
   if (requestedId && isValidSpreadsheetId(requestedId)) {
-    const isDead = await isSpreadsheetTrashedOrMissing(requestedId, uId);
-    if (!isDead) {
-      const existing = await readExistingSheetValues(requestedId, uId);
-      return { spreadsheetId: requestedId, isInPlaceUpdate: true, existingTitle: existing.title };
+    if (await isKnownProtectedSheetId(requestedId, uId)) {
+      console.warn(`🛡️ [Sheets Guard] ID ${requestedId} pertenece a CRM/Leads/Taller_Partes. Creando hoja nueva "${title}" para evitar mezcla/sobrescritura.`);
+    } else {
+      const isDead = await isSpreadsheetTrashedOrMissing(requestedId, uId);
+      if (!isDead) {
+        const existing = await readExistingSheetValues(requestedId, uId);
+        const docMeta = inspectExistingDocumentGuardMeta(existing.rows);
+        const reqClientTokens = extractGuardTokens(guardOpts?.clientName || "");
+        const prevClientTokens = extractGuardTokens(docMeta.clientName || "");
+        const prevTitleTokens = extractGuardTokens(existing.title || "");
+        const clientIsPlaceholder = !docMeta.clientName || /^\[.*\]$/.test(docMeta.clientName.trim());
+        const distinctClients =
+          !guardOpts?.allowClientReplace &&
+          !clientIsPlaceholder &&
+          reqClientTokens.length > 0 &&
+          prevClientTokens.length > 0 &&
+          !reqClientTokens.some((t) => prevClientTokens.includes(t) || prevTitleTokens.includes(t));
+
+        if (isProtectedCrmOrLeadsSheet(existing.title, existing.rows)) {
+          console.warn(`🛡️ [Sheets Guard] Bloqueado overwrite sobre hoja protegida "${existing.title}" (${requestedId}). Creando hoja nueva "${title}".`);
+        } else if (guardOpts?.docKind === "budget" && docMeta.isIssuedInvoice) {
+          console.warn(`🛡️ [Sheets Guard] Bloqueado overwrite de Factura "${existing.title}" (${requestedId}) como Presupuesto. Creando hoja nueva "${title}".`);
+        } else if (guardOpts?.docKind === "invoice" && docMeta.isBudget && guardOpts?.invoiceType !== "proforma") {
+          console.warn(`🛡️ [Sheets Guard] Bloqueado overwrite de Presupuesto "${existing.title}" (${requestedId}) como Factura. Creando hoja nueva "${title}".`);
+        } else if (distinctClients) {
+          console.warn(`🛡️ [Sheets Guard] Cliente distinto ("${docMeta.clientName}" vs "${guardOpts?.clientName}"); creando hoja nueva "${title}" para no mezclar clientes.`);
+        } else {
+          return {
+            spreadsheetId: requestedId,
+            isInPlaceUpdate: true,
+            existingTitle: existing.title,
+            existingRows: existing.rows,
+          };
+        }
+      } else {
+        console.warn(`⚠️ [Sheets] spreadsheetId=${requestedId} no encontrado o en papelera; creando hoja nueva.`);
+      }
     }
-    console.warn(`⚠️ [Sheets] spreadsheetId=${requestedId} no encontrado o en papelera; creando hoja nueva.`);
   }
   const createRes = await sheetsCreate(title, uId);
   if (createRes.startsWith("❌") || createRes.includes("Error al crear")) {
@@ -2196,7 +2322,11 @@ export const sheetsCreateInvoice = async (opts: InvoiceOptions) => {
   const fallbackTitle = opts.title || "Factura";
 
   try {
-    const target = await resolveTargetSpreadsheet(opts.spreadsheetId, fallbackTitle, uId);
+    const target = await resolveTargetSpreadsheet(opts.spreadsheetId, fallbackTitle, uId, {
+      docKind: "invoice",
+      clientName: opts.client?.name,
+      invoiceType: opts.invoiceType,
+    });
     if (target.error || !target.spreadsheetId) {
       return target.error || "❌ Error al resolver la hoja de factura.";
     }
@@ -2205,9 +2335,9 @@ export const sheetsCreateInvoice = async (opts: InvoiceOptions) => {
 
     let effectiveOpts: InvoiceOptions = { ...opts, userId: uId };
     if (target.isInPlaceUpdate) {
-      const prev = await readExistingSheetValues(spreadsheetId, uId);
-      effectiveOpts = mergeInvoiceStateFromRows(prev.rows, effectiveOpts);
-      await clearSheetValuesAndFormatting(spreadsheetId, uId, Math.max(40, prev.rows.length + 10), 8);
+      const prevRows = target.existingRows ?? (await readExistingSheetValues(spreadsheetId, uId)).rows;
+      effectiveOpts = mergeInvoiceStateFromRows(prevRows, effectiveOpts);
+      await clearSheetValuesAndFormatting(spreadsheetId, uId, Math.max(40, prevRows.length + 10), 8);
       await renameSpreadsheetIfNeeded(spreadsheetId, opts.title, target.existingTitle, uId);
     }
 
@@ -2330,7 +2460,7 @@ export function buildBudgetMatrix(opts?: BudgetOptions): (string | number)[][] {
   const budgetNum = opts?.number || (tpl.sector === "taller" ? "0142" : "P-001");
   const budgetDate = opts?.date || (isEn ? "=TODAY()" : "=HOY()");
   const client = opts?.client || tpl.defaultClient;
-  const phone = opts?.phone || (tpl.sector === "taller" ? "602166780" : "[Teléfono]");
+  const phone = opts?.phone || "[Teléfono]";
   const contactRight = opts?.email ? `${phone} · ${opts.email}` : phone;
 
   const itemsToUse: BudgetItem[] =
@@ -2616,7 +2746,10 @@ export const sheetsCreateBudget = async (opts: BudgetOptions) => {
   const fallbackTitle = opts.title || (opts.number ? `Presupuesto_${opts.number}` : "Presupuesto_Proforma");
 
   try {
-    const target = await resolveTargetSpreadsheet(opts.spreadsheetId, fallbackTitle, uId);
+    const target = await resolveTargetSpreadsheet(opts.spreadsheetId, fallbackTitle, uId, {
+      docKind: "budget",
+      clientName: opts.client,
+    });
     if (target.error || !target.spreadsheetId) {
       return target.error || "❌ Error al resolver la hoja de presupuesto.";
     }
@@ -2625,9 +2758,9 @@ export const sheetsCreateBudget = async (opts: BudgetOptions) => {
 
     let effectiveOpts: BudgetOptions = { ...opts, userId: uId };
     if (target.isInPlaceUpdate) {
-      const prev = await readExistingSheetValues(spreadsheetId, uId);
-      effectiveOpts = mergeBudgetStateFromRows(prev.rows, effectiveOpts);
-      await clearSheetValuesAndFormatting(spreadsheetId, uId, Math.max(50, prev.rows.length + 12), 8);
+      const prevRows = target.existingRows ?? (await readExistingSheetValues(spreadsheetId, uId)).rows;
+      effectiveOpts = mergeBudgetStateFromRows(prevRows, effectiveOpts);
+      await clearSheetValuesAndFormatting(spreadsheetId, uId, Math.max(50, prevRows.length + 12), 8);
       await renameSpreadsheetIfNeeded(spreadsheetId, opts.title, target.existingTitle, uId);
     }
 

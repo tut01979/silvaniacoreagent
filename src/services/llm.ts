@@ -902,11 +902,11 @@ export const llmService = {
         type: "function",
         function: {
           name: "sheets_create_invoice",
-          description: "HERRAMIENTA OBLIGATORIA Y ATÓMICA para crear o modificar facturas adaptadas al sector (`template_type`: agencia_ia, clinica_dental, reformas, taller, inmobiliaria, asesoria, servicios) y tipo fiscal (`invoice_type`: ordinaria, proforma, rectificativa, simplificada, recurrente, exenta). Si se pasa `spreadsheet_id`, actualiza ESA MISMA hoja in-place. Al responder incluye [Nombre](https://docs.google.com/spreadsheets/d/ID/edit).",
+          description: "HERRAMIENTA OBLIGATORIA Y ATÓMICA para crear o modificar facturas adaptadas al sector (`template_type`: agencia_ia, clinica_dental, reformas, taller, inmobiliaria, asesoria, servicios) y tipo fiscal (`invoice_type`: ordinaria, proforma, rectificativa, simplificada, recurrente, exenta). CRÍTICO: OMITE `spreadsheet_id` si es una factura nueva o para otro cliente; NUNCA pases un ID de CRM ni de un presupuesto ajeno. Al responder incluye [Nombre](https://docs.google.com/spreadsheets/d/ID/edit).",
           parameters: {
             type: "object",
             properties: {
-              spreadsheet_id: { type: "string", description: "ID de la factura existente a modificar in-place (obligatorio si el usuario pide modificar/añadir campos a una factura previa; omitir solo si pide una factura nueva)." },
+              spreadsheet_id: { type: "string", description: "SOLO el ID de una factura EXISTENTE de ESE MISMO cliente a modificar in-place; PROHIBIDO pasar IDs de CRM, Leads o presupuestos de otro cliente (omitir para crear factura nueva)." },
               title: { type: "string", description: "Título de la hoja de cálculo de la factura (obligatorio al crear; opcional al actualizar in-place)" },
               invoice_type: {
                 type: "string",
@@ -984,11 +984,11 @@ export const llmService = {
         type: "function",
         function: {
           name: "sheets_create_budget",
-          description: "HERRAMIENTA OBLIGATORIA Y ATÓMICA para crear o modificar presupuestos/proformas adaptados por sector (`template_type`: agencia_ia, clinica_dental, reformas, taller, inmobiliaria, asesoria, servicios) con cálculo automático. NUNCA uses campos de taller (vehículo/matrícula) si el negocio es agencia IA, clínica dental, reformas o servicios; elige `template_type` acorde o deja que se autodetecte. Si se pasa `spreadsheet_id`, actualiza ESA MISMA hoja in-place.",
+          description: "HERRAMIENTA OBLIGATORIA Y ATÓMICA para crear o modificar presupuestos/proformas adaptados por sector (`template_type`: agencia_ia, clinica_dental, reformas, taller, inmobiliaria, asesoria, servicios) con cálculo automático. NUNCA uses campos de taller (vehículo/matrícula) si el negocio es agencia IA, clínica dental, reformas o servicios. CRÍTICO: OMITE `spreadsheet_id` al crear un presupuesto nuevo o para otro cliente; NUNCA pases el `spreadsheet_id` de un CRM (`Silvania Leads CRM...`), `Leads y Citas Agendadas` ni `Taller_Partes`. Pasa SIEMPRE `items` coherentes con lo que pidió el cliente.",
           parameters: {
             type: "object",
             properties: {
-              spreadsheet_id: { type: "string", description: "ID del presupuesto existente a actualizar in-place (obligatorio si el usuario pide modificar, rectificar o añadir campos a un presupuesto existente)." },
+              spreadsheet_id: { type: "string", description: "SOLO para modificar/rectificar un presupuesto YA EXISTENTE de ESE MISMO cliente. PROHIBIDO pasar IDs de CRM, Leads o de otro cliente; omite este campo para crear un presupuesto nuevo." },
               title: { type: "string", description: "Título de la hoja (ej: 'Presupuesto_Mantenimiento_Web_Silvania')" },
               template_type: {
                 type: "string",
@@ -1022,7 +1022,7 @@ export const llmService = {
               },
               items: {
                 type: "array",
-                description: "Lista de partidas o conceptos del presupuesto",
+                description: "Lista de partidas o conceptos específicos del presupuesto (incluye siempre conceptos acordes a la avería/servicio pedido por el cliente; si no dio importes exactos, pon partidas de diagnosis/revisión con 0 o tarifa orientativa para no caer en ejemplos genéricos)",
                 items: {
                   type: "object",
                   properties: {

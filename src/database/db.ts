@@ -550,6 +550,18 @@ export const dbService = {
     }
   },
 
+  listDriveFoldersByPrefix: async (
+    userId: number,
+    prefix: string
+  ): Promise<Array<{ path: string; folderId: string }>> => {
+    try {
+      const stmt = db.prepare("SELECT path, folderId FROM drive_folders WHERE userId = ? AND path LIKE ?");
+      return (stmt.all(userId, `${prefix}%`) as Array<{ path: string; folderId: string }>) || [];
+    } catch {
+      return [];
+    }
+  },
+
   getMuteVoice: async (userId: number): Promise<boolean> => {
     try {
       const stmt = db.prepare("SELECT muteVoice FROM user_settings WHERE userId = ?");

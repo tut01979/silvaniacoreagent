@@ -16,6 +16,7 @@ import {
   buildAgentSubscriptionContextBlock,
 } from "../services/planCapabilities.js";
 import { getLastGeneratedDocumentForUser } from "../tools/documents.js";
+import { isKnownProtectedSheetId, isProtectedCrmOrLeadsSheet } from "../tools/sheets.js";
 
 /**
  * Resuelve automáticamente el ID de Drive o último documento generado cuando el usuario o el propio correo
@@ -245,11 +246,13 @@ export async function resolveActiveSpreadsheetForEdit(
     const active = parseEntry(rawActive, "active", "Hoja de cálculo");
 
     const hint = contextHint.toLowerCase();
+    const safeForDoc = (entry: { id: string; title: string; kind: "budget" | "invoice" | "active" } | null) =>
+      entry && !isProtectedCrmOrLeadsSheet(entry.title) ? entry : null;
     if (/\b(factura|facturas|invoice)\b/i.test(hint)) {
-      return invoice || active || budget;
+      return invoice || safeForDoc(active) || budget;
     }
     if (/\b(presupuesto|presupuestos|proforma|proformas|cotizaci[oó]n|budget)\b/i.test(hint)) {
-      return budget || active || invoice;
+      return budget || safeForDoc(active) || invoice;
     }
     return active || budget || invoice;
   } catch {}
@@ -338,9 +341,17 @@ export function shouldSkipSheetEditRedirect(
     return true;
   }
 
+  if (isProtectedCrmOrLeadsSheet(active.title)) {
+    return true;
+  }
+
   // 2. Verificar coincidencia de cliente cuando la herramienta trae cliente/título nombrado
   if (toolName === "sheets_create_budget" || toolName === "sheets_create_invoice") {
-    const clientTokens = extractEntityTokens(String(safeArgs?.client?.name || ""));
+    const rawClientName =
+      typeof safeArgs?.client === "string"
+        ? safeArgs.client
+        : String(safeArgs?.client?.name || "");
+    const clientTokens = extractEntityTokens(rawClientName);
     const titleTokens = extractEntityTokens(String(safeArgs?.title || ""));
     const targetClientTokens = clientTokens.length > 0 ? clientTokens : titleTokens;
     const activeTokens = extractEntityTokens(active.title);
@@ -356,37 +367,51 @@ export function shouldSkipSheetEditRedirect(
   return false;
 }
 
-/** Construye bloque informativo con las hojas activas del usuario para evitar creaciones duplicadas. */
+/** Construye bloque informativo con las hojas activas del usuario para evitar creaciones duplicadas y confusión con CRMs. */
 async function buildActiveSheetsContextBlock(userId: number): Promise<string> {
   try {
-    const [rawActive, rawBudget, rawInvoice, rawTaller, rawLeadsCrm, rawLeadsSheetCached] = await Promise.all([
+    const [rawActive, rawBudget, rawInvoice, rawTaller, crmEntries, rawLeadsSheetCached] = await Promise.all([
       dbService.getDriveFolder(userId, "sheet:LAST_ACTIVE"),
       dbService.getDriveFolder(userId, "sheet:LAST_BUDGET"),
       dbService.getDriveFolder(userId, "sheet:LAST_INVOICE"),
       dbService.getDriveFolder(userId, "sheet:Taller_Partes"),
-      dbService.getDriveFolder(userId, "crm:leads:silvania leads crm"),
+      dbService.listDriveFoldersByPrefix(userId, "crm:leads:"),
       dbService.getDriveFolder(userId, "sheet:Leads_y_Citas_Agendadas"),
     ]);
     const lines: string[] = [];
-    const fmt = (label: string, raw?: string | null) => {
+    const seenIds = new Set<string>();
+    const fmt = (label: string, raw?: string | null, skipIfProtected: boolean = false) => {
       if (!raw) return;
       const [id, title] = raw.split("|");
-      if (id && id.length >= 20) {
+      if (id && id.length >= 20 && !seenIds.has(id)) {
+        if (skipIfProtected && isProtectedCrmOrLeadsSheet(title)) return;
+        seenIds.add(id);
         lines.push(`  * ${label}: "${title || label}" (spreadsheet_id: \`${id}\`)`);
       }
     };
     const canonicalLeadsId = (config.leads?.sheetId || "").trim() || (rawLeadsSheetCached ? rawLeadsSheetCached.split("|")[0] : "");
     if (canonicalLeadsId && canonicalLeadsId.length >= 20) {
-      lines.push(`  * Leads y Citas Agendadas (citas web demo/Widget/WhatsApp): "Leads y Citas Agendadas" (spreadsheet_id: \`${canonicalLeadsId}\`)`);
+      seenIds.add(canonicalLeadsId);
+      lines.push(`  * Leads y Citas Agendadas [SOLO LECTURA CRM - NO pasar a sheets_create_budget/invoice]: "Leads y Citas Agendadas" (spreadsheet_id: \`${canonicalLeadsId}\`)`);
     }
-    fmt("Silvania Leads CRM (LinkedIn/WhatsApp Unipile)", rawLeadsCrm);
-    fmt("Último presupuesto/proforma activo", rawBudget);
-    fmt("Última factura activa", rawInvoice);
-    fmt("Última hoja activa", rawActive);
-    fmt("Libro canónico Taller_Partes", rawTaller);
+    for (const crm of crmEntries) {
+      if (crm.folderId && crm.folderId.length >= 20 && !seenIds.has(crm.folderId)) {
+        seenIds.add(crm.folderId);
+        const crmLabel = crm.path.replace(/^crm:leads:/i, "").trim() || "Silvania Leads CRM";
+        lines.push(`  * CRM de Leads (${crmLabel}) [SOLO CRM - PROHIBIDO pasar este ID a sheets_create_budget/invoice]: spreadsheet_id=\`${crm.folderId}\``);
+      }
+    }
+    if (rawTaller) {
+      const tallerId = rawTaller.split("|")[0];
+      if (tallerId && tallerId.length >= 20) seenIds.add(tallerId);
+      fmt("Libro canónico Taller_Partes [SOLO PARTES - NO usar en presupuestos/facturas]", rawTaller);
+    }
+    fmt("Último presupuesto/proforma activo", rawBudget, true);
+    fmt("Última factura activa", rawInvoice, true);
+    fmt("Última hoja activa", rawActive, true);
     if (lines.length === 0) return "";
     return (
-      `\n- 📌 **HOJAS ACTIVAS DEL USUARIO EN MEMORIA (USAR ESTOS IDs SI PIDE MODIFICAR/CONSULTAR LEADS, PROHIBIDO CREAR OTRA DUPLICADA):**\n` +
+      `\n- 📌 **HOJAS ACTIVAS DEL USUARIO EN MEMORIA (REUTILIZAR ID SOLO PARA SU MISMO TIPO/CLIENTE; NUNCA PASES ID DE CRM A PRESUPUESTOS O FACTURAS):**\n` +
       `${lines.join("\n")}\n`
     );
   } catch {
@@ -437,6 +462,33 @@ export async function executeToolWithSheetEditGuard(
     toolName === "sheets_create_budget" ||
     toolName === "sheets_create_invoice" ||
     toolName === "sheets_create";
+
+  if ((toolName === "sheets_create_budget" || toolName === "sheets_create_invoice") && safeArgs.spreadsheet_id) {
+    const reqSid = String(safeArgs.spreadsheet_id).trim();
+    if (await isKnownProtectedSheetId(reqSid, userId)) {
+      console.warn(`🛡️ [SheetEditGuard] Bloqueado overwrite de CRM/Leads/Partes (${reqSid}) en ${toolName}; creando hoja independiente.`);
+      delete safeArgs.spreadsheet_id;
+    } else {
+      const explicitClientSwap = /\b(cambia\w*\s+(?:el\s+)?cliente|sustituye\w*\s+(?:el\s+)?cliente|renombra\w*)\b/i.test(userMessage);
+      if (!explicitClientSwap) {
+        const [rawBudget, rawInvoice] = await Promise.all([
+          dbService.getDriveFolder(userId, "sheet:LAST_BUDGET"),
+          dbService.getDriveFolder(userId, "sheet:LAST_INVOICE"),
+        ]);
+        const matchEntry = [rawBudget, rawInvoice]
+          .filter(Boolean)
+          .map((raw) => {
+            const [id, title] = String(raw).split("|");
+            return { id, title: title || "", kind: "budget" as const };
+          })
+          .find((e) => e.id === reqSid);
+        if (matchEntry && shouldSkipSheetEditRedirect(toolName, safeArgs, userMessage, matchEntry)) {
+          console.warn(`🛡️ [SheetEditGuard] spreadsheet_id=${reqSid} ("${matchEntry.title}") corresponde a otro cliente/documento; creando hoja nueva.`);
+          delete safeArgs.spreadsheet_id;
+        }
+      }
+    }
+  }
 
   if (isCreateTool && !safeArgs.spreadsheet_id && isEditExistingSheetIntent(userMessage)) {
     const titleStr = String(safeArgs.title || "");
@@ -1234,7 +1286,7 @@ ${activeSheetsBlock}- **REGLA OBLIGATORIA DE EDICIÓN IN-PLACE (PROHIBIDO CREAR 
   * Cuando el usuario pida modificar, rectificar, corregir, actualizar, completar o añadir campos/filas/partidas/IVA a una plantilla, presupuesto, factura o tabla existente (p. ej. "rectifica la plantilla", "añade estos campos", "cambia el cliente", incluso SIN haberte dado el ID):
   * **ESTÁ TERMINANTEMENTE PROHIBIDO** crear una nueva hoja duplicada.
   * Identifica el \`spreadsheet_id\` desde las **HOJAS ACTIVAS DEL USUARIO EN MEMORIA** (o con \`sheets_read\` / \`sheets_list\` si no está arriba): presupuesto/proforma -> Último presupuesto activo; factura -> Última factura activa; otra tabla -> Última hoja activa.
-  * Para presupuestos/facturas, pasa SIEMPRE \`spreadsheet_id\` a \`sheets_create_budget\` / \`sheets_create_invoice\` (o usa \`sheets_read\` + \`sheets_write\` sobre ESE MISMO \`spreadsheet_id\`). Omitir \`spreadsheet_id\` solo está permitido si pide explícitamente crear un documento nuevo ("nuevo presupuesto", "crea otro desde cero").
+  * Para modificar un presupuesto/factura ya existente DEL MISMO CLIENTE, pasa su \`spreadsheet_id\` a \`sheets_create_budget\` / \`sheets_create_invoice\` (o usa \`sheets_read\` + \`sheets_write\` sobre ESE MISMO ID). Si es para OTRO cliente o un presupuesto nuevo (aunque vengas de leer el CRM), **OMITE \`spreadsheet_id\`** para crear una hoja independiente. **PROHIBIDO** pasar el \`spreadsheet_id\` de un CRM (\`Silvania Leads CRM...\`), \`Leads y Citas Agendadas\` o \`Taller_Partes\` a \`sheets_create_budget\` / \`sheets_create_invoice\`.
   * **AÑADIR COLUMNAS A UNA HOJA EXISTENTE:** Si el usuario pide añadir una columna nueva (por ejemplo *"añade la columna Observaciones"* a \`"Leads y Citas Agendadas"\` u otra hoja), usa **SIEMPRE \`sheets_add_column\`** (que lee la fila 1, añade al final sin sobrescribir \`Link Meet\` u otras cabeceras existentes y aplica automáticamente el estilo azul marino corporativo uniforme a toda la cabecera). NO escribas a ciegas sobre una letra suposición (\`I1\`/\`J1\`) con \`sheets_write\`.
 - Para crear hojas (\`sheets_create\` o \`sheets_create_invoice\`): NO busques ni crees carpetas previas en Drive (como 'silvania'). Llama directamente a la herramienta correspondiente con el título pedido. El sistema se encarga de crearla y organizarla automáticamente dentro de la carpeta canónica \`silvania/\`.
 - Recuerda siempre al usuario que las hojas de cálculo creadas viven organizadas dentro de su carpeta \`silvania/\` en Google Drive.
@@ -1271,7 +1323,7 @@ Columnas:
 - **PRESUPUESTO O CONSULTA DESDE TABLA DE LEADS / CRM (OBLIGATORIO):** Si el usuario pide buscar un lead, preguntar de qué plataforma/canal vino ("por qué canal contactó Juan"), o hacer un presupuesto/proforma para un lead guardado ("para Laura", "según mi tabla de leads", "según lo que pidió en la web demo" o "según el CRM"), **ANTES de afirmar que no existe o llamar a \`sheets_create_budget\`**:
   1. Comprueba **AMBAS** fuentes de leads si existen (no mires solo una hoja): primero \`"Leads y Citas Agendadas"\` (citas de demos web / Widget / Taller / Clínica Dental / Estética / Reformas) y también \`"${config.crm.title}"\` (\`leads_crm_ensure\` / \`sheets_list\`), leyéndolas con \`sheets_read\` (rango \`A1:J100\`).
   2. Busca la fila de ese lead (si está en *"Leads y Citas Agendadas"*, el origen exacto figura en la columna **\`Canal de Origen\`**, ej. *"Demo Silvania – Clínica Dental"*, nunca digas que vino por WhatsApp si pone Widget o Demo!) y extrae el sector (\`Canal de Origen\`, \`Canal\`, \`Tipo\` o \`Empresa_Headline\` para elegir \`template_type\`, p. ej. *Clínica Dental* -> \`clinica_dental\`, *Reformas* -> \`reformas\`, *Taller* -> \`taller\`, *Medicina Estética* -> \`servicios\` o \`clinica_dental\`, *Agencia IA* -> \`agencia_ia\`) y lee la **Columna J (\`Observaciones\`)** (más \`Notas\` en Col H si hace falta) con su necesidad real recogida en el formulario o chat.
-  3. Genera el presupuesto con \`sheets_create_budget\` pasando su \`client.name\` real en hoja NUEVA si es otro cliente (nunca mezcles ni sobrescribas la hoja de otro cliente ni la hoja CRM).
+  3. Genera el presupuesto con \`sheets_create_budget\` **OMITIENDO \`spreadsheet_id\`** para crear una hoja NUEVA independiente para ese cliente (NUNCA pases el ID de \`Silvania Leads CRM\`, ni el de \`Leads y Citas Agendadas\`, ni el presupuesto de otro cliente). Usa \`template_type\` coherente e incluye en \`items\` los conceptos específicos pedidos por el cliente o derivados de sus \`Observaciones\`.
 - Si el usuario pide un presupuesto, proforma o cotización, es OBLIGATORIO usar \`sheets_create_budget\` eligiendo \`template_type\` según su actividad o petición (y nunca inventando datos de taller si no es un taller):
   * \`agencia_ia\` (Silvania, mantenimiento web, plataformas/agentes IA): \`Servicio / Entregable | Modalidad (Setup/Mensual) | Cant./Horas | Tarifa (€) | Total (€)\` + IVA 21%.
   * \`clinica_dental\`: \`Tratamiento / Acto | Pieza / Arcada | Sesiones | Precio Unit. (€) | Importe (€)\` (por defecto exenta de IVA sanitario Art. 20 LIVA salvo estética/petición).
