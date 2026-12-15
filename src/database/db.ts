@@ -1486,13 +1486,15 @@ export const dbService = {
     leadName?: string;
     triggerReason?: string;
     handoffMessageSent?: boolean;
+    status?: "handoff_pending" | "declined_closed";
   }): void => {
     if (!params.conversationKey) return;
     const sentFlag = params.handoffMessageSent ? 1 : 0;
+    const targetStatus = params.status || "handoff_pending";
     db.prepare(`
       INSERT INTO setter_handoff_conversations (
         conversationKey, userId, channel, leadName, triggerReason, handoffMessageSent, status, updatedAt
-      ) VALUES (?, ?, ?, ?, ?, ?, 'handoff_pending', CURRENT_TIMESTAMP)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
       ON CONFLICT(conversationKey) DO UPDATE SET
         leadName = COALESCE(excluded.leadName, setter_handoff_conversations.leadName),
         triggerReason = COALESCE(excluded.triggerReason, setter_handoff_conversations.triggerReason),
@@ -1500,7 +1502,7 @@ export const dbService = {
           WHEN excluded.handoffMessageSent = 1 THEN 1
           ELSE setter_handoff_conversations.handoffMessageSent
         END,
-        status = 'handoff_pending',
+        status = excluded.status,
         updatedAt = CURRENT_TIMESTAMP
     `).run(
       params.conversationKey,
@@ -1508,7 +1510,8 @@ export const dbService = {
       String(params.channel || "WHATSAPP").toUpperCase(),
       params.leadName || null,
       params.triggerReason || null,
-      sentFlag
+      sentFlag,
+      targetStatus
     );
   },
 

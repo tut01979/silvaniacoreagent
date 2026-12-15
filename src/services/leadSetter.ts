@@ -49,9 +49,104 @@ function normalizeCrmChannelLabel(channel?: string): string {
   return "Web";
 }
 
+export function isPoliteDeclineMessage(text: string): boolean {
+  const norm = String(text || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!norm) return false;
+  return (
+    /\b(?:no\s+(?:me|nos)\s+interesa|no\s+(?:estoy|estamos)\s+interesad[oa]s?|no\s+necesitaremos(?:\s+de)?\s+(?:vuestros|tus|sus)?\s*servicios|no\s+necesitamos(?:\s+de)?\s+(?:vuestros|tus|sus)?\s*servicios|no\s+lo\s+necesitamos|no\s+requerimos|por\s+el\s+momento,?\s*no|de\s+momento,?\s*no|ahora\s+mismo,?\s*no|en\s+este\s+momento,?\s*no|ahora\s+no|quiz[aá]s?\s+m[aá]s\s+adelante|en\s+otro\s+momento|ya\s+contamos\s+con|ya\s+trabajamos\s+con|ya\s+tenemos\s+(?:cubierto|resuelto|proveedor|sistema)|no\s+estamos\s+buscando|gracias,?\s*pero\s+no|no\s+quiero\s+(?:reunion|llamada|demo)|sin\s+reunion|deja\s+de\s+escribir|nos\s+guardamos\s+(?:el|tu|vuestro)\s+contacto\s+por\s+si(?:\s+en\s+un\s+futuro)?)\b/i.test(
+      norm
+    )
+  );
+}
+
+export function hasExplicitSilvaniaInterest(text: string): boolean {
+  const norm = String(text || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!norm || isPoliteDeclineMessage(norm)) return false;
+  return /\b(?:silvania|vuestro\s+asistente|vuestra\s+herramienta|vuestro\s+servicio|vuestros\s+servicios|tu\s+agente|tu\s+solucion|wasap|whatsapp|automatiz\w*|me\s+interesa\s+(?:verlo|probar|silvania)|quiero\s+(?:una\s+)?(?:demo|cita|prueba)|cu[aá]nto\s+cuesta|qu[eé]\s+precio|ense[ñn]anos|c[oó]mo\s+funciona\s+(?:silvania|lo\s+vuestro)|agenda(?:mos|r)\s+(?:la\s+)?demo|p[aá]same\s+(?:el\s+)?(?:enlace|bot))\b/i.test(
+    norm
+  );
+}
+
+export function isReversePitchMessage(text: string): boolean {
+  const norm = String(text || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!norm || hasExplicitSilvaniaInterest(norm)) return false;
+  return /\b(?:si\s+(?:est[aá]is|est[aá]s)\s+pensando\s+en|est[aá]s\s+pensando\s+en\s+(?:reformar|renovar|cambiar|contratar)|renovar\s+(?:tu|vuestro)\s+espacio|reformar\s+(?:tu|vuestro)\s+espacio|tienes\s+un\s+proyecto\s+personal\s+en\s+mente|no\s+dudes\s+en\s+ponerte\s+en\s+contacto\s+con\s+nosotros|conocer\s+m[aá]s\s+sobre\s+nosotros|ponerte\s+en\s+contacto\s+mediante\s+llamada|nuestros\s+servicios|podemos\s+ayudaros\s+con)\b/i.test(
+    norm
+  );
+}
+
+export function sanitizeLinkedInHumanTone(
+  rawReply: string,
+  opts: { canOfferCalendar: boolean; declined: boolean; reversePitch: boolean }
+): string {
+  let text = String(rawReply || "").trim();
+  if (!text && !opts.declined && !opts.reversePitch) return text;
+
+  // Eliminar errores frecuentes de persona/muletillas robóticas
+  text = text
+    .replace(/\bAprecias\s+mucho\s+[^.?!]*[.?!]?\s*/gi, "")
+    .replace(/\bSuena\s+muy\s+interesante\s+y\s+ambicioso[.!]?\s*/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  if (!opts.canOfferCalendar) {
+    const roleConfusionOrSlop =
+      /\b(?:me\s+encantar[ií]a\s+(?:conocer|escuchar)\s+m[aá]s\s+sobre\s+(?:lo\s+que\s+tienen|sus\s+planes)|en\s+cuanto\s+a\s+renovar\s+su\s+espacio|si\s+est[aá]n\s+considerando\s+reformas\s+para\s+su\s+espacio)\b/i.test(
+        text
+      );
+    const leakedScheduling =
+      /\b(?:google\s+meet|invitaci[oó]n(?:\s+con\s+google)?|a\s+qu[eé]\s+correo|tengo\s+(?:disponibles|libres|hueco)|cu[aá]l\s+de\s+los\s+dos|te\s+va\s+mejor|te\s+encaja\s+mejor|\d{1,2}:\d{2})\b/i.test(
+        text
+      );
+
+    if (leakedScheduling || roleConfusionOrSlop || !text) {
+      const kept = text
+        .split(/(?<=[.!?])\s+/)
+        .filter(
+          (s) =>
+            !/\b(?:google\s+meet|meet|invitaci[oó]n|correo|tengo\s+(?:disponibles|libres|hueco)|cu[aá]l\s+de\s+los\s+dos|te\s+encaja|te\s+parece\s+bien|\d{1,2}:\d{2}|me\s+encantar[ií]a\s+(?:conocer|escuchar)\s+m[aá]s\s+sobre\s+(?:lo\s+que\s+tienen|sus\s+planes)|en\s+cuanto\s+a\s+renovar\s+su\s+espacio|si\s+est[aá]n\s+considerando\s+reformas\s+para\s+su\s+espacio)\b/i.test(
+              s
+            )
+        )
+        .join(" ")
+        .trim();
+
+      if (opts.declined && opts.reversePitch) {
+        return "¡Gracias a vosotros por responder! Por aquí tampoco tenemos ningún proyecto ahora mismo, pero me guardo vuestro contacto por si surge más adelante. ¡Un saludo!";
+      }
+      if (opts.declined) {
+        return "¡Gracias a vosotros por contestar! Quedo por aquí por si en otro momento os encaja verlo. ¡Mucho éxito y un saludo!";
+      }
+      if (opts.reversePitch) {
+        return "¡Gracias por el detalle! De momento por aquí no estamos con ningún proyecto de ese tipo, pero me apunto vuestro contacto por si surge. ¡Un saludo!";
+      }
+      if (kept && kept.length >= 12) {
+        return kept;
+      }
+    }
+  }
+
+  return text;
+}
+
 function resolveSetterCrmStatus(reply: PendingLeadReply, sentText: string): LeadCrmStatus {
   if (reply.bookedRecord?.ok) return "demo_agendada";
-  if (/\b(no\s+me\s+interesa|ahora\s+no|gracias\s+pero\s+no|no\s+estoy\s+interesad[oa]|deja\s+de\s+escribir)\b/i.test(reply.messageText || "")) {
+  if (isPoliteDeclineMessage(reply.messageText || "")) {
     return "no_interesado";
   }
   if (/\b(hueco|agenda|calendar|demo|reuni[oó]n|llamada|diagn[oó]stico)\b/i.test(sentText || "")) {
@@ -1587,15 +1682,37 @@ export const leadSetter = {
     const leadTurns = priorHistory.filter((m) => m.sender === "lead").length + 1;
     const scheduleIntentRegex =
       /\b(reuni[oó]n|llamada|videollamada|call|meet|google\s+meet|calendly|agend\w*|quiero\s+(?:una\s+)?(?:demo|cita|llamada|reuni[oó]n)|acepto\s+(?:la\s+|esa\s+)?demo|pedir\s+cita|reservar|vernos|quedamos|cu[aá]ndo\s+podemos|ens[eé]ñamelo|huecos?|espacios?(?:\s+disponibles?)?|horarios?(?:\s+disponibles?)?|disponibilidad|tu\s+agenda)\b/i;
-    const declinedThisTurn = /\b(no\s+me\s+interesa|ahora\s+no|quiz[aá]\s+m[aá]s\s+adelante|no\s+quiero\s+reuni[oó]n|sin\s+reuni[oó]n)\b/i.test(messageText);
-    const explicitCallRequest = scheduleIntentRegex.test(messageText);
+    const declinedThisTurn = isPoliteDeclineMessage(messageText);
+    const declinedPreviously =
+      !hasExplicitSilvaniaInterest(messageText) &&
+      priorHistory.some((m) => m.sender === "lead" && isPoliteDeclineMessage(m.text));
+    const reversePitchThisTurn = isReversePitchMessage(messageText);
+    const explicitCallRequest = !declinedThisTurn && !reversePitchThisTurn && scheduleIntentRegex.test(messageText);
     const hadScheduleIntentInHistory =
-      priorHistory.some((m) => scheduleIntentRegex.test(m.text)) ||
+      priorHistory.some((m) => m.sender === "lead" && scheduleIntentRegex.test(m.text)) ||
       Boolean(extra?.chosenSlot) ||
       Boolean(extra?.leadEmail && (didAssistantAskForEmail(priorHistory) || didAssistantMentionSlots(priorHistory)));
-    const commercialInterestMature = leadTurns >= 2 && /\b(para\s+mi\s+(?:negocio|empresa|taller|cl[ií]nica)|c[oó]mo\s+lo\s+(?:pongo|contrato|instalo|pruebo)|precios?|tarifas?|cu[aá]nto\s+cuesta|quiero\s+(?:una\s+)?demo|interesa\s+implantar)\b/i.test(messageText);
-    const isMatureThread = leadTurns >= 3 && /interesa|funciona|tiempo|probar|servicio|presupuesto|equipo|cita|dolor|reto|desaf[ií]o|problema|espacios|huecos|meet|demo|correo|invitaci[oó]n/i.test(messageText);
-    const canOfferCalendar = !declinedThisTurn && (explicitCallRequest || hadScheduleIntentInHistory || commercialInterestMature || isMatureThread);
+    const commercialInterestMature =
+      !declinedThisTurn &&
+      !declinedPreviously &&
+      !reversePitchThisTurn &&
+      leadTurns >= 2 &&
+      /\b(para\s+mi\s+(?:negocio|empresa|taller|cl[ií]nica)|c[oó]mo\s+lo\s+(?:pongo|contrato|instalo|pruebo)|precios?|tarifas?|cu[aá]nto\s+cuesta|quiero\s+(?:una\s+)?demo|interesa\s+implantar)\b/i.test(
+        messageText
+      );
+    const isMatureThread =
+      !declinedThisTurn &&
+      !declinedPreviously &&
+      !reversePitchThisTurn &&
+      leadTurns >= 3 &&
+      /\b(?:me\s+interesa|c[oó]mo\s+funciona|probarlo|cita|huecos|espacios|meet|demo|correo|invitaci[oó]n)\b/i.test(
+        messageText
+      );
+    const canOfferCalendar =
+      !declinedThisTurn &&
+      !declinedPreviously &&
+      !reversePitchThisTurn &&
+      (explicitCallRequest || hadScheduleIntentInHistory || commercialInterestMature || isMatureThread);
 
     const hasCustomBiz = Boolean(setterProfile?.configured);
     const identityLine = isSilvania
@@ -1697,38 +1814,51 @@ export const leadSetter = {
           const knownEmailNote = extra?.leadEmail
             ? `Email ya facilitado por el contacto: "${extra.leadEmail}" (NO lo vuelvas a pedir).`
             : `Email del contacto: aún no facilitado (si acepta o pide cita/Meet, pídeselo junto con los 2 huecos).`;
+          const situationBlock =
+            declinedThisTurn || declinedPreviously
+              ? `SITUACIÓN CRÍTICA — DECLINÓ CON EDUCACIÓN: El contacto ha dicho que NO necesita el servicio ahora (y quizá te ofreció los suyos). ` +
+                `Contesta en 1 o 2 frases muy cortas, naturales y humanas agradeciendo y cerrando con elegancia (sin insistir, sin preguntar por sus planes, SIN mencionar demos, citas, horarios ni Google Meet).`
+              : reversePitchThisTurn
+                ? `SITUACIÓN CRÍTICA — REVERSE-PITCH: El contacto NO te pide información de Silvania; te está ofreciendo SUS propios servicios (p. ej. reformas/diseño para TU oficina). ` +
+                  `Responde como Eduardo en 1-2 frases breves declinando con naturalidad si no estás reformando, SIN confundir quién reforma qué y SIN pedirle cita ni Google Meet.`
+                : canOfferCalendar
+                  ? `CITA / DEMO ACTIVA (${knownEmailNote}): El contacto SÍ ha pedido o aceptado demo/espacios o ya envió su correo. ` +
+                    `PROHIBIDO dar largas ("te escribo en breve", "en un ratito te digo", "te propongo un par de huecos" sin dar fechas). ` +
+                    (extra?.chosenSlot
+                      ? `Ya eligió el hueco "${extra.chosenSlot.label}". Confirma la reserva${extra?.leadEmail ? ` y que le enviamos la invitación oficial de Google Calendar + Meet a ${extra.leadEmail}` : " y pídele su correo si falta"}.`
+                      : `DEBES incluir LITERALMENTE en esta respuesta nuestros dos huecos reales verificados: "${slot1}" y "${slot2}"` +
+                        (extra?.leadEmail
+                          ? ` y preguntarle cuál prefiere para mandarle ahora mismo la invitación con Google Meet a ${extra.leadEmail}.`
+                          : ` y preguntarle cuál prefiere y a qué correo enviarle la invitación con Google Meet.`))
+                  : `CONVERSACIÓN INICIAL SIN AGENDA: Responde en 1 o 2 frases breves y cercanas al contenido real de su mensaje. ` +
+                    `PROHIBIDO soltar huecos de calendario, horarios ni Google Meet todavía porque aún no ha pedido demo ni reunión.`;
+
           channelRule =
-            `1. Longitud: 2 a 3 frases cortas, tono humano real, cercano y natural (cero tono robótico o spam).\n` +
-            `2. DETECCIÓN PEER / NETWORKING: Si es otro fundador, CEO o profesional contándonos su propio producto/proyecto, haciendo networking o respondiendo cordialmente SIN pedir ni aceptar una llamada/demo/espacios, RESPONDE DIRECTAMENTE AL CONTENIDO de lo que nos cuenta sin soltar pitch genérico ni meter huecos.\n` +
-            (canOfferCalendar
-              ? `3. CITA / DEMO ACTIVA (${knownEmailNote}): El contacto ha pedido o aceptado demo/espacios o ya envió su correo. ` +
-                `PROHIBIDO dar largas ("te escribo en breve", "en un ratito te digo", "te propongo un par de huecos" sin dar fechas). ` +
-                (extra?.chosenSlot
-                  ? `Ya eligió el hueco "${extra.chosenSlot.label}". Confirma la reserva${extra?.leadEmail ? ` y que le enviamos la invitación oficial de Google Calendar + Meet a ${extra.leadEmail}` : " y pídele su correo si falta"}.\n`
-                  : `DEBES incluir LITERALMENTE en esta respuesta nuestros dos huecos reales verificados: "${slot1}" y "${slot2}"` +
-                    (extra?.leadEmail
-                      ? ` y preguntarle cuál prefiere para mandarle ahora mismo la invitación con Google Meet a ${extra.leadEmail}.\n`
-                      : ` y preguntarle cuál prefiere y a qué correo enviarle la invitación con Google Meet.\n`))
-              : `3. NO presiones ni metas huecos de calendario todavía si no ha pedido cita, espacios, precio ni info de reserva.\n`);
+            `1. Tono humano real de fundador español en LinkedIn DM: 1 o 2 frases cortas, naturales y directas (< 260 caracteres si no agendas).\n` +
+            `2. CERO estilo IA / cero muletillas: PROHIBIDO empezar con "Aprecias mucho", "Suena muy interesante y ambicioso", "Gracias por compartir tu enfoque" o repetir su slogan. Mantén coherencia de persona (tuteo cercano o "vosotros" si escriben como equipo, NUNCA mezcles usted/su con tú/te).\n` +
+            `3. DISTINGUE BIEN QUIÉN HABLA ("Nosotros/Eduardo" = quien envía como Silvania; "${leadName}" = el contacto): no confundas si te ofrecen sus servicios con que quieran contratar los tuyos.\n` +
+            `4. ${situationBlock}\n`;
         }
 
-        const prompt =
-          `Eres ${identityLine} respondiendo un mensaje real en ${channelNameEs}.\n` +
+        const formattedHist = priorHistory.map((m) => ({
+          role: (m.sender === "me" ? "assistant" : "user") as "assistant" | "user",
+          content: m.text,
+        }));
+
+        const systemContext =
+          `Eres ${identityLine} respondiendo un mensaje privado en ${channelNameEs}.\n` +
+          `IMPORTANTE SOBRE ROLES: los mensajes de "assistant" son los que TÚ/Eduardo enviaste antes; los de "user" son de ${leadName} (${leadRole}).\n` +
           `${offerContext}\n` +
-          `DATOS DEL CONTACTO:\n` +
-          `- Nombre en perfil: ${leadName}${extra?.hasHumanName ? "" : " (aún no confirmado en la conversación)"}\n` +
-          `- Contexto/Rol: ${leadRole}\n` +
-          (extra?.leadEmail ? `- Email facilitado: ${extra.leadEmail}\n` : "") +
-          `\nHISTORIAL PREVIO DE LA CONVERSACIÓN:\n${historyText}\n\n` +
-          `ÚLTIMO MENSAJE RECIBIDO AHORA:\n"${messageText}"\n\n` +
+          (extra?.leadEmail ? `Email conocido de ${leadName}: ${extra.leadEmail}\n` : "") +
           `REGLAS ESTRICTAS DE RESPUESTA:\n` +
           channelRule +
-          `4. Nunca inventes precios, capacidades no disponibles ni enlaces Meet/Calendar.\n` +
-          `5. Devuelve EXCLUSIVAMENTE el texto de la respuesta al usuario, sin comillas ni notas internas.`;
+          `5. Nunca inventes precios, capacidades no disponibles ni enlaces Meet/Calendar.\n` +
+          `6. Devuelve EXCLUSIVAMENTE el texto del mensaje de respuesta, sin comillas ni notas internas.`;
 
         messagesForLlm = [
-          { role: "system", content: `Eres ${identityLine}. Respondes mensajes reales en ${channelNameEs} con naturalidad, precisión sobre el producto y cero enlaces inventados.` },
-          { role: "user", content: prompt }
+          { role: "system", content: systemContext },
+          ...formattedHist,
+          { role: "user", content: messageText },
         ];
       }
 
@@ -1740,6 +1870,9 @@ export const leadSetter = {
         // Salvaguarda anti-evasivas: si el hilo pide/espera cita o espacios y aún no se eligió hora, garantizar huecos reales en Calendar
         const shouldEnforceSlots =
           canOfferCalendar &&
+          !declinedThisTurn &&
+          !declinedPreviously &&
+          !reversePitchThisTurn &&
           !extra?.pilotAgentId &&
           !extra?.alreadyBooked?.ok &&
           !extra?.chosenSlot &&
@@ -1769,6 +1902,14 @@ export const leadSetter = {
               sanitized = sanitized ? `${sanitized} ${slotClosing}`.trim() : slotClosing;
             }
           }
+        }
+
+        if (!isWhatsApp && !extra?.pilotAgentId) {
+          sanitized = sanitizeLinkedInHumanTone(sanitized, {
+            canOfferCalendar,
+            declined: declinedThisTurn || declinedPreviously,
+            reversePitch: reversePitchThisTurn,
+          });
         }
 
         return sanitized;
@@ -1812,13 +1953,20 @@ export const leadSetter = {
     }
 
     const firstName = leadName.split(" ")[0] || leadName;
+    if (declinedThisTurn || declinedPreviously || reversePitchThisTurn) {
+      return sanitizeLinkedInHumanTone("", {
+        canOfferCalendar: false,
+        declined: declinedThisTurn || declinedPreviously,
+        reversePitch: reversePitchThisTurn,
+      }) || `¡Gracias por responder, ${firstName}! Aquí me tienes si más adelante os encaja. ¡Un saludo!`;
+    }
     if (canOfferCalendar) {
       if (extra?.leadEmail) {
         return `¡Genial, ${firstName}! Ya tengo tu correo (${extra.leadEmail}). Tengo libre ${slot1} o ${slot2}, ¿cuál te viene mejor para enviarte la invitación con Google Meet?`;
       }
       return `¡Genial ${firstName}! Si te encaja podemos comentarlo en una demo breve. Tengo libre ${slot1} o ${slot2}, ¿cuál te viene mejor y a qué correo te envío la invitación?`;
     }
-    return `¡Muchas gracias por compartirlo, ${firstName}! Me parece muy interesante lo que comentas. ¿Qué enfoque estáis priorizando ahora mismo?`;
+    return `¡Gracias por responder, ${firstName}! Si en algún momento quieres que te enseñe cómo lo aplicamos en casos reales, me dices. ¡Un saludo!`;
   },
 
   /**
@@ -1868,7 +2016,11 @@ export const leadSetter = {
         /\b(invitaci[oó]n|correo|e-?mail|m[aá]ndamelo\s+al\s+correo|env[ií]ame\s+la\s+invitaci[oó]n)\b/i.test(opts.messageText)
       )
     );
-    const chosenSlot = detectChosenSlotFromThread(opts.messageText, priorHistory, slots);
+    const declinedInbound = isPoliteDeclineMessage(opts.messageText);
+    const reversePitchInbound = isReversePitchMessage(opts.messageText);
+    const chosenSlot = (declinedInbound || reversePitchInbound)
+      ? null
+      : detectChosenSlotFromThread(opts.messageText, priorHistory, slots);
 
     const convKey = buildSetterConversationKey(
       opts.channel,
@@ -2512,6 +2664,28 @@ export const leadSetter = {
       return;
     }
 
+    // 0A-bis. Si el lead ya declinó educadamente antes (`declined_closed`) y solo envía cortesía o auto-pitch suyo, no reabrir el Setter
+    if (existingHandoff && existingHandoff.status === "declined_closed") {
+      if (hasExplicitSilvaniaInterest(reply.messageText)) {
+        dbService.clearSetterHandoff(convKey);
+      } else {
+        clearPendingLinkedInReplyTimer(convKey);
+        const crmSync = await syncSetterLeadToCrm(chatId, reply, {
+          estado: "no_interesado",
+          proximoPaso: "Cerrado cordial (lead ya declinó)",
+          notas: `Mensaje tras cierre: ${reply.messageText.slice(0, 180)}`,
+          observaciones: "",
+        });
+        await sendHandoffAlert(
+          `🔕 *Hilo ya cerrado tras declinar (Setter en pausa — 0 envíos)*\n\n` +
+          `👤 *Lead:* ${reply.leadName} (${reply.channel || "LINKEDIN"})\n` +
+          `💬 *Nuevo mensaje:* "${reply.messageText}"\n` +
+          `🛡️ Al haber declinado antes (y no pedir Silvania ahora), no se respondió automáticamente.${crmSync.line}`
+        );
+        return;
+      }
+    }
+
     // 0B. Detector anti-bot: máximo 1 mensaje humano de traspaso + handoff_pending + alerta admin
     const handoffDet = await detectBotDetectionHandoff(reply.messageText);
     if (handoffDet.triggered) {
@@ -2611,11 +2785,24 @@ export const leadSetter = {
           if (sendRes.ok) {
             reply.status = "approved";
             const crmStatus = reply.bookedRecord?.ok ? "demo_agendada" : resolveSetterCrmStatus(reply, reply.suggestedReply);
+            if (!reply.bookedRecord?.ok && isPoliteDeclineMessage(reply.messageText || "")) {
+              dbService.setSetterHandoffPending({
+                conversationKey: convKey,
+                userId: chatId,
+                channel: reply.channel || "LINKEDIN",
+                leadName: reply.leadName,
+                triggerReason: "Lead declinó amablemente; cierre cordial único",
+                handoffMessageSent: true,
+                status: "declined_closed",
+              });
+            }
             const crmSync = await syncSetterLeadToCrm(chatId, reply, {
               estado: crmStatus,
               proximoPaso: reply.bookedRecord?.ok
                 ? `Demo agendada (${reply.bookedRecord.fechaCita} ${reply.bookedRecord.horaCita})`
-                : "Esperar respuesta en LinkedIn",
+                : crmStatus === "no_interesado"
+                  ? "Cerrado cordial (declinó por ahora)"
+                  : "Esperar respuesta en LinkedIn",
             });
             const badge = sendRes.simulated ? "🧪 Simulado" : "📤 Enviado en vivo";
             const kb = reply.bookedRecord?.ok

@@ -62,8 +62,8 @@ export async function detectBotDetectionHandoff(
       re: /\b(?:eres|es|parece|pareces|suena|suenas|hablo\s+con|hablando\s+con)\s+(?:un\s+bot|una?\s+ia|un\s+robot|una\s+maquina|inteligencia\s+artificial|automatizad[oa]|automatic[oa])\b/i,
     },
     {
-      label: "Lead señaló respuesta o mensaje automatizado",
-      re: /\b(?:respuesta|mensaje|mensajes|contestacion|chat|atencion)\s+(?:automatic[oa]|automatizad[oa]|de\s+(?:un\s+)?bot)\b/i,
+      label: "Lead señaló respuesta o mensaje automatizado / de IA",
+      re: /\b(?:respuesta|respuestas|mensaje|mensajes|contestacion|chat|atencion)\s+(?:automatic[oa]s?|automatizad[oa]s?|de\s+(?:un\s+)?(?:bot|ia)|de\s+inteligencia\s+artificial)\b/i,
     },
     {
       label: "Lead pidió pasar con una persona o frenar el bot",
