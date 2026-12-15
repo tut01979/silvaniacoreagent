@@ -401,3 +401,436 @@ export async function isCalendarSlotFree(
     alternatives: altRes.slots,
   };
 }
+
+export interface WidgetRequestedSlotPreference {
+  requestedYmd?: string;
+  requestedHm?: string;
+  requestedWeekdayNorm?: string;
+  partOfDay?: "morning" | "afternoon";
+  hasExplicitDateOrDay: boolean;
+  hasExplicitTime: boolean;
+}
+
+export interface WidgetResolvedSlotState {
+  slots: FreeSlotOption[];
+  autoOpenSlot: FreeSlotOption | null;
+  requestedSlotStatus: "none" | "exact_free" | "exact_busy" | "day_part_resolved";
+  requestedLabel?: string;
+  unavailableReason?: string;
+}
+
+const WIDGET_WEEKDAY_TO_MON0: Record<string, number> = {
+  lunes: 0,
+  martes: 1,
+  miercoles: 2,
+  jueves: 3,
+  viernes: 4,
+  sabado: 5,
+  domingo: 6,
+};
+
+function normalizeEsText(raw: string): string {
+  return String(raw || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+export function parseWidgetRequestedSlotPreference(
+  userMessage: string,
+  now: Date = new Date()
+): WidgetRequestedSlotPreference {
+  const normRaw = normalizeEsText(userMessage);
+  // Quitar frases de franja horaria antes de detectar la palabra "mañana" como día
+  const normForDay = normRaw
+    .replace(/\b(?:por|de|en)\s+la\s+manana\b/g, " ")
+    .replace(/\bmanana\s+(?:y|o)\s+tarde\b/g, " ");
+
+  const today = getMadridYmdParts(now);
+  let requestedYmd: string | undefined;
+  let requestedWeekdayNorm: string | undefined;
+
+  if (/\bpasado\s+manana\b/.test(normForDay)) {
+    requestedYmd = addDaysToYmd(today.ymd, 2);
+  } else if (/\bhoy\b/.test(normForDay)) {
+    requestedYmd = today.ymd;
+  } else if (/\bmanana\b/.test(normForDay)) {
+    requestedYmd = addDaysToYmd(today.ymd, 1);
+  } else {
+    const wdMatch = normForDay.match(/\b(lunes|martes|miercoles|jueves|viernes|sabado|domingo)(?:,?\s*(\d{1,2})\b)?/);
+    if (wdMatch) {
+      requestedWeekdayNorm = wdMatch[1];
+      const targetMon0 = WIDGET_WEEKDAY_TO_MON0[requestedWeekdayNorm];
+      const explicitDom = wdMatch[2] ? parseInt(wdMatch[2], 10) : NaN;
+      let delta = (targetMon0 - today.weekdayMon0 + 7) % 7;
+
+      if (Number.isFinite(explicitDom) && explicitDom >= 1 && explicitDom <= 31) {
+        for (let d = 0; d <= 21; d++) {
+          const cand = addDaysToYmd(today.ymd, d);
+          const candParts = cand.split("-").map(Number);
+          const candMon0 = (new Date(Date.UTC(candParts[0], candParts[1] - 1, candParts[2], 12, 0, 0)).getUTCDay() + 6) % 7;
+          if (candParts[2] === explicitDom && candMon0 === targetMon0) {
+            delta = d;
+            break;
+          }
+        }
+      }
+      requestedYmd = addDaysToYmd(today.ymd, delta);
+    }
+  }
+
+  let requestedHm: string | undefined;
+  const timeSanitized = normRaw.replace(/\b24\s*\/\s*7\b/g, " ");
+  const hhmmMatch = timeSanitized.match(/\b(\d{1,2}):(\d{2})\b(?:\s*(am|pm|h|hs|hrs)\b)?/);
+  const phrasedHourMatch =
+    !hhmmMatch &&
+    timeSanitized.match(/\b(?:a\s+las?|a\s+tus|sobre\s+las?|hacia\s+las?|alas)\s+(\d{1,2})(?:[:.](\d{2}))?(?:\s*(am|pm|h|hs|hrs)\b)?/);
+  const suffixedHourMatch =
+    !hhmmMatch &&
+    !phrasedHourMatch &&
+    timeSanitized.match(/\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|h|hs|hrs)\b/);
+
+  const rawHourMatch = hhmmMatch || phrasedHourMatch || suffixedHourMatch;
+  if (rawHourMatch) {
+    let h = parseInt(rawHourMatch[1], 10);
+    const min = parseInt(rawHourMatch[2] || "0", 10);
+    const meridiem = (rawHourMatch[3] || "").toLowerCase();
+    const isAfternoonContext =
+      meridiem === "pm" ||
+      (/\b(?:por|de)\s+la\s+tarde\b/.test(normRaw) && meridiem !== "am") ||
+      (h >= 1 && h <= 7 && meridiem !== "am" && !/\bmadrugada\b/.test(normRaw));
+    if (isAfternoonContext && h >= 1 && h <= 11) {
+      h += 12;
+    } else if (meridiem === "am" && h === 12) {
+      h = 0;
+    }
+    if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+      requestedHm = `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+    }
+  }
+
+  let partOfDay: "morning" | "afternoon" | undefined;
+  if (/\b(?:por|de)\s+la\s+tarde\b/.test(normRaw) || (requestedHm && parseInt(requestedHm.slice(0, 2), 10) >= 14)) {
+    partOfDay = "afternoon";
+  } else if (/\b(?:por|de)\s+la\s+manana\b/.test(normRaw) || (requestedHm && parseInt(requestedHm.slice(0, 2), 10) < 14)) {
+    partOfDay = "morning";
+  }
+
+  return {
+    requestedYmd,
+    requestedHm,
+    requestedWeekdayNorm,
+    partOfDay,
+    hasExplicitDateOrDay: Boolean(requestedYmd),
+    hasExplicitTime: Boolean(requestedHm),
+  };
+}
+
+function getSlotWeekdayNorm(slot: FreeSlotOption): string {
+  const fromLabel = normalizeEsText(String(slot.label || "").split(",")[0] || "").trim();
+  if (WIDGET_WEEKDAY_TO_MON0[fromLabel] !== undefined) return fromLabel;
+  if (slot.dateYmd && /^\d{4}-\d{2}-\d{2}$/.test(slot.dateYmd)) {
+    const [y, m, d] = slot.dateYmd.split("-").map(Number);
+    const wd = new Intl.DateTimeFormat("es-ES", { timeZone: "Europe/Madrid", weekday: "long" }).format(
+      new Date(Date.UTC(y, m - 1, d, 12, 0, 0))
+    );
+    return normalizeEsText(wd);
+  }
+  return "";
+}
+
+function buildOptionFromStartIso(startIso: string, durationMinutes: number = 30): FreeSlotOption | null {
+  const startMs = new Date(startIso).getTime();
+  if (!Number.isFinite(startMs)) return null;
+  const endMs = startMs + durationMinutes * 60_000;
+  const startParts = formatMadridDateTimeParts(startMs);
+  const endParts = formatMadridDateTimeParts(endMs);
+  const endOffset = getMadridOffsetStrForYmd(endParts.dateYmd);
+  return {
+    startIso,
+    endIso: `${endParts.dateYmd}T${endParts.timeHm}:00${endOffset}`,
+    dateYmd: startParts.dateYmd,
+    timeHm: startParts.timeHm,
+    label: formatMadridSlotLabel(startMs, startParts.timeHm),
+  };
+}
+
+function matchExistingSlotUnambiguously(
+  userMessage: string,
+  slots: FreeSlotOption[],
+  historyMentionedSlots: boolean,
+  pref: WidgetRequestedSlotPreference
+): FreeSlotOption | null {
+  if (!slots.length) return null;
+  const normUser = normalizeEsText(userMessage);
+
+  // Nunca permitir que una coincidencia solo por nombre de día ("martes") fuerce otro horario distinto ("10:30")
+  if (historyMentionedSlots) {
+    if (/\b(?:primer[oa]?|opci[oó]n\s*1)\b/i.test(normUser) && !pref.hasExplicitTime) {
+      return slots[0];
+    }
+    if (/\b(?:segund[oa]?|opci[oó]n\s*2)\b/i.test(normUser) && slots[1] && !pref.hasExplicitTime) {
+      return slots[1];
+    }
+  }
+
+  const matches = slots.filter((slot) => {
+    const slotWd = getSlotWeekdayNorm(slot);
+    if (pref.hasExplicitDateOrDay && pref.hasExplicitTime) {
+      return slot.dateYmd === pref.requestedYmd && slot.timeHm === pref.requestedHm;
+    }
+    if (pref.hasExplicitTime && !pref.hasExplicitDateOrDay) {
+      return slot.timeHm === pref.requestedHm && historyMentionedSlots;
+    }
+    if (pref.hasExplicitDateOrDay && !pref.hasExplicitTime) {
+      return (
+        historyMentionedSlots &&
+        (slot.dateYmd === pref.requestedYmd || Boolean(pref.requestedWeekdayNorm && slotWd === pref.requestedWeekdayNorm))
+      );
+    }
+    return false;
+  });
+
+  if (matches.length === 1) {
+    return matches[0];
+  }
+  return null;
+}
+
+export async function resolveWidgetBookingState(
+  ownerUserId: number,
+  opts: {
+    userMessage: string;
+    history?: Array<{ role: string; content: string }>;
+    now?: Date;
+    durationMinutes?: number;
+    calendarClientOverride?: FindFreeSlotsOptions["calendarClientOverride"];
+    eventsOverride?: any[];
+  }
+): Promise<WidgetResolvedSlotState> {
+  const now = opts.now || new Date();
+  const durationMinutes = opts.durationMinutes ?? 30;
+  const calOpts: Omit<FindFreeSlotsOptions, "startDateYmd" | "durationMinutes" | "count"> = {
+    now,
+    calendarClientOverride: opts.calendarClientOverride,
+    eventsOverride: opts.eventsOverride,
+  };
+
+  const defaultRes = await calendarFindFreeSlots(ownerUserId, {
+    ...calOpts,
+    count: 2,
+    durationMinutes,
+    daysAhead: 10,
+    allowSameDay: false,
+    preferDifferentDays: true,
+  });
+  let baseSlots = defaultRes.slots;
+  const pref = parseWidgetRequestedSlotPreference(opts.userMessage, now);
+
+  const historyMentionedSlots = Array.isArray(opts.history)
+    ? opts.history.some(
+        (m) =>
+          m?.role === "assistant" &&
+          (/(?:huecos|tengo libres|tengo disponibles|te viene mejor|te encajar)/i.test(m.content || "") ||
+            baseSlots.some((s) => (m.content || "").toLowerCase().includes(getSlotWeekdayNorm(s))))
+      )
+    : false;
+
+  // 1. Coincidencia exacta con uno de los huecos base propuestos (respetando hora Y día)
+  const directExistingMatch = matchExistingSlotUnambiguously(
+    opts.userMessage,
+    baseSlots,
+    historyMentionedSlots,
+    pref
+  );
+  if (directExistingMatch) {
+    return {
+      slots: baseSlots,
+      autoOpenSlot: directExistingMatch,
+      requestedSlotStatus: pref.hasExplicitDateOrDay || pref.hasExplicitTime ? "exact_free" : "none",
+      requestedLabel: directExistingMatch.label,
+    };
+  }
+
+  // 2. Si el visitante pidió explícitamente otro día + hora (ej: "martes a las 16:30"), verificarlo en vivo
+  if (pref.requestedYmd && pref.requestedHm) {
+    const todayYmd = getMadridYmdParts(now).ymd;
+    let candidateYmd = pref.requestedYmd;
+    const offset = getMadridOffsetStrForYmd(candidateYmd);
+    let candidateIso = `${candidateYmd}T${pref.requestedHm}:00${offset}`;
+    let candidateMs = new Date(candidateIso).getTime();
+
+    // Si pidió hoy por nombre de día (ej. "martes") y esa hora ya pasó hoy, probar la semana siguiente
+    if (
+      candidateYmd === todayYmd &&
+      pref.requestedWeekdayNorm &&
+      !/\bhoy\b/i.test(opts.userMessage) &&
+      candidateMs < now.getTime() + 60 * 60_000
+    ) {
+      candidateYmd = addDaysToYmd(candidateYmd, 7);
+      const nextOffset = getMadridOffsetStrForYmd(candidateYmd);
+      candidateIso = `${candidateYmd}T${pref.requestedHm}:00${nextOffset}`;
+      candidateMs = new Date(candidateIso).getTime();
+    }
+
+    const requestedOption = buildOptionFromStartIso(candidateIso, durationMinutes);
+    const inPastOrTooSoon = !Number.isFinite(candidateMs) || candidateMs < now.getTime() + 60 * 60_000;
+
+    if (requestedOption && !inPastOrTooSoon) {
+      const check = await isCalendarSlotFree(ownerUserId, candidateIso, durationMinutes, calOpts);
+      if (check.free) {
+        const secondOption =
+          baseSlots.find((s) => s.startIso !== requestedOption.startIso) ||
+          check.alternatives.find((s) => s.startIso !== requestedOption.startIso);
+        const mergedSlots = secondOption ? [requestedOption, secondOption] : [requestedOption];
+        return {
+          slots: mergedSlots,
+          autoOpenSlot: requestedOption,
+          requestedSlotStatus: "exact_free",
+          requestedLabel: requestedOption.label,
+        };
+      }
+
+      // Horario explícitamente solicitado NO está libre → buscar huecos reales cercanos empezando en ese día
+      const altSameDayRes = await calendarFindFreeSlots(ownerUserId, {
+        ...calOpts,
+        startDateYmd: candidateYmd,
+        allowSameDay: candidateYmd === todayYmd,
+        count: 2,
+        durationMinutes,
+        daysAhead: 10,
+        preferDifferentDays: false,
+        preferredHours: pref.partOfDay === "afternoon" ? DEFAULT_AFTERNOON_FIRST_HOURS : DEFAULT_MORNING_FIRST_HOURS,
+      });
+      const altSlots = altSameDayRes.slots.length > 0 ? altSameDayRes.slots : baseSlots;
+      return {
+        slots: altSlots,
+        autoOpenSlot: null,
+        requestedSlotStatus: "exact_busy",
+        requestedLabel: requestedOption.label,
+        unavailableReason: check.conflictingSummary || "Ese horario ya está ocupado en Google Calendar",
+      };
+    }
+
+    if (requestedOption && inPastOrTooSoon) {
+      return {
+        slots: baseSlots,
+        autoOpenSlot: null,
+        requestedSlotStatus: "exact_busy",
+        requestedLabel: requestedOption.label,
+        unavailableReason: "Ese horario ya ha pasado o requiere más antelación",
+      };
+    }
+  }
+
+  // 3. Si pidió un día o franja horaria concreta (ej. "miércoles o jueves por la tarde"), buscar huecos reales de ese día/franja
+  if (pref.hasExplicitDateOrDay || pref.partOfDay) {
+    const todayYmd = getMadridYmdParts(now).ymd;
+    const startYmd = pref.requestedYmd || addDaysToYmd(todayYmd, 1);
+    const targetedRes = await calendarFindFreeSlots(ownerUserId, {
+      ...calOpts,
+      startDateYmd: startYmd,
+      allowSameDay: startYmd === todayYmd,
+      count: 2,
+      durationMinutes,
+      daysAhead: 10,
+      preferDifferentDays: !pref.hasExplicitDateOrDay,
+      preferredHours: pref.partOfDay === "afternoon" ? DEFAULT_AFTERNOON_FIRST_HOURS : DEFAULT_MORNING_FIRST_HOURS,
+    });
+    if (targetedRes.slots.length > 0) {
+      baseSlots = targetedRes.slots;
+      return {
+        slots: baseSlots,
+        autoOpenSlot: null,
+        requestedSlotStatus: "day_part_resolved",
+        requestedLabel: baseSlots[0]?.label,
+      };
+    }
+  }
+
+  return {
+    slots: baseSlots,
+    autoOpenSlot: null,
+    requestedSlotStatus: "none",
+  };
+}
+
+export function enforceWidgetReplySlotConsistency(
+  replyText: string,
+  state: WidgetResolvedSlotState,
+  opts: { wantsBooking: boolean }
+): string {
+  const cleanReply = String(replyText || "").trim();
+  const slots = state.slots || [];
+  if (!cleanReply || slots.length === 0) return cleanReply;
+
+  const primary = slots[0];
+  const secondary = slots[1] && slots[1].startIso !== primary.startIso ? slots[1] : null;
+  const slotsOfferPhrase = secondary ? `${primary.label} o ${secondary.label}` : primary.label;
+
+  // Caso 1: pidió explícitamente un hueco y está OCUPADO o PASADO -> nunca dejar una falsa confirmación
+  if (state.requestedSlotStatus === "exact_busy" && state.requestedLabel) {
+    const norm = normalizeEsText(cleanReply);
+    const falselyConfirmed =
+      /\b(perfecto|genial|confirmad|reservad|apuntad|te envio|abro el formulario|introduce tu nombre|te he abierto)\b/.test(norm) ||
+      !/\b(ocupad|no est[aá] disponible|ya pas[oó]|otro hueco|alternativ)\b/i.test(cleanReply);
+    if (falselyConfirmed || !cleanReply.includes(primary.timeHm)) {
+      return `Ese horario (${state.requestedLabel}) no está disponible en nuestra agenda ahora mismo. Los huecos libres más cercanos que tengo son ${slotsOfferPhrase}. ¿Cuál de los dos prefieres?`;
+    }
+  }
+
+  // Extraer todas las horas explícitas HH:MM del reply (ignorando frases no horarias como "24/7")
+  const textWithout247 = cleanReply.replace(/\b24\s*\/\s*7\b/g, " ");
+  const mentionedTimes = Array.from(textWithout247.matchAll(/\b(\d{1,2}:\d{2})\b/g)).map((m) => {
+    const [hh, mm] = m[1].split(":");
+    return `${hh.padStart(2, "0")}:${mm}`;
+  });
+  const allowedTimes = new Set(slots.map((s) => s.timeHm));
+  const hasUnknownTime = mentionedTimes.some((t) => !allowedTimes.has(t));
+
+  // Detectar cruces tipo "martes a las 16:30" cuando los huecos reales son "martes ... 10:30" y "miércoles ... 16:30"
+  const normReply = normalizeEsText(textWithout247);
+  const weekdayTimeRegex = /\b(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b[^.\n?!]{0,36}?\b(\d{1,2}:\d{2})\b/g;
+  let hasCrossedDayTime = false;
+  for (const match of normReply.matchAll(weekdayTimeRegex)) {
+    const mentionedWd = match[1];
+    const [hh, mm] = match[2].split(":");
+    const mentionedHm = `${hh.padStart(2, "0")}:${mm}`;
+    const validPair = slots.some((s) => getSlotWeekdayNorm(s) === mentionedWd && s.timeHm === mentionedHm);
+    if (!validPair) {
+      hasCrossedDayTime = true;
+      break;
+    }
+  }
+
+  // Caso 2: si hay autoOpenSlot verificado, asegurarnos de que el texto no contradiga esa fecha/hora
+  if (state.autoOpenSlot) {
+    const chosen = state.autoOpenSlot;
+    const chosenWd = getSlotWeekdayNorm(chosen);
+    const mentionsWrongSlotTime = mentionedTimes.some((t) => t !== chosen.timeHm);
+    const mentionsWrongDay = Array.from(normReply.matchAll(/\b(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/g)).some(
+      (m) => m[1] !== chosenWd
+    );
+    if (mentionsWrongSlotTime || mentionsWrongDay || hasCrossedDayTime) {
+      return `¡Perfecto! Para enviarte la invitación de Google Meet para el ${chosen.label} sin errores, por favor introduce tu nombre y tu correo electrónico en el formulario verde que acabo de abrirte aquí abajo.`;
+    }
+    return cleanReply;
+  }
+
+  // Caso 3: si el reply propone cita o menciona horarios que NO coinciden con los huecos verificados, reparar preservando el pitch previo
+  if ((opts.wantsBooking || mentionedTimes.length > 0) && (hasUnknownTime || hasCrossedDayTime)) {
+    const splitMatch = cleanReply.match(
+      /^([\s\S]*?)(?:[¿?]\s*(?:Te\s+encajar|Qu[eé]\s+te\s+parece|Cu[aá]l)|Tengo\s+(?:disponibles?|libres?)|Los\s+huecos\s+(?:disponibles|libres))/i
+    );
+    const prefix = splitMatch?.[1] ? splitMatch[1].trim() : "";
+    const hasNoTimeInPrefix =
+      prefix.length >= 25 &&
+      !/\b\d{1,2}:\d{2}\b/.test(prefix) &&
+      !/\b(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/i.test(prefix);
+    const offerClosing = `Tengo disponibles ${slotsOfferPhrase}. ¿Cuál de los dos te viene mejor?`;
+    return hasNoTimeInPrefix ? `${prefix} ${offerClosing}` : offerClosing;
+  }
+
+  return cleanReply;
+}

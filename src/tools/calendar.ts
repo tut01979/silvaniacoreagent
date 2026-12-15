@@ -518,10 +518,15 @@ export const calendarUpdate = async (
 export {
   calendarFindFreeSlots,
   isCalendarSlotFree,
+  parseWidgetRequestedSlotPreference,
+  resolveWidgetBookingState,
+  enforceWidgetReplySlotConsistency,
   type FreeSlotOption,
   type FindFreeSlotsOptions,
   type FindFreeSlotsResult,
   type SlotAvailabilityResult,
+  type WidgetRequestedSlotPreference,
+  type WidgetResolvedSlotState,
 } from "./calendarSlots.js";
 
 

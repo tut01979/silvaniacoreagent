@@ -599,20 +599,28 @@ if (!fs.existsSync(tempMediaDir)) {
 }
 app.use("/marketing-media", express.static(tempMediaDir));
 
+function serveTemplatedPublicHtml(res: any, fileName: string, fallbackToIndex: boolean = false): void {
+  const htmlPath = path.join(process.cwd(), "public", fileName);
+  if (fs.existsSync(htmlPath)) {
+    let html = fs.readFileSync(htmlPath, "utf8");
+    html = html.replace(/{{BOT_USERNAME}}/g, botUsername);
+    const customWa = String(process.env.SILVANIA_WHATSAPP_E164 || "").replace(/\D/g, "");
+    if (customWa) html = html.replace(/34617524809/g, customWa);
+    res.send(html);
+    return;
+  }
+  if (fallbackToIndex) {
+    serveTemplatedPublicHtml(res, "index.html", false);
+    return;
+  }
+  res.status(404).send("Página no encontrada.");
+}
+
 // Servir Landing Page dinámica con Rate Limiting
-app.get("/", rateLimiter(60, 60000), (req: any, res: any) => {
+app.get(["/", "/index.html"], rateLimiter(60, 60000), (req: any, res: any) => {
   trackWebPageView(req, "landing");
   try {
-    const htmlPath = path.join(process.cwd(), "public", "index.html");
-    if (fs.existsSync(htmlPath)) {
-      let html = fs.readFileSync(htmlPath, "utf8");
-      html = html.replace(/{{BOT_USERNAME}}/g, botUsername);
-      const customWa = String(process.env.SILVANIA_WHATSAPP_E164 || "").replace(/\D/g, "");
-      if (customWa) html = html.replace(/34617524809/g, customWa);
-      res.send(html);
-    } else {
-      res.status(404).send("Landing page no encontrada.");
-    }
+    serveTemplatedPublicHtml(res, "index.html");
   } catch (err: any) {
     console.error("Error sirviendo landing page:", err);
     res.status(500).send("Error interno.");
@@ -1503,9 +1511,7 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
       msgLen: userMessage.length
     });
 
-    const { leadSetter } = await import("./services/leadSetter.js");
-    const slots = await leadSetter.getSuggestedCalendarSlots(pilot.calendarOwnerUserId);
-    const systemPrompt = pilot.buildSystemPrompt(slots, "web");
+    const { resolveWidgetBookingState, enforceWidgetReplySlotConsistency } = await import("./tools/calendar.js");
 
     const rawHistory = Array.isArray(history)
       ? history
@@ -1520,6 +1526,31 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
       lastHist && lastHist.role === "user" && lastHist.content === userMessage
         ? rawHistory.slice(0, -1)
         : rawHistory;
+
+    const bookingState = await resolveWidgetBookingState(pilot.calendarOwnerUserId, {
+      userMessage,
+      history: formattedHistory,
+    });
+    const firstSlot = bookingState.slots[0];
+    const secondSlot = bookingState.slots[1] || bookingState.slots[0];
+    const slots = {
+      primaryStart: firstSlot?.startIso || "",
+      primaryLabel: firstSlot?.label || "próximo hueco disponible",
+      secondaryStart: secondSlot?.startIso || "",
+      secondaryLabel: secondSlot?.label || firstSlot?.label || "siguiente hueco disponible",
+    };
+
+    const busySlotNotice =
+      bookingState.requestedSlotStatus === "exact_busy" && bookingState.requestedLabel
+        ? `\n\nAVISO VERIFICADO DE GOOGLE CALENDAR: el visitante preguntó por "${bookingState.requestedLabel}", pero ese horario NO está disponible (${bookingState.unavailableReason || "ocupado o pasado"}). PROHIBIDO decirle que está libre o confirmarlo. Debes ofrecerle exactamente: "${slots.primaryLabel}" o "${slots.secondaryLabel}".`
+        : bookingState.autoOpenSlot
+          ? `\n\nSLOT CONFIRMADO POR EL VISITANTE: "${bookingState.autoOpenSlot.label}". Pídele en 1 frase que complete su nombre y email en el formulario verde inferior (sin cambiar ni inventar otra fecha/hora).`
+          : "";
+
+    const systemPrompt =
+      pilot.buildSystemPrompt(slots, "web") +
+      `\nREGLA CRÍTICA DE SINCRONIZACIÓN DE HORARIOS: las ÚNICAS fechas/horas que puedes mencionar como disponibles son "${slots.primaryLabel}" y "${slots.secondaryLabel}". NUNCA mezcles el día de uno con la hora del otro.` +
+      busySlotNotice;
 
     const initialGreeting = { role: "assistant" as const, content: pilot.initialGreeting };
     const messages = [
@@ -1541,35 +1572,14 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
       replyText = pilot.buildFallbackReply(userTurnsBefore, userMessage, slots, "web");
     }
 
-    const normUser = userMessage.toLowerCase();
-    const day1Word = slots.primaryLabel.split(",")[0].trim().toLowerCase();
-    const day2Word = slots.secondaryLabel.split(",")[0].trim().toLowerCase();
-    const sameDayChoices = Boolean(day1Word && day2Word && day1Word === day2Word);
-    const time1 = (slots.primaryLabel.match(/\b(\d{2}:\d{2})\b/) || [])[1] || "10:30";
-    const time2 = (slots.secondaryLabel.match(/\b(\d{2}:\d{2})\b/) || [])[1] || "16:30";
-    const historyMentionedSlots = formattedHistory.some(
-      (m) => m.role === "assistant" && (/huecos|tengo libres|te viene mejor/i.test(m.content) || m.content.includes(day1Word) || m.content.includes(day2Word))
-    );
+    const autoOpenSlot = bookingState.autoOpenSlot
+      ? { start: bookingState.autoOpenSlot.startIso, label: bookingState.autoOpenSlot.label }
+      : null;
 
-    let autoOpenSlot: { start: string; label: string } | null = null;
-    if (historyMentionedSlots) {
-      if (
-        normUser.includes(time1) ||
-        /\b(primer[oa]?|opci[oó]n 1)\b/i.test(normUser) ||
-        (!sameDayChoices && day1Word && normUser.includes(day1Word))
-      ) {
-        autoOpenSlot = { start: slots.primaryStart, label: slots.primaryLabel };
-      } else if (
-        normUser.includes(time2) ||
-        /\b(segund[oa]?|opci[oó]n 2)\b/i.test(normUser) ||
-        (!sameDayChoices && day2Word && normUser.includes(day2Word))
-      ) {
-        autoOpenSlot = { start: slots.secondaryStart, label: slots.secondaryLabel };
-      }
-    }
-
+    const time1 = firstSlot?.timeHm || "10:30";
+    const time2 = secondSlot?.timeHm || "16:30";
     const replyProposesSlotsOrForm =
-      /huecos disponibles|tengo libres|tengo disponibles|cu[aá]l (?:de los dos )?te viene mejor|cu[aá]l te encaja|cu[aá]l de los dos|cu[aá]l prefieres|formulario verde|formulario de reserva/i.test(replyText) ||
+      /huecos disponibles|tengo libres|tengo disponibles|cu[aá]l (?:de los dos )?te viene mejor|cu[aá]l te encaja|cu[aá]l de los dos|cu[aá]l prefieres|formulario verde|formulario de reserva|no est[aá] disponible/i.test(replyText) ||
       replyText.includes(slots.primaryLabel) ||
       replyText.includes(slots.secondaryLabel) ||
       (replyText.includes(time1) && replyText.includes(time2));
@@ -1579,8 +1589,12 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
 
     const wantsBooking =
       Boolean(autoOpenSlot) ||
+      bookingState.requestedSlotStatus === "exact_busy" ||
+      bookingState.requestedSlotStatus === "day_part_resolved" ||
       replyProposesSlotsOrForm ||
       userAsksDirectSilvaniaBooking;
+
+    replyText = enforceWidgetReplySlotConsistency(replyText, bookingState, { wantsBooking });
 
     const voiceChoice = String(voice || "Lucia").trim() || "Lucia";
     let audioUrls: string[] = [];
@@ -1596,6 +1610,12 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
       console.warn("⚠️ [Widget Chat] Falló síntesis TTS de Lucía:", ttsErr.message);
     }
 
+    const responseSlots = Array.from(
+      new Map(
+        bookingState.slots.map((s) => [s.startIso, { start: s.startIso, label: s.label }])
+      ).values()
+    );
+
     return res.json({
       success: true,
       agentId: agentId || "silvania",
@@ -1605,10 +1625,7 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
       audioUrls,
       showBookingSlots: wantsBooking,
       autoOpenSlot,
-      slots: [
-        { start: slots.primaryStart, label: slots.primaryLabel },
-        { start: slots.secondaryStart, label: slots.secondaryLabel },
-      ],
+      slots: responseSlots,
     });
   } catch (err: any) {
     console.error("❌ Error en /api/widget/chat:", err);
@@ -2359,19 +2376,10 @@ app.get(["/founder", "/founder/hub"], rateLimiter(60, 60000), (req: any, res: an
 </body>
 </html>`);
 });
-app.get("/coreagent", rateLimiter(60, 60000), (req: any, res: any) => {
+app.get(["/coreagent", "/coreagent.html"], rateLimiter(60, 60000), (req: any, res: any) => {
   trackWebPageView(req, "coreagent");
   try {
-    const htmlPath = path.join(process.cwd(), "public", "coreagent.html");
-    if (fs.existsSync(htmlPath)) {
-      let html = fs.readFileSync(htmlPath, "utf8");
-      html = html.replace(/{{BOT_USERNAME}}/g, botUsername);
-      const customWa = String(process.env.SILVANIA_WHATSAPP_E164 || "").replace(/\D/g, "");
-      if (customWa) html = html.replace(/34617524809/g, customWa);
-      res.send(html);
-    } else {
-      res.sendFile(path.join(process.cwd(), "public", "index.html"));
-    }
+    serveTemplatedPublicHtml(res, "coreagent.html", true);
   } catch (err: any) {
     console.error("Error sirviendo coreagent page:", err);
     res.status(500).send("Error interno.");

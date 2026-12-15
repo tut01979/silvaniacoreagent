@@ -76,13 +76,13 @@ export function convertMarkdownToTelegramHtml(text: string): string {
   if (!text) return "";
   let processed = String(text);
 
-  // Proteger enlaces Markdown primero para que no se interpreten `*` o `_` dentro de URLs
+  // Proteger enlaces Markdown primero con centinelas sin '_' ni '*' para no colisionar con énfasis
   const linkPlaceholders: string[] = [];
   processed = processed.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, linkText, url) => {
     const safeUrl = url.replace(/"/g, "%22").replace(/&amp;/g, "&").replace(/&/g, "&amp;");
     const safeLabel = linkText.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     linkPlaceholders.push(`<a href="${safeUrl}">${safeLabel}</a>`);
-    return `___MD_LINK_${linkPlaceholders.length - 1}___`;
+    return `\uE000MDLINK${linkPlaceholders.length - 1}\uE001`;
   });
 
   // Proteger código en línea antes de procesar énfasis
@@ -90,7 +90,7 @@ export function convertMarkdownToTelegramHtml(text: string): string {
   processed = processed.replace(/`([^`]+)`/g, (_, codeBody) => {
     const safeCode = codeBody.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     codePlaceholders.push(`<code>${safeCode}</code>`);
-    return `___MD_CODE_${codePlaceholders.length - 1}___`;
+    return `\uE000MDCODE${codePlaceholders.length - 1}\uE001`;
   });
 
   // Negritas y cursivas delimitadas por límites reales (no dentro de URLs ni snake_case)
@@ -101,14 +101,14 @@ export function convertMarkdownToTelegramHtml(text: string): string {
 
   // Restaurar enlaces y código en línea como etiquetas HTML protegidas
   processed = processed
-    .replace(/___MD_LINK_(\d+)___/g, (_, idx) => linkPlaceholders[parseInt(idx, 10)] || "")
-    .replace(/___MD_CODE_(\d+)___/g, (_, idx) => codePlaceholders[parseInt(idx, 10)] || "");
+    .replace(/\uE000MDLINK(\d+)\uE001/g, (_, idx) => linkPlaceholders[parseInt(idx, 10)] || "")
+    .replace(/\uE000MDCODE(\d+)\uE001/g, (_, idx) => codePlaceholders[parseInt(idx, 10)] || "");
 
   // Proteger etiquetas HTML legítimas y escapar el resto
   const htmlTokens: string[] = [];
   processed = processed.replace(/<(\/?(?:b|i|code|pre|u|s|strike|del|span|a(?:\s+href="[^"]*")?))>/gi, (match) => {
     htmlTokens.push(match);
-    return `___HTML_TOKEN_${htmlTokens.length - 1}___`;
+    return `\uE000HTMLTOK${htmlTokens.length - 1}\uE001`;
   });
 
   processed = processed
@@ -116,7 +116,7 @@ export function convertMarkdownToTelegramHtml(text: string): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
 
-  processed = processed.replace(/___HTML_TOKEN_(\d+)___/g, (_, idx) => htmlTokens[parseInt(idx, 10)] || "");
+  processed = processed.replace(/\uE000HTMLTOK(\d+)\uE001/g, (_, idx) => htmlTokens[parseInt(idx, 10)] || "");
   return processed;
 }
 

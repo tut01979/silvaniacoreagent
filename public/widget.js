@@ -220,7 +220,7 @@
 
     if (autoOpenSlot) {
       messagesEl.appendChild(box);
-      showBookingForm(box, autoOpenSlot);
+      showBookingForm(box, autoOpenSlot, slots);
       return;
     }
 
@@ -234,7 +234,7 @@
       btn.className = "sv-slot-btn";
       btn.textContent = "🕒 " + slot.label;
       btn.onclick = function () {
-        showBookingForm(box, slot);
+        showBookingForm(box, slot, slots);
       };
       box.appendChild(btn);
     });
@@ -243,12 +243,23 @@
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 
-  function showBookingForm(container, slot) {
+  function showBookingForm(container, slot, allSlots) {
     container.innerHTML = "";
     var title = document.createElement("p");
     title.className = "sv-slots-title";
     title.textContent = "✅ Confirmar cita: " + slot.label;
     container.appendChild(title);
+
+    if (Array.isArray(allSlots) && allSlots.length > 1) {
+      var switchBtn = document.createElement("button");
+      switchBtn.type = "button";
+      switchBtn.style.cssText = "background:none;border:none;padding:0;margin:0 0 4px 0;color:#a7f3d0;font-size:11.5px;text-decoration:underline;cursor:pointer;text-align:left;";
+      switchBtn.textContent = "← Ver otros horarios disponibles";
+      switchBtn.onclick = function () {
+        renderBookingSlots(allSlots, null);
+      };
+      container.appendChild(switchBtn);
+    }
 
     var form = document.createElement("div");
     form.className = "sv-book-form";
