@@ -133,12 +133,86 @@ export interface UnipileLinkedInInvitation {
   receivedAt?: string;
 }
 
-export interface UnipileLinkedInAccountStatusResult {
+export interface UnipileAccountStatusResult {
   ok: boolean;
   accountId?: string;
   status?: string;
   stopped?: boolean;
   error?: string;
+}
+
+export type UnipileLinkedInAccountStatusResult = UnipileAccountStatusResult;
+
+export interface WhatsAppPhoneNormalized {
+  ok: boolean;
+  digits?: string;
+  e164?: string;
+  jid?: string;
+  waMeUrl?: string;
+  isLandline?: boolean;
+  error?: string;
+}
+
+/**
+ * Normaliza un teléfono o enlace wa.me al formato WhatsApp Unipile (`<digits>@s.whatsapp.net`)
+ * y bloquea fijos españoles (8XX/9XX) o URLs ajenas (ej. Google Maps).
+ */
+export function normalizeWhatsAppPhoneAndJid(rawInput: string): WhatsAppPhoneNormalized {
+  const raw = String(rawInput || "").trim();
+  if (!raw) {
+    return { ok: false, error: "Falta el número de teléfono o enlace WhatsApp." };
+  }
+
+  let candidate = raw;
+  const waMeMatch = raw.match(/(?:wa\.me\/|api\.whatsapp\.com\/send\?[^#]*phone=)(\d{8,15})/i);
+  if (waMeMatch?.[1]) {
+    candidate = waMeMatch[1];
+  } else if (/^https?:\/\//i.test(raw)) {
+    return { ok: false, error: `La URL "${raw.slice(0, 60)}" no contiene un número de WhatsApp válido.` };
+  } else if (/@s\.whatsapp\.net$/i.test(raw)) {
+    candidate = raw.replace(/@s\.whatsapp\.net$/i, "");
+  } else if (/@lid$/i.test(raw)) {
+    const lidDigits = raw.replace(/@lid$/i, "").replace(/\D/g, "");
+    if (lidDigits.length >= 8) {
+      return { ok: true, digits: lidDigits, e164: `+${lidDigits}`, jid: raw, waMeUrl: `https://wa.me/${lidDigits}` };
+    }
+  }
+
+  let digits = candidate.replace(/\D/g, "");
+  if (digits.startsWith("00") && digits.length > 10) {
+    digits = digits.slice(2);
+  }
+
+  if (digits.length === 9) {
+    if (/^[89]\d{8}$/.test(digits)) {
+      return {
+        ok: false,
+        isLandline: true,
+        error: `El número ${digits} es un teléfono fijo en España (8XX/9XX). Usa solo móviles (6XX/7XX) para WhatsApp.`,
+      };
+    }
+    if (/^[67]\d{8}$/.test(digits)) {
+      digits = `34${digits}`;
+    }
+  } else if (/^34[89]\d{8}$/.test(digits)) {
+    return {
+      ok: false,
+      isLandline: true,
+      error: `El número +${digits} es un teléfono fijo en España (8XX/9XX). Usa solo móviles (6XX/7XX) para WhatsApp.`,
+    };
+  }
+
+  if (digits.length < 10 || digits.length > 15) {
+    return { ok: false, error: `Número "${raw}" inválido para WhatsApp internacional (longitud ${digits.length}).` };
+  }
+
+  return {
+    ok: true,
+    digits,
+    e164: `+${digits}`,
+    jid: `${digits}@s.whatsapp.net`,
+    waMeUrl: `https://wa.me/${digits}`,
+  };
 }
 
 function parseUnipileError(status: number, data: any): { errMsg: string; errorType?: string } {
@@ -1060,10 +1134,13 @@ export const unipileService = {
   },
 
   /**
-   * Verifica si hay cuenta LinkedIn en Unipile y comprueba su estado real (STOPPED / CREDENTIALS / OK).
-   * Nunca simula éxito si Unipile no está configurado o la cuenta está detenida.
+   * Verifica si hay cuenta del proveedor (WHATSAPP o LINKEDIN) activa en Unipile
+   * manteniendo aislamiento multi-tenant por userId y comprobando estado real en /api/v1/accounts.
    */
-  async resolveLinkedInAccountStatus(userId?: number): Promise<UnipileLinkedInAccountStatusResult> {
+  async resolveProviderAccountStatus(
+    provider: "WHATSAPP" | "LINKEDIN",
+    userId?: number
+  ): Promise<UnipileAccountStatusResult> {
     if (!this.isConfigured()) {
       return {
         ok: false,
@@ -1072,18 +1149,24 @@ export const unipileService = {
       };
     }
 
+    const provUpper = provider.toUpperCase() as "WHATSAPP" | "LINKEDIN";
     const allowGlobal = isUnipileAdminOrGlobal(userId);
+    const envAccountId =
+      provUpper === "LINKEDIN"
+        ? process.env.UNIPILE_LINKEDIN_ACCOUNT_ID?.trim()
+        : process.env.UNIPILE_WHATSAPP_ACCOUNT_ID?.trim();
     let candidateAccountId: string | undefined;
 
-    if (allowGlobal && process.env.UNIPILE_LINKEDIN_ACCOUNT_ID?.trim()) {
-      candidateAccountId = process.env.UNIPILE_LINKEDIN_ACCOUNT_ID.trim();
-    } else if (userId) {
-      const localLinkedIn = dbService
+    if (userId) {
+      const localAcc = dbService
         .getUserUnipileAccounts(userId)
-        .find(a => a.status === "active" && a.provider.toUpperCase() === "LINKEDIN");
-      if (localLinkedIn?.accountId) {
-        candidateAccountId = localLinkedIn.accountId;
+        .find((a) => a.status === "active" && a.provider.toUpperCase() === provUpper);
+      if (localAcc?.accountId) {
+        candidateAccountId = localAcc.accountId;
       }
+    }
+    if (!candidateAccountId && allowGlobal && envAccountId) {
+      candidateAccountId = envAccountId;
     }
 
     const remote = await this.listRemoteAccounts();
@@ -1095,9 +1178,17 @@ export const unipileService = {
       };
     }
 
+    const matchesProv = (acc: UnipileRemoteAccount) =>
+      provUpper === "WHATSAPP"
+        ? /whatsapp/i.test(String(acc.type || ""))
+        : String(acc.type || "").toUpperCase() === "LINKEDIN";
+
     const matched =
-      (candidateAccountId ? remote.accounts.find(a => a.id === candidateAccountId) : undefined) ||
-      (allowGlobal ? remote.accounts.find(a => a.type === "LINKEDIN") : undefined);
+      (candidateAccountId ? remote.accounts.find((a) => a.id === candidateAccountId) : undefined) ||
+      (allowGlobal ? remote.accounts.find(matchesProv) : undefined);
+
+    const reconnectCmd = provUpper === "WHATSAPP" ? "/whatsapp" : "/whatsapp linkedin";
+    const provLabel = provUpper === "WHATSAPP" ? "WhatsApp" : "LinkedIn";
 
     if (!matched) {
       return {
@@ -1105,8 +1196,8 @@ export const unipileService = {
         stopped: false,
         accountId: candidateAccountId,
         error: candidateAccountId
-          ? `❌ La cuenta de LinkedIn (${candidateAccountId}) no aparece activa en Unipile.`
-          : "❌ No hay ninguna cuenta de LinkedIn conectada en Unipile.",
+          ? `❌ Tu cuenta de ${provLabel} (${candidateAccountId}) no aparece activa en Unipile.`
+          : `❌ No tienes ninguna cuenta de ${provLabel} conectada en Unipile. Conéctala con ${reconnectCmd}.`,
       };
     }
 
@@ -1118,11 +1209,19 @@ export const unipileService = {
         stopped: true,
         accountId: matched.id,
         status: st,
-        error: `❌ Tu cuenta de LinkedIn en Unipile está en estado ${st} (detenida/desconectada). Reconéctala en el Dashboard de Unipile o con /whatsapp linkedin antes de continuar.`,
+        error: `❌ Tu cuenta de ${provLabel} en Unipile está en estado ${st} (detenida/desconectada). Reconéctala con ${reconnectCmd} antes de continuar.`,
       };
     }
 
     return { ok: true, accountId: matched.id, status: st };
+  },
+
+  async resolveLinkedInAccountStatus(userId?: number): Promise<UnipileLinkedInAccountStatusResult> {
+    return await this.resolveProviderAccountStatus("LINKEDIN", userId);
+  },
+
+  async resolveWhatsAppAccountStatus(userId?: number): Promise<UnipileAccountStatusResult> {
+    return await this.resolveProviderAccountStatus("WHATSAPP", userId);
   },
 
   /**
@@ -1554,6 +1653,126 @@ export const unipileService = {
       return { ok: true, chatId: chatId ? String(chatId) : undefined, providerResponse: data };
     } catch (err: any) {
       return { ok: false, error: `❌ Excepción enviando mensaje a ${targetId}: ${err?.message || err}` };
+    }
+  },
+
+  /**
+   * Inicia una nueva conversación en WhatsApp hacia un teléfono móvil vía Unipile (`POST /api/v1/chats`).
+   * Acepta teléfono (+346...), enlace wa.me o JID (`<digits>@s.whatsapp.net`).
+   */
+  async sendWhatsAppNewChat(opts: {
+    phone: string;
+    text: string;
+    userId?: number;
+    accountId?: string;
+    accountStatusOverride?: UnipileAccountStatusResult;
+  }): Promise<{
+    ok: boolean;
+    simulated?: boolean;
+    stopped?: boolean;
+    chatId?: string;
+    accountId?: string;
+    phoneDigits?: string;
+    e164?: string;
+    jid?: string;
+    waMeUrl?: string;
+    error?: string;
+    providerResponse?: any;
+  }> {
+    const cleanText = String(opts.text || "").trim().slice(0, 1200);
+    if (!cleanText) {
+      return { ok: false, error: "Falta el texto del mensaje de WhatsApp." };
+    }
+
+    const norm = normalizeWhatsAppPhoneAndJid(opts.phone);
+    if (!norm.ok || !norm.jid || !norm.digits) {
+      return { ok: false, error: norm.error || "Teléfono inválido para WhatsApp." };
+    }
+
+    const acc = opts.accountStatusOverride || (await this.resolveWhatsAppAccountStatus(opts.userId));
+    const resolvedAccountId = opts.accountId || acc.accountId;
+    if (!acc.ok || !resolvedAccountId) {
+      return {
+        ok: false,
+        stopped: acc.stopped,
+        phoneDigits: norm.digits,
+        e164: norm.e164,
+        jid: norm.jid,
+        waMeUrl: norm.waMeUrl,
+        error: acc.error || "❌ No hay ninguna cuenta de WhatsApp activa en Unipile.",
+      };
+    }
+
+    const dsn = this.getDsnUrl();
+    const apiKey = process.env.UNIPILE_API_KEY!.trim();
+    try {
+      let res = await fetch(`${dsn}/api/v1/chats`, {
+        method: "POST",
+        headers: {
+          "X-API-KEY": apiKey,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          account_id: resolvedAccountId,
+          attendees_ids: [norm.jid],
+          text: cleanText,
+        }),
+      });
+
+      if (!res.ok && [400, 415].includes(res.status)) {
+        const form = new FormData();
+        form.append("account_id", resolvedAccountId);
+        form.append("attendees_ids", norm.jid);
+        form.append("text", cleanText);
+        res = await fetch(`${dsn}/api/v1/chats`, {
+          method: "POST",
+          headers: {
+            "X-API-KEY": apiKey,
+            Accept: "application/json",
+          },
+          body: form,
+        });
+      }
+
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const { errMsg, errorType } = parseUnipileError(res.status, data);
+        const stopped = /stopped|credentials|disconnected/i.test(`${errMsg} ${errorType || ""}`);
+        return {
+          ok: false,
+          stopped,
+          phoneDigits: norm.digits,
+          e164: norm.e164,
+          jid: norm.jid,
+          waMeUrl: norm.waMeUrl,
+          error: `❌ Error enviando WhatsApp a ${norm.e164}: ${errMsg}`,
+          providerResponse: data,
+        };
+      }
+
+      const chatId = data?.chat_id || data?.id || data?.object?.id || data?.object?.chat_id;
+      console.log(`✅ [Unipile] Nuevo chat WhatsApp iniciado con ${norm.e164} (chat=${chatId || "-"}, account=${resolvedAccountId})`);
+      return {
+        ok: true,
+        simulated: false,
+        chatId: chatId ? String(chatId) : undefined,
+        accountId: resolvedAccountId,
+        phoneDigits: norm.digits,
+        e164: norm.e164,
+        jid: norm.jid,
+        waMeUrl: norm.waMeUrl,
+        providerResponse: data,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        phoneDigits: norm.digits,
+        e164: norm.e164,
+        jid: norm.jid,
+        waMeUrl: norm.waMeUrl,
+        error: `❌ Excepción enviando WhatsApp a ${norm.e164}: ${err?.message || err}`,
+      };
     }
   },
 };

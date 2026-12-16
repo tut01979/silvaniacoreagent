@@ -294,6 +294,39 @@ const migrations: { [version: number]: () => void } = {
     } catch (e: any) {
       console.warn("⚠️ Error creando tabla setter_booked_chats:", e.message);
     }
+  },
+  14: () => {
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS whatsapp_outreach_daily (
+          date TEXT NOT NULL,
+          userId INTEGER NOT NULL,
+          sentCount INTEGER NOT NULL DEFAULT 0,
+          updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (date, userId)
+        )
+      `);
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS whatsapp_outreach_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          date TEXT NOT NULL,
+          userId INTEGER NOT NULL,
+          phoneDigits TEXT NOT NULL,
+          leadName TEXT,
+          company TEXT,
+          website TEXT,
+          unipileChatId TEXT,
+          messageText TEXT,
+          result TEXT NOT NULL,
+          detail TEXT,
+          createdAt DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      db.exec("CREATE INDEX IF NOT EXISTS idx_wa_outreach_user_phone ON whatsapp_outreach_logs(userId, phoneDigits, createdAt)");
+      db.exec("CREATE INDEX IF NOT EXISTS idx_wa_outreach_chat ON whatsapp_outreach_logs(userId, unipileChatId)");
+    } catch (e: any) {
+      console.warn("⚠️ Error creando tablas whatsapp_outreach_*:", e.message);
+    }
   }
 };
 
@@ -1456,6 +1489,100 @@ export const dbService = {
       db.prepare("DELETE FROM linkedin_daily_actions WHERE date = ?").run(dateStr);
       db.prepare("DELETE FROM linkedin_action_logs WHERE date = ?").run(dateStr);
     } catch {}
+  },
+
+  getWhatsAppOutreachDailyCount: (userId: number, dateStr: string): number => {
+    try {
+      const row = db
+        .prepare("SELECT sentCount FROM whatsapp_outreach_daily WHERE date = ? AND userId = ?")
+        .get(dateStr, userId) as { sentCount: number } | undefined;
+      return Number(row?.sentCount) || 0;
+    } catch {
+      return 0;
+    }
+  },
+
+  incrementWhatsAppOutreachDailyCount: (userId: number, dateStr: string, delta: number = 1): number => {
+    const inc = Math.max(0, delta);
+    db.prepare(`
+      INSERT INTO whatsapp_outreach_daily (date, userId, sentCount, updatedAt)
+      VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(date, userId) DO UPDATE SET
+        sentCount = sentCount + excluded.sentCount,
+        updatedAt = CURRENT_TIMESTAMP
+    `).run(dateStr, userId, inc);
+    return dbService.getWhatsAppOutreachDailyCount(userId, dateStr);
+  },
+
+  hasRecentWhatsAppOutreachToPhone: (userId: number, phoneDigits: string, cooldownDays: number = 14): boolean => {
+    try {
+      const row = db
+        .prepare(`
+          SELECT id FROM whatsapp_outreach_logs
+          WHERE userId = ? AND phoneDigits = ? AND result = 'sent'
+            AND datetime(createdAt) >= datetime('now', ?)
+          LIMIT 1
+        `)
+        .get(userId, phoneDigits, `-${Math.max(1, cooldownDays)} days`) as { id: number } | undefined;
+      return Boolean(row?.id);
+    } catch {
+      return false;
+    }
+  },
+
+  logWhatsAppOutreach: (entry: {
+    date: string;
+    userId: number;
+    phoneDigits: string;
+    leadName?: string;
+    company?: string;
+    website?: string;
+    unipileChatId?: string;
+    messageText?: string;
+    result: string;
+    detail?: string;
+  }): void => {
+    try {
+      db.prepare(`
+        INSERT INTO whatsapp_outreach_logs (date, userId, phoneDigits, leadName, company, website, unipileChatId, messageText, result, detail)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        entry.date,
+        entry.userId,
+        entry.phoneDigits,
+        entry.leadName || null,
+        entry.company || null,
+        entry.website || null,
+        entry.unipileChatId || null,
+        entry.messageText || null,
+        entry.result,
+        entry.detail || null
+      );
+    } catch (e: any) {
+      console.warn("⚠️ Error guardando log WhatsApp outreach en SQLite:", e.message);
+    }
+  },
+
+  getLatestWhatsAppOutreachByChatId: (userId: number, unipileChatId: string): {
+    phoneDigits: string;
+    leadName: string | null;
+    company: string | null;
+    website: string | null;
+    messageText: string | null;
+  } | null => {
+    try {
+      const row = db
+        .prepare(`
+          SELECT phoneDigits, leadName, company, website, messageText
+          FROM whatsapp_outreach_logs
+          WHERE userId = ? AND unipileChatId = ? AND result = 'sent'
+          ORDER BY id DESC LIMIT 1
+        `)
+        .get(userId, unipileChatId) as any;
+      return row || null;
+    } catch {
+      return null;
+    }
   },
 
   getSetterHandoffState: (conversationKey: string): {

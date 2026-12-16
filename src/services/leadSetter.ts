@@ -1960,12 +1960,21 @@ export const leadSetter = {
     const isSilvania = isSilvaniaSetterIdentity(setterProfile);
 
     const cleanChatId = opts.unipileChatId && !opts.unipileChatId.startsWith("sim_") ? opts.unipileChatId : "";
+    const outreachCtx = cleanChatId
+      ? dbService.getLatestWhatsAppOutreachByChatId(opts.chatId, cleanChatId)
+      : null;
+    if (outreachCtx?.messageText && !priorHistory.some((m) => m.sender === "me")) {
+      priorHistory.unshift({ sender: "me", text: outreachCtx.messageText });
+    }
+    const effectiveRole = outreachCtx?.company
+      ? `${opts.leadRole} · ${outreachCtx.company}`
+      : opts.leadRole;
     if (opts.inboundWasAudio && cleanChatId) {
       recordInboundAudioTranscript(cleanChatId, opts.messageText);
     }
 
-    const nameInfo = extractExplicitLeadName(opts.leadName, opts.messageText, priorHistory);
-    const effectiveName = nameInfo.displayName || opts.leadName;
+    const nameInfo = extractExplicitLeadName(outreachCtx?.leadName || opts.leadName, opts.messageText, priorHistory);
+    const effectiveName = nameInfo.displayName || outreachCtx?.leadName || opts.leadName;
     const leadEmail = extractEmailFromMessages(opts.messageText, priorHistory, {
       currentIsAudio: opts.inboundWasAudio,
       chatKey: cleanChatId || undefined,
@@ -2040,7 +2049,7 @@ export const leadSetter = {
 
     const suggested = opts.customSuggestedReply || await this.generateSuggestedReply(
       effectiveName,
-      opts.leadRole,
+      effectiveRole,
       opts.messageText,
       opts.personaKey,
       slots,

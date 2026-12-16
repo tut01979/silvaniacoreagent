@@ -8,6 +8,7 @@ import { createDocumentTool, createPresentationTool, convertOrEditDriveDocumentT
 import { createMotionSummaryVideoTool, getLastMotionVideoForUser } from "./motionVideo.js";
 import { classifyWorkload } from "../services/capacityManager.js";
 import { linkedinAutoService } from "../services/linkedinAuto.js";
+import { whatsappOutreachService } from "../services/whatsappOutreach.js";
 import { leadsCrmService } from "../services/leadsCrm.js";
 import { calendarList, calendarCreate, calendarDelete, calendarUpdate, calendarFindFreeSlots } from "./calendar.js";
 import { userContextStore } from "../services/context.js";
@@ -1301,6 +1302,95 @@ export const tools = {
       null,
       2
     );
+  },
+
+  whatsapp_prospection_prepare: async (params: {
+    userId?: number;
+    phone: string;
+    lead_name: string;
+    company?: string;
+    website?: string;
+    sector?: string;
+    observations?: string;
+    message: string;
+  }) => {
+    const uid = Number(params.userId || 0);
+    const res = await whatsappOutreachService.prepareOutreachDraft({
+      userId: uid,
+      phone: params.phone,
+      leadName: params.lead_name || params.company || params.phone,
+      company: params.company,
+      website: params.website,
+      sector: params.sector,
+      observations: params.observations,
+      message: params.message,
+    });
+    return JSON.stringify(res, null, 2);
+  },
+
+  whatsapp_send_outreach: async (params: {
+    userId?: number;
+    draft_id?: string;
+    phone?: string;
+    lead_name?: string;
+    company?: string;
+    website?: string;
+    sector?: string;
+    observations?: string;
+    message?: string;
+    confirm_send?: boolean;
+  }) => {
+    const uid = Number(params.userId || 0);
+    const draft = whatsappOutreachService.getLatestPendingDraft(uid, params.draft_id || params.phone);
+    const phone = String(params.phone || draft?.e164 || "").trim();
+    const message = String(params.message || draft?.message || "").trim();
+    const leadName = String(params.lead_name || draft?.leadName || params.company || phone).trim();
+
+    if (!phone || !message) {
+      return JSON.stringify(
+        {
+          ok: false,
+          sent: false,
+          error: "Faltan teléfono móvil WhatsApp o mensaje personalizado. Prepara primero con whatsapp_prospection_prepare o indica teléfono y texto.",
+        },
+        null,
+        2
+      );
+    }
+
+    if (params.confirm_send !== true && !draft) {
+      const prepared = await whatsappOutreachService.prepareOutreachDraft({
+        userId: uid,
+        phone,
+        leadName,
+        company: params.company,
+        website: params.website,
+        sector: params.sector,
+        observations: params.observations,
+        message,
+      });
+      return JSON.stringify(
+        {
+          ...prepared,
+          note: "Se generó tarjeta HITL en Telegram pendiente de confirmación antes del primer envío en frío.",
+        },
+        null,
+        2
+      );
+    }
+
+    const res = await whatsappOutreachService.sendOutreachMessage({
+      userId: uid,
+      draftId: params.draft_id || draft?.id,
+      phone,
+      leadName,
+      company: params.company || draft?.company,
+      website: params.website || draft?.website,
+      sector: params.sector || draft?.sector,
+      observations: params.observations || draft?.observations,
+      message,
+    });
+    return JSON.stringify(res, null, 2);
   },
 
   leads_crm_ensure: async (params: { userId?: number; title?: string; vertical?: string }) => {

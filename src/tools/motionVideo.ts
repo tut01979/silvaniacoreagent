@@ -3,6 +3,9 @@ import fs from "fs";
 import path from "path";
 import { promisify } from "util";
 import { createCanvas, GlobalFonts } from "@napi-rs/canvas";
+import { google } from "googleapis";
+import { getGoogleAuthForUser } from "./googleAuth.js";
+import { CAPACITY_LIMITS, inspectPdfBufferQuick } from "../services/capacityManager.js";
 import { dbService } from "../database/db.js";
 import { resolveVoiceName, saveEdgeTts } from "../marketing/services/edgeTtsHelper.js";
 import { getAudioDuration, getFfmpegBinary } from "../marketing/services/videoAssembler.js";
@@ -40,11 +43,11 @@ export interface MotionSummarySceneInput {
 }
 
 export interface CreateMotionSummaryVideoParams {
-  title: string;
+  title?: string;
   subtitle?: string;
   aspect_ratio?: "16:9" | "9:16";
   theme?: "dark_executive" | "clean_light";
-  scenes: MotionSummarySceneInput[];
+  scenes?: MotionSummarySceneInput[];
   narration_script?: string;
   include_voiceover?: boolean;
   include_music?: boolean;
@@ -53,6 +56,7 @@ export interface CreateMotionSummaryVideoParams {
   parent_id?: string;
   send_telegram?: boolean;
   source_last_motion?: boolean;
+  source_drive_file_id?: string;
   userId?: number;
 }
 
@@ -864,6 +868,213 @@ async function createAudioBedForMotion(opts: {
   return { audioPath: opts.audioOutPath, voiceUsed: false };
 }
 
+function decodeXmlEntities(raw: string): string {
+  return String(raw || "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, h) => String.fromCharCode(parseInt(h, 16)));
+}
+
+function extractPptxParagraphs(xml: string): string[] {
+  const out: string[] = [];
+  const pMatches = String(xml || "").match(/<a:p\b[\s\S]*?<\/a:p>/g) || [];
+  for (const pXml of pMatches) {
+    const tMatches = pXml.match(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g) || [];
+    const line = tMatches
+      .map((t) => decodeXmlEntities(t.replace(/<\/?a:t[^>]*>/g, "")))
+      .join("")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (line) out.push(line);
+  }
+  return out;
+}
+
+function extractDriveFileIdFromRef(rawRef: string): string {
+  const clean = String(rawRef || "").trim();
+  const match = clean.match(/\/(?:file|presentation|document|spreadsheets)\/d\/([a-zA-Z0-9_-]{12,128})/i);
+  if (match?.[1]) return match[1];
+  const openMatch = clean.match(/[?&]id=([a-zA-Z0-9_-]{12,128})/i);
+  return openMatch?.[1] || clean;
+}
+
+function isSlideFooterNoise(line: string): boolean {
+  const clean = line.trim();
+  if (!clean) return true;
+  if (/^\d{1,2}$/.test(clean)) return true;
+  if (/^Silvania\.ai$/i.test(clean)) return true;
+  if (/·\s*\d+\s*\/\s*\d+\s*$/.test(clean)) return true;
+  if (/^SILVANIA COREAGENT\s*·\s*PRESENTACI[ÓO]N EJECUTIVA$/i.test(clean)) return true;
+  return false;
+}
+
+export async function extractSlidesFromPptxBuffer(
+  buf: Buffer
+): Promise<{ slides: MotionSummarySceneInput[]; coverTitle?: string; coverSubtitle?: string }> {
+  const jszipMod: any = await import("jszip" as any);
+  const JSZip = jszipMod.default || jszipMod;
+  const zip = await JSZip.loadAsync(buf);
+
+  const slideNames = Object.keys(zip.files)
+    .filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
+    .sort((a, b) => {
+      const na = parseInt(a.match(/slide(\d+)\.xml/i)?.[1] || "0", 10);
+      const nb = parseInt(b.match(/slide(\d+)\.xml/i)?.[1] || "0", 10);
+      return na - nb;
+    });
+
+  if (slideNames.length === 0) {
+    throw new Error("El archivo .pptx no contiene diapositivas legibles.");
+  }
+
+  const parsedRaw: Array<{ lines: string[]; notes: string }> = [];
+  for (const slideName of slideNames) {
+    const slideNum = slideName.match(/slide(\d+)\.xml/i)?.[1] || "";
+    const slideXml = await zip.files[slideName].async("text");
+    const lines = extractPptxParagraphs(slideXml).filter((l) => !isSlideFooterNoise(l));
+
+    let notes = "";
+    let noteTargetPath = `ppt/notesSlides/notesSlide${slideNum}.xml`;
+    const relPath = `ppt/slides/_rels/slide${slideNum}.xml.rels`;
+    if (zip.files[relPath]) {
+      const relXml = await zip.files[relPath].async("text");
+      const m = relXml.match(/Target=["']([^"']*notesSlide\d+\.xml)["']/i);
+      if (m?.[1]) {
+        const cleanTarget = m[1].replace(/^\.\.\//, "ppt/");
+        if (zip.files[cleanTarget]) noteTargetPath = cleanTarget;
+      }
+    }
+    if (zip.files[noteTargetPath]) {
+      const notesXml = await zip.files[noteTargetPath].async("text");
+      const noteLines = extractPptxParagraphs(notesXml).filter((l) => !/^\d{1,3}$/.test(l));
+      notes = noteLines.join(" ").trim();
+    }
+
+    parsedRaw.push({ lines, notes });
+  }
+
+  let coverTitle: string | undefined;
+  let coverSubtitle: string | undefined;
+  let startIdx = 0;
+
+  if (parsedRaw.length > 1 && parsedRaw[0].lines.length >= 1 && parsedRaw[0].lines.length <= 3) {
+    coverTitle = parsedRaw[0].lines[0];
+    if (parsedRaw[0].lines[1]) {
+      coverSubtitle = parsedRaw[0].lines.slice(1).join(" · ").replace(/\s*·\s*\d{1,2}\s+de\s+\w+\s+de\s+\d{4}$/i, "").trim();
+    }
+    startIdx = 1;
+  }
+
+  const scenes: MotionSummarySceneInput[] = [];
+  for (let i = startIdx; i < parsedRaw.length; i++) {
+    const item = parsedRaw[i];
+    if (!item.lines.length && !item.notes) continue;
+    const sTitle = (item.lines[0] || `Diapositiva ${i + 1}`).slice(0, 95);
+    const hasSub = item.lines.length >= 3 && item.lines[1].length <= 120;
+    const sSub = hasSub ? item.lines[1] : undefined;
+    const bodyItems = item.lines.slice(hasSub ? 2 : 1).filter((b) => b.length > 1);
+    const bullets = bodyItems.slice(0, 5).map((b) => b.slice(0, 140));
+    const spokenText = item.notes || [sTitle, sSub, ...bullets].filter(Boolean).join(". ");
+    scenes.push({
+      title: sTitle,
+      subtitle: sSub,
+      bullets,
+      narration: spokenText.slice(0, 520),
+    });
+  }
+
+  if (scenes.length > MOTION_LIMITS.MAX_SCENES) {
+    const kept = [...scenes.slice(0, MOTION_LIMITS.MAX_SCENES - 1), scenes[scenes.length - 1]];
+    return { slides: kept, coverTitle, coverSubtitle };
+  }
+  return { slides: scenes, coverTitle, coverSubtitle };
+}
+
+async function loadMotionScenesFromDriveFile(
+  userId: number,
+  driveRef: string
+): Promise<{ title?: string; subtitle?: string; scenes: MotionSummarySceneInput[] }> {
+  const fileId = extractDriveFileIdFromRef(driveRef);
+  const auth = await getGoogleAuthForUser(userId);
+  if (!auth) {
+    throw new Error("Necesitas vincular Google con `/auth` antes de convertir archivos de tu Drive en vídeo.");
+  }
+
+  const drive = google.drive({ version: "v3", auth });
+  const metaRes = await drive.files.get({ fileId, fields: "id, name, mimeType, size" });
+  const mime = String(metaRes.data.mimeType || "");
+  const name = String(metaRes.data.name || "presentacion");
+  const cleanTitle = name.replace(/\.[a-z0-9]{2,5}$/i, "").replace(/\s*\(Presentaciones\)\s*$/i, "").trim();
+
+  if (
+    mime === "application/vnd.google-apps.presentation" ||
+    mime === "application/vnd.openxmlformats-officedocument.presentationml.presentation" ||
+    /\.pptx$/i.test(name)
+  ) {
+    let pptxBuf: Buffer;
+    if (mime === "application/vnd.google-apps.presentation") {
+      const exp = await drive.files.export(
+        { fileId, mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation" },
+        { responseType: "arraybuffer" }
+      );
+      pptxBuf = Buffer.from(exp.data as ArrayBuffer);
+    } else {
+      const dl = await drive.files.get({ fileId, alt: "media" }, { responseType: "arraybuffer" });
+      pptxBuf = Buffer.from(dl.data as ArrayBuffer);
+      if (pptxBuf.length > CAPACITY_LIMITS.MAX_DOCUMENT_BYTES) {
+        throw new Error("El archivo .pptx supera el límite seguro de 10 MB.");
+      }
+    }
+    const parsed = await extractSlidesFromPptxBuffer(pptxBuf);
+    if (parsed.slides.length === 0) {
+      throw new Error(`La presentación "${name}" no contiene diapositivas con texto.`);
+    }
+    return {
+      title: parsed.coverTitle || cleanTitle,
+      subtitle: parsed.coverSubtitle,
+      scenes: parsed.slides,
+    };
+  }
+
+  let textContent = "";
+  if (mime === "application/vnd.google-apps.document") {
+    const exp = await drive.files.export({ fileId, mimeType: "text/plain" }, { responseType: "arraybuffer" });
+    textContent = Buffer.from(exp.data as ArrayBuffer).toString("utf8");
+  } else {
+    const dl = await drive.files.get({ fileId, alt: "media" }, { responseType: "arraybuffer" });
+    const rawBuf = Buffer.from(dl.data as ArrayBuffer);
+    if (mime === "application/pdf" || /\.pdf$/i.test(name)) {
+      const inspected = await inspectPdfBufferQuick(rawBuf);
+      textContent = inspected.text;
+    } else if (/^text\/|\.(txt|md)$/i.test(`${mime} ${name}`)) {
+      textContent = rawBuf.toString("utf8");
+    }
+  }
+
+  const blocks = textContent
+    .split(/\n{2,}/)
+    .map((b) => b.replace(/\s+/g, " ").trim())
+    .filter((b) => b.length >= 20)
+    .slice(0, MOTION_LIMITS.MAX_SCENES);
+
+  if (blocks.length === 0) {
+    throw new Error(`El archivo "${name}" (${mime}) no es una presentación compatible ni contiene texto extraíble para convertir a vídeo.`);
+  }
+
+  return {
+    title: cleanTitle,
+    scenes: blocks.map((blk, i) => ({
+      title: `${cleanTitle} · Parte ${i + 1}`,
+      bullets: [blk.slice(0, 140)],
+      narration: blk.slice(0, 420),
+    })),
+  };
+}
+
 /**
  * Genera un vídeo resumen ejecutivo corto en MP4 con **Motion Graphics 2D reales**
  * (`@napi-rs/canvas` en streaming raw -> `FFmpeg` sin Chrome ni PNGs temporales en disco):
@@ -873,9 +1084,22 @@ export async function createMotionSummaryVideoTool(
   params: CreateMotionSummaryVideoParams
 ): Promise<string> {
   const userId = params.userId || 0;
-  const sourceLast = params.source_last_motion && userId ? getLastMotionVideoForUser(userId) : null;
+  let driveLoaded: { title?: string; subtitle?: string; scenes: MotionSummarySceneInput[] } | null = null;
+  if (params.source_drive_file_id && String(params.source_drive_file_id).trim()) {
+    if (!userId) {
+      return "❌ Error: No se pudo identificar el usuario para leer la presentación de Drive.";
+    }
+    try {
+      driveLoaded = await loadMotionScenesFromDriveFile(userId, String(params.source_drive_file_id).trim());
+    } catch (err: any) {
+      return `❌ No se pudo convertir el archivo de Drive a vídeo: ${err?.message || err}`;
+    }
+  }
+
+  const sourceLast = params.source_last_motion && userId && !driveLoaded ? getLastMotionVideoForUser(userId) : null;
   const title =
     String(params.title || "").trim() ||
+    driveLoaded?.title ||
     (sourceLast?.title ? `${sourceLast.title} (9:16)` : "") ||
     "Resumen Ejecutivo Silvania";
 
@@ -894,11 +1118,14 @@ export async function createMotionSummaryVideoTool(
   const theme = params.theme === "clean_light" ? "clean_light" : "dark_executive";
   const isLight = theme === "clean_light";
   const sendToTelegram = params.send_telegram !== false;
+  const estimatedAutoDur = driveLoaded?.scenes?.length
+    ? Math.max(45, Math.min(240, driveLoaded.scenes.length * 16))
+    : undefined;
   const targetDur = Math.max(
     MOTION_LIMITS.MIN_DURATION_SEC,
     Math.min(
       MOTION_LIMITS.MAX_DURATION_SEC,
-      Number(params.target_duration_seconds || sourceLast?.durationSeconds || MOTION_LIMITS.DEFAULT_DURATION_SEC)
+      Number(params.target_duration_seconds || estimatedAutoDur || sourceLast?.durationSeconds || MOTION_LIMITS.DEFAULT_DURATION_SEC)
     )
   );
 
@@ -908,18 +1135,20 @@ export async function createMotionSummaryVideoTool(
   const rawScenes: MotionSummarySceneInput[] =
     paramScenes.length > 0
       ? paramScenes
-      : sourceLast?.scenes?.length
-        ? sourceLast.scenes.map((s) => ({ title: s.title, subtitle: s.subtitle, narration: s.narration }))
-        : [];
+      : driveLoaded?.scenes?.length
+        ? driveLoaded.scenes
+        : sourceLast?.scenes?.length
+          ? sourceLast.scenes.map((s) => ({ title: s.title, subtitle: s.subtitle, narration: s.narration }))
+          : [];
   const normalizedScenes: MotionSummarySceneInput[] =
     rawScenes.length === 0
       ? [
-          { title, subtitle: params.subtitle || "Resumen Ejecutivo", narration: title },
+          { title, subtitle: params.subtitle || driveLoaded?.subtitle || "Resumen Ejecutivo", narration: title },
           { title: "Siguiente paso", bullets: ["Revisar propuesta en Drive", "Confirmar próximos hitos"], narration: "Accede al resumen completo para revisar los siguientes pasos." },
         ]
       : rawScenes.length === 1
         ? [
-            { title, subtitle: params.subtitle || "Presentación Ejecutiva", narration: params.subtitle ? `${title}. ${params.subtitle}.` : title },
+            { title, subtitle: params.subtitle || driveLoaded?.subtitle || "Presentación Ejecutiva", narration: params.subtitle ? `${title}. ${params.subtitle}.` : title },
             rawScenes[0],
           ]
         : rawScenes.slice(0, MOTION_LIMITS.MAX_SCENES);

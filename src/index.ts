@@ -423,6 +423,33 @@ initGogCredentials();
 const bot = new Bot(config.telegram.token);
 registerMarketingBot(bot);
 
+// Registrar emisor Telegram para tarjetas HITL de prospección WhatsApp
+import("./services/whatsappOutreach.js")
+  .then(({ setWhatsAppOutreachTelegramSender }) => {
+    setWhatsAppOutreachTelegramSender(async (targetUid, text, replyMarkup) => {
+      try {
+        await bot.api.sendMessage(targetUid, text, {
+          parse_mode: "Markdown",
+          reply_markup: replyMarkup,
+          link_preview_options: { is_disabled: true },
+        });
+        return true;
+      } catch {
+        try {
+          await bot.api.sendMessage(targetUid, text.replace(/([_*`\[])/g, ""), {
+            reply_markup: replyMarkup,
+            link_preview_options: { is_disabled: true },
+          });
+          return true;
+        } catch (err2: any) {
+          console.error("❌ Error enviando tarjeta WhatsApp outreach HITL:", err2?.message || err2);
+          return false;
+        }
+      }
+    });
+  })
+  .catch(() => {});
+
 // Configurar el notificador de Telegram del administrador con fallback seguro
 setAdminTelegramNotifier(async (message: string) => {
   const adminId = config.telegram.allowedUsers[0] || 1572946817;
@@ -4271,6 +4298,14 @@ bot.on("callback_query:data", async (ctx, next) => {
       if (handled) return;
     } catch (err: any) {
       console.error("❌ Error manejando callback de marketing:", err);
+    }
+  } else if (data.startsWith("waout_")) {
+    try {
+      const { whatsappOutreachService } = await import("./services/whatsappOutreach.js");
+      const handled = await whatsappOutreachService.handleCallback(ctx);
+      if (handled) return;
+    } catch (err: any) {
+      console.error("❌ Error manejando callback de prospección WhatsApp:", err);
     }
   } else if (data.startsWith("setter_")) {
     try {

@@ -4,7 +4,7 @@ import fs from "fs";
 import path from "path";
 import { config, resolveActiveModel } from "../config/config.js";
 import { isBetaUser } from "./authHelper.js";
-import { resolveUserCapabilities } from "./planCapabilities.js";
+import { resolveUserCapabilities, hasExternalChannelsAccess } from "./planCapabilities.js";
 import {
   classifyWorkload,
   computeBufferSha256,
@@ -654,13 +654,13 @@ export const llmService = {
         type: "function",
         function: {
           name: "drive_create_text_file",
-          description: "Crea un archivo de texto (.txt) en Google Drive con el contenido especificado. Úsa para guardar notas, descripciones, registros o cualquier texto en Drive.",
+          description: "Crea un archivo de texto (.txt/.md) en Google Drive. IMPORTANTE: si el usuario pide guardar instrucciones, reglas de negocio/prospección o prompts para recargar con `/start`, usa SIEMPRE `parent_id: 'silvania/prompts'` (NUNCA la raíz `silvania`), porque `/start` carga los prompts desde `silvania/prompts/`.",
           parameters: {
             type: "object",
             properties: {
-              name: { type: "string", description: "Nombre del archivo (ej: 'descripcion_imagen.txt')" },
+              name: { type: "string", description: "Nombre del archivo (ej: 'estrategia_prospeccion_b2b.md')" },
               content: { type: "string", description: "Contenido del archivo de texto" },
-              parent_id: { type: "string", description: "ID de la carpeta destino (opcional)" }
+              parent_id: { type: "string", description: "ID o ruta de la carpeta destino (usa 'silvania/prompts' si son instrucciones/reglas para recargar con /start)" }
             },
             required: ["name", "content"]
           }
@@ -831,11 +831,11 @@ export const llmService = {
         type: "function",
         function: {
           name: "create_motion_summary_video",
-          description: "Genera un vídeo resumen ejecutivo en MP4 con Motion Graphics 2D ligeros (Canvas secuencial + FFmpeg Ken Burns/transiciones + locución opcional), soporta hasta 12 escenas y hasta 330 s (5 minutos, máx. 5400 caracteres) en 16:9 o 9:16. Si el usuario pide un vídeo largo (ej. 3 a 5 min), redacta 8–12 escenas detalladas con 700–850 palabras totales de locución (~4500–5200 caracteres) para cumplir la duración solicitada. Ejecuta con cola única secuencial.",
+          description: "Genera un vídeo resumen ejecutivo en MP4 con Motion Graphics 2D ligeros (Canvas secuencial + FFmpeg + locución opcional) y lo guarda en Drive. Puede crear el vídeo desde cero (`scenes`) O convertir automáticamente cualquier Google Slides / PowerPoint `.pptx` / Google Doc / PDF de Google Drive en vídeo pasando `source_drive_file_id` (acepta ID o URL de Drive/Slides). Soporta hasta 12 escenas y 330 s. Ejecuta con cola única secuencial.",
           parameters: {
             type: "object",
             properties: {
-              title: { type: "string", description: "Título principal del vídeo resumen" },
+              title: { type: "string", description: "Título principal del vídeo (opcional si pasas source_drive_file_id o source_last_motion)" },
               subtitle: { type: "string", description: "Subtítulo o contexto ejecutivo breve (opcional)" },
               aspect_ratio: {
                 type: "string",
@@ -849,7 +849,7 @@ export const llmService = {
               },
               scenes: {
                 type: "array",
-                description: "Entre 2 y 12 escenas visuales (usa 8–12 escenas desarrolladas cuando el usuario pida vídeos de 3–5 minutos)",
+                description: "Entre 2 y 12 escenas visuales (usa 8–12 escenas desarrolladas cuando el usuario pida vídeos de 3–5 minutos; opcional si pasas source_drive_file_id)",
                 items: {
                   type: "object",
                   properties: {
@@ -881,9 +881,9 @@ export const llmService = {
               filename: { type: "string", description: "Nombre de archivo MP4 personalizado (opcional)" },
               parent_id: { type: "string", description: "Carpeta de Google Drive (opcional, por defecto silvania/presentaciones)" },
               send_telegram: { type: "boolean", description: "Enviar el MP4 directamente en Telegram (default true; usa false si en el mismo turno llamas a send_video_to_marketing_hitl para no enviarlo dos veces)" },
-              source_last_motion: { type: "boolean", description: "Si es true, reutiliza automáticamente título, escenas y guion del último vídeo Motion del usuario (ideal para convertir el último Motion 16:9 a vertical 9:16 sin reescribir ni usar fotos)." }
-            },
-            required: ["title"]
+              source_last_motion: { type: "boolean", description: "Si es true, reutiliza automáticamente título, escenas y guion del último vídeo Motion del usuario (ideal para convertir el último Motion 16:9 a vertical 9:16 sin reescribir ni usar fotos)." },
+              source_drive_file_id: { type: "string", description: "ID o URL de Google Slides, .pptx, Google Doc o PDF en Drive para convertir sus diapositivas/notas directamente en un vídeo MP4 guardado en Drive (sin inventar escenas)." }
+            }
           }
         }
       },
@@ -1666,6 +1666,54 @@ export const llmService = {
         }
       }
     );
+
+    if (isAdmin || userCaps?.modules.setter || (userCaps && hasExternalChannelsAccess(userCaps))) {
+      tools.push(
+        {
+          type: "function",
+          function: {
+            name: "whatsapp_prospection_prepare",
+            description:
+              "Prepara una tarjeta de aprobación HITL en Telegram con el botón '✅ Enviar WhatsApp ahora' y enlace wa.me antes de iniciar una conversación en frío por WhatsApp vía Unipile. Valida que sea móvil real (rechaza fijos 8XX/9XX y URLs de Maps), comprueba sesión WhatsApp conectada, tope diario anti-baneo y enfriamiento de 14 días. Úsala SIEMPRE antes de disparar un primer mensaje en frío salvo que el usuario ya haya confirmado explícitamente ese envío.",
+            parameters: {
+              type: "object",
+              properties: {
+                phone: { type: "string", description: "Teléfono móvil WhatsApp (ej: '+34654170769' o enlace wa.me). Prohibido pasar fijos 9XX/8XX." },
+                lead_name: { type: "string", description: "Nombre del contacto o estudio/empresa." },
+                company: { type: "string", description: "Nombre de empresa o estudio (opcional)." },
+                website: { type: "string", description: "Web oficial verificada con read_url." },
+                sector: { type: "string", description: "Vertical/sector opcional (agencia_ia, clinica_dental, reformas, taller, asesoria, etc.)." },
+                observations: { type: "string", description: "Qué hallazgo concreto se detectó en su web/necesidad para personalizar la prospección." },
+                message: { type: "string", description: "Texto breve y natural de primer contacto personalizado." }
+              },
+              required: ["phone", "lead_name", "message"]
+            }
+          }
+        },
+        {
+          type: "function",
+          function: {
+            name: "whatsapp_send_outreach",
+            description:
+              "Inicia físicamente una nueva conversación por WhatsApp vía Unipile (`POST /api/v1/chats`) enviando el primer mensaje a un móvil verificado y registrándolo en SQLite + Silvania Leads CRM (`estado='en_conversacion'`). Si `confirm_send` no es true y no había borrador HITL previo, creará tarjeta de aprobación HITL sin enviar todavía. PROHIBIDO afirmar que el WhatsApp se envió sin recibir `sent: true` de esta herramienta.",
+            parameters: {
+              type: "object",
+              properties: {
+                draft_id: { type: "string", description: "ID del borrador HITL pendiente (si ya se preparó con whatsapp_prospection_prepare)." },
+                phone: { type: "string", description: "Teléfono móvil WhatsApp (ej: '+34654170769')." },
+                lead_name: { type: "string", description: "Nombre del contacto o empresa." },
+                company: { type: "string", description: "Empresa." },
+                website: { type: "string", description: "Web oficial verificada." },
+                sector: { type: "string", description: "Vertical/sector para CRM." },
+                observations: { type: "string", description: "Observación concreta del lead." },
+                message: { type: "string", description: "Texto del mensaje a enviar." },
+                confirm_send: { type: "boolean", description: "Pon true SOLO cuando el usuario haya confirmado expresamente enviar ahora este primer mensaje por WhatsApp." }
+              }
+            }
+          }
+        }
+      );
+    }
 
     if (isMarketingAdmin && config.linkedinAuto.enabled) {
       tools.push(

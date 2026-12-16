@@ -119,6 +119,11 @@ export const config = {
     unipileAccountId: (process.env.UNIPILE_LINKEDIN_ACCOUNT_ID || "").trim(),
     timezone: process.env.LINKEDIN_DAILY_TZ || "Europe/Madrid",
   },
+  whatsappOutreach: {
+    maxPerDay: Math.max(1, parseInt(process.env.WHATSAPP_OUTREACH_MAX_DAILY || "5", 10) || 5),
+    cooldownDays: Math.max(1, parseInt(process.env.WHATSAPP_OUTREACH_COOLDOWN_DAYS || "14", 10) || 14),
+    timezone: process.env.WHATSAPP_OUTREACH_TZ || "Europe/Madrid",
+  },
   tempDir: "./temp"
 };
 
