@@ -36,7 +36,6 @@ const VERTICAL_CRM_LABELS: Record<string, string> = {
   clinica_dental: "Clínica Dental",
   dental: "Clínica Dental",
   "demo-taller": "Taller",
-  "taller-leoncio": "Taller",
   taller: "Taller",
   "demo-reformas": "Reformas",
   reformas: "Reformas",

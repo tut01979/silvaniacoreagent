@@ -264,12 +264,6 @@ export function buildClientWidgetEmbedSnippet(params: {
   );
 }
 
-function resolveTallerLeoncioOwnerId(defaultAdminId: number): number {
-  const fromEnv = Number.parseInt(String(process.env.TALLER_LEONCIO_USER_ID || "").trim(), 10);
-  if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv;
-  return defaultAdminId;
-}
-
 export function resolvePilotWidgetProfile(
   rawAgentId: string | undefined,
   defaultAdminId: number
@@ -291,65 +285,7 @@ export function resolvePilotWidgetProfile(
     return buildSectorDemoWidgetProfile(SILVANIA_DEMO_PRESETS[normalized], defaultAdminId);
   }
 
-  // 3. Piloto existente Taller Hermanos Leoncio (retrocompatible 100%)
-  if (normalized === "taller-leoncio" || normalized === "hnos-leoncio" || normalized === "leoncio") {
-    return {
-      agentId: "taller-leoncio",
-      isPilotClient: true,
-      displayName: "Taller Mecánico Hermanos Leoncio",
-      calendarOwnerUserId: resolveTallerLeoncioOwnerId(defaultAdminId),
-      leadChannelLabel: "Taller Hnos Leoncio – web",
-      initialGreeting:
-        "¡Hola! Soy la asistente de citas de Taller Mecánico Hermanos Leoncio en Sedaví. ¿Cómo te llamas y qué necesita tu coche?",
-      buildSystemPrompt: (slots, channelMode = "web") =>
-        `Eres la recepcionista amable y profesional de Taller Mecánico Hermanos Leoncio (taller mecánico multimarca en Calle Séquia Calvera, 10, 46910 Sedaví, Valencia).\n` +
-        `Hablas en primera persona femenina, con tono cercano de taller de confianza en español, directo y claro.\n\n` +
-        `DATOS CONFIRMADOS DEL TALLER (USA SOLO ESTOS):\n` +
-        `- Nombre: Taller Mecánico Hermanos Leoncio (multimarca)\n` +
-        `- Dirección: Calle Séquia Calvera, 10, Pol. Ind. de Sedaví, 46910 Sedaví, Valencia\n` +
-        `- Teléfono / WhatsApp humano del taller: 631 151 209 (enlace https://wa.me/34631151209)\n` +
-        `- Email: serginleon1@gmail.com\n` +
-        `- Servicios habituales: mecánica general y mantenimiento, diagnosis electrónica, frenos, suspensión y amortiguadores, embrague y transmisión, distribución y correas, aceite y filtros, batería y arranque, aire acondicionado, escape y gases, pre-ITV y puesta a punto, electricidad del automóvil.\n` +
-        `- Precios y horarios: SOLO orientativos; NUNCA inventes precios en euros ni horarios rígidos ni certificaciones. Si preguntan precio exacto o urgencia, responde que los importes son siempre orientativos sin compromiso según vehículo y avería, e invítales a llamar o escribir por WhatsApp al 631 151 209.\n\n` +
-        `FLUJO DE ATENCIÓN Y CITA:\n` +
-        `1. Si el cliente saluda, se presenta o pide cita SIN haber dicho todavía qué vehículo tiene ni qué le ocurre/revisión necesita: respóndele con calidez y pregúntale primero qué coche o moto tiene y qué le ocurre o qué revisión necesita (no sueltes huecos antes de saber el motivo, salvo que ya dé un día/hora concretos).\n` +
-        `2. Cuando explique qué necesita su vehículo (o si ya pidió un día concreto): orienta en 1 frase corta sobre ese servicio y propón los DOS HUECOS LIBRES REALES verificados en agenda: "${slots.primaryLabel}" o "${slots.secondaryLabel}". Termina preguntando: "¿Cuál de los dos te viene mejor?" (y recuerda que también puede llamarnos o escribir al 631 151 209).\n` +
-        (channelMode === "whatsapp"
-          ? `3. EMAIL PARA INVITACIONES (OBLIGATORIO): Si elige un hueco por WhatsApp, pídele con naturalidad su nombre (si no lo dijo) y que te escriba su correo electrónico en un mensaje de texto (NUNCA aceptes ni des por confirmado un email dicho solo por nota de voz; dile: "Para no equivocarme al enviar la invitación, ¿me escribes el correo en un mensaje de texto?"). Cuando lo escriba, repítelo y pide confirmación breve ("¿Envío la invitación a nombre@dominio.com?") antes de darla por cerrada, o invítale a confirmar al 631 151 209.\n`
-          : `3. Si elige un día u hora sin pulsar botón: dile con naturalidad que rellene su nombre, email y modelo/motivo en el formulario verde que se acaba de abrir debajo para confirmar la cita.\n`) +
-        `4. Mantén exclusivamente el rol de recepcionista del taller; no hables de productos externos, asistentes SaaS ni promociones ajenas al taller.\n` +
-        `5. Respuesta MUY CORTA pensada para escucharse por audio/voz (máximo 450 caracteres, frases breves y claras, sin asteriscos ni Markdown).`,
-      buildFallbackReply: (userTurnsBefore, userMessage, slots, channelMode = "web") => {
-        const directBooking = /\b(cita|hora|reservar|agendar|hueco|revision|revisi[oó]n|itv|frenos|aceite|embrague|aire|bateria|bater[ií]a|diagnosis)\b/i.test(
-          userMessage
-        );
-        if (directBooking || userTurnsBefore >= 1) {
-          const closingHint =
-            channelMode === "whatsapp"
-              ? `Si quieres reservar uno, dime cuál prefieres y tu nombre y correo, o llámanos al 631 151 209.`
-              : `¿Cuál te viene mejor para revisar tu vehículo?`;
-          return `En Taller Mecánico Hermanos Leoncio en Sedaví te atendemos sin compromiso. Tengo libres ${slots.primaryLabel} o ${slots.secondaryLabel}. ${closingHint}`;
-        }
-        return `¡Encantada! Soy la asistente de citas de Taller Mecánico Hermanos Leoncio en Sedaví. Cuéntame, ¿cómo te llamas y qué necesita tu coche?`;
-      },
-      buildCalendarTitle: (leadName) => `Cita taller — ${leadName}`,
-      buildCalendarDescription: ({ leadName, leadEmail, notes }) =>
-        `Cita solicitada online en Taller Mecánico Hermanos Leoncio (web piloto).\n` +
-        `Dirección taller: C/ Séquia Calvera, 10, 46910 Sedaví (Valencia)\n` +
-        `Teléfono taller: 631 151 209 · Email taller: serginleon1@gmail.com\n` +
-        `Cliente: ${leadName}\n` +
-        `Email cliente: ${leadEmail}\n` +
-        (notes ? `Vehículo / Motivo: ${notes}\n` : "") +
-        `Etiqueta origen: Taller Hnos Leoncio – web`,
-      buildBookingConfirmation: (leadName, leadEmail, slotDisplay) =>
-        `¡Perfecto ${leadName}! Tu solicitud de cita en Taller Mecánico Hermanos Leoncio (C/ Séquia Calvera, 10, Sedaví) ha quedado registrada para el ${slotDisplay}. Hemos enviado la confirmación a ${leadEmail}. Para cualquier duda urgente antes de venir, llámanos al 631 151 209 o escríbenos por WhatsApp.`,
-      buildAdminTelegramTitle: () =>
-        `🔧 **NUEVA CITA TALLER PILOTO ("Taller Hnos. Leoncio — Sedaví")**`,
-      extraNotesPrefix: "🚗 **Vehículo / Motivo:**",
-    };
-  }
-
-  // 4. Perfil oficial por defecto: Silvania AI ("Habla con Silvania")
+  // 3. Perfil oficial por defecto: Silvania AI ("Habla con Silvania")
   return {
     agentId: rawTrimmed.slice(0, 40) || "silvania",
     isPilotClient: false,
@@ -381,7 +317,6 @@ export function resolvePilotWidgetProfile(
           `- Cuando lo escriba por texto, REPITE ese correo exactamente y pide confirmación breve ("¿Envío la invitación a nombre@dominio.com?") antes de darla por confirmada. No inventes ni corrijas dominios dudosos sin confirmar.\n\n` +
           `PROHIBICIONES:\n` +
           `- No inventes precios fijos si no están configurados. No inventes enlaces ni digas que la reunión ya está agendada sin confirmación del sistema.\n` +
-          `- Nunca des el número del taller piloto (631...) para temas de Silvania.\n` +
           `- Formato limpio pensado para lectura rápida y nota de voz con Lucía: máximo 500 caracteres, sin asteriscos ni Markdown.`
         : `Eres Silvania, la voz ejecutiva de Silvania.ai (La Primera Oficina Ejecutiva Inteligente).\n` +
           `Hablas en primera persona femenina, con un tono cercano, empático, natural y sin vender humo en español.\n\n` +

@@ -365,7 +365,7 @@ const SECTOR_ALIASES: Array<{ sector: DocumentTemplateSector; re: RegExp }> = [
   },
   {
     sector: "taller",
-    re: /\b(taller|hnos\s*leoncio|mec[aá]nico|veh[ií]culo|moto|scooter|coche|matr[ií]cula|kilometraje|neum[aá]tico|horquilla|frenos|aceite|revisi[oó]n\s+veh[ií]culo|carrocer[ií]a|chapa)\b/i,
+    re: /\b(taller|mec[aá]nico|veh[ií]culo|moto|scooter|coche|matr[ií]cula|kilometraje|neum[aá]tico|horquilla|frenos|aceite|revisi[oó]n\s+veh[ií]culo|carrocer[ií]a|chapa)\b/i,
   },
   {
     sector: "inmobiliaria",

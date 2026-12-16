@@ -1353,28 +1353,15 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
       });
     }
 
-    const pilotLeoncioAccountId = (process.env.TALLER_LEONCIO_UNIPILE_ACCOUNT_ID || "").trim();
-    const pilotLeoncioUserId = Number.parseInt(String(process.env.TALLER_LEONCIO_USER_ID || "").trim(), 10) || 0;
-    const rawAgentHint = String(req.query?.agentId || req.body?.agentId || "").trim().toLowerCase();
-    const pilotAgentId =
-      rawAgentHint === "taller-leoncio" ||
-      (pilotLeoncioAccountId && parsed.accountId === pilotLeoncioAccountId) ||
-      (pilotLeoncioUserId > 0 && targetUserId === pilotLeoncioUserId)
-        ? "taller-leoncio"
-        : undefined;
-
     const { leadSetter } = await import("./services/leadSetter.js");
     const pending = await leadSetter.createPendingLeadReply({
       leadName: parsed.senderName,
-      leadRole: pilotAgentId === "taller-leoncio"
-        ? "Cliente Taller (WhatsApp)"
-        : parsed.senderRole || (parsed.provider === "WHATSAPP" ? "Contacto WhatsApp" : "Profesional B2B"),
+      leadRole: parsed.senderRole || (parsed.provider === "WHATSAPP" ? "Contacto WhatsApp" : "Profesional B2B"),
       leadProfileUrl: parsed.senderProfileUrl,
       messageText: effectiveText,
       chatId: targetUserId,
       unipileChatId: parsed.chatId,
       accountId: parsed.accountId,
-      pilotAgentId,
       inboundWasAudio,
       channel: parsed.provider,
     });
@@ -1382,7 +1369,7 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
     trackEvent(ANALYTICS_EVENTS.UNIPILE_LEAD_INBOUND, "modules", targetUserId, {
       channel: parsed.provider,
       accountId: parsed.accountId || "",
-      pilotAgentId: pilotAgentId || "silvania",
+      pilotAgentId: "silvania",
       inboundWasAudio,
       leadName: String(parsed.senderName || "").slice(0, 60)
     });
@@ -1391,7 +1378,7 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
       pendingId: pending.id,
       userId: targetUserId,
       channel: parsed.provider,
-      pilotAgentId: pilotAgentId || "silvania",
+      pilotAgentId: "silvania",
       inboundWasAudio,
       mode: leadSetter.getSetterMode(targetUserId)
     });
@@ -2385,17 +2372,14 @@ app.get(["/coreagent", "/coreagent.html"], rateLimiter(60, 60000), (req: any, re
     res.status(500).send("Error interno.");
   }
 });
-const serveTallerLeoncioLanding = (req: any, res: any) => {
-  trackWebPageView(req, "taller-leoncio");
-  const htmlPath = path.join(process.cwd(), "public", "taller-hnos-leoncio", "index.html");
-  if (fs.existsSync(htmlPath)) {
-    return res.sendFile(htmlPath);
-  }
-  return res.status(404).send("Landing piloto no encontrada.");
+const serveRemovedPilotLanding = (_req: any, res: any) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Expires", "0");
+  res.setHeader("Clear-Site-Data", '"cache"');
+  return res.status(410).send("Página retirada.");
 };
-app.get("/taller-leoncio", rateLimiter(60, 60000), serveTallerLeoncioLanding);
-app.get("/clientes/hnos-leoncio", rateLimiter(60, 60000), serveTallerLeoncioLanding);
-app.get("/taller-hnos-leoncio", rateLimiter(60, 60000), serveTallerLeoncioLanding);
+app.use(["/taller-leoncio", "/clientes/hnos-leoncio", "/taller-hnos-leoncio"], serveRemovedPilotLanding);
 
 const serveSilvaniaDemo = (pageSlug: string, fileName: string) => (req: any, res: any) => {
   trackWebPageView(req, pageSlug);
