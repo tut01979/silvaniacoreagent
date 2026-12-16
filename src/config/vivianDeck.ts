@@ -25,7 +25,7 @@ export const VIVIAN_B2B_DECK_PARAMS: Omit<CreatePresentationParams, "userId" | "
         "Crear carpetas de clientes, redactar propuestas en PDF/PPTX, calcular presupuestos y agendar citas consume horas facturables.",
         "Mientras respondes mensajes sueltos por WhatsApp o web, se escapan oportunidades comerciales o se duplican citas en agenda.",
       ],
-      notes: "Slide 2: Abre conectando con el dolor real de consultoras, despachos y clínicas en LinkedIn: exceso de herramientas para gestiones cotidianas.",
+      notes: "Hoy muchos despachos y pymes no fracasan por falta de tecnología, sino por fricción operativa diaria. Cada solicitud llega por un canal distinto, obligando a copiar datos a mano entre Calendar, correo, hojas de cálculo y documentos, lo que hace perder entre sesenta y noventa minutos al día y enfriar oportunidades comerciales.",
     },
     {
       title: "Qué NO es Silvania vs. Qué SÍ resuelve en tu día a día",
@@ -39,7 +39,7 @@ export const VIVIAN_B2B_DECK_PARAMS: Omit<CreatePresentationParams, "userId" | "
           ["Privacidad", "Pide acceso total a tu cuenta", "Permisos mínimos verificados (drive.file + gmail.send)"],
         ],
       },
-      notes: "Slide 3: Marca la diferencia frente a ChatGPT web: aquí hay ejecución real verificada dentro de tu Google Workspace.",
+      notes: "Frente a un chat convencional que solo sugiere texto, Silvania CoreAgent ejecuta tareas reales con resultados verificados en tu propio Google Workspace: consulta disponibilidad libre antes de agendar, envía presupuestos y confirma por escrito cada operación directamente desde Telegram o WhatsApp.",
     },
     {
       title: "Arquitectura de privacidad: permisos mínimos verificados",
@@ -53,7 +53,7 @@ export const VIVIAN_B2B_DECK_PARAMS: Omit<CreatePresentationParams, "userId" | "
         "Entorno aislado en la carpeta silvania/ y rutas creadas por ti dentro de tu propio Google Drive.",
         "Validación de identidad por usuario y petición de confirmación antes de enviar correos o invitar a eventos.",
       ],
-      notes: "Slide 4: Este punto responde al mayor miedo B2B en LinkedIn. Destaca que en producción no lee tu bandeja ni husmea archivos previos.",
+      notes: "En seguridad y privacidad seguimos un principio estricto de privilegios mínimos en Google OAuth. En producción pública, el agente opera únicamente sobre la carpeta silvania que él mismo crea en tu Drive y las citas o envíos que tú ordenas, sin leer tu bandeja de Gmail ni archivos previos.",
     },
     {
       title: "De charla gratuita a oficina conectada en 30 segundos",
@@ -67,7 +67,7 @@ export const VIVIAN_B2B_DECK_PARAMS: Omit<CreatePresentationParams, "userId" | "
         "Nivel Pro Negocio: conecta WhatsApp Jefe, WhatsApp Setter y Widget Web 24/7.",
         "Control directo: cambia voz (/voz), reinicia memoria (/clear) o consulta niveles (/plan).",
       ],
-      notes: "Slide 5: Explica la progresión natural sin agobiar al cliente: Free -> Office (/auth) -> Pro.",
+      notes: "Nuestra arquitectura modula la entrada sin fricción en tres niveles progresivos: puedes probar la inteligencia conversacional sin conectar cuentas, activar tu oficina ejecutiva completa con CoreAgent al vincular Google Workspace mediante slash auth, o escalar con Pro para captar y agendar clientes automáticamente en WhatsApp y tu web.",
     },
     {
       title: "Organización viva: carpetas, subcarpetas y documentos en su sitio",
@@ -78,7 +78,7 @@ export const VIVIAN_B2B_DECK_PARAMS: Omit<CreatePresentationParams, "userId" | "
         "Investigación web en tiempo real convertida al instante en informe listo para entregar a cliente.",
         "Lectura OCR de imágenes, tickets, contratos o PDFs enviados al chat para extraer datos y tabularlos.",
       ],
-      notes: "Slide 6: Remarca que no tira archivos sueltos en la raíz; ordena cada expediente por cliente y subcarpeta.",
+      notes: "Cada documento o presupuesto nace ordenado dentro de tu entorno de trabajo digital. Desde una sola instrucción, incluso por nota de voz, el agente crea subcarpetas por cliente y guarda allí cada hoja de cálculo, factura, informe o PDF maquetado sin dejar archivos dispersos.",
     },
     {
       title: "Inteligencia por sector: presupuestos, facturas y CRM reales",
@@ -92,7 +92,7 @@ export const VIVIAN_B2B_DECK_PARAMS: Omit<CreatePresentationParams, "userId" | "
           ["Reformas y Oficios", "Gremios, partidas y visita técnica en Calendar", "IVA configurable por partida"],
         ],
       },
-      notes: "Slide 7: En el directo enfoca el ejemplo principal en consultoría/agencia o despacho, y menciona la exención sanitaria como prueba de rigor.",
+      notes: "El motor de documentos adapta impuestos, partidas y formato según tu sector, ya sea una consultora B2B, una asesoría, un taller o una clínica dental con exención sanitaria. Todo queda calculado con precisión y listo para enviar en PDF en segundos.",
     },
     {
       title: "Plan Pro: WhatsApp Jefe, Setter IA y Widget Web 24/7",
@@ -106,7 +106,7 @@ export const VIVIAN_B2B_DECK_PARAMS: Omit<CreatePresentationParams, "userId" | "
         "Modo HITL o Autónomo: aprueba respuestas en 1 clic desde Telegram o automatiza según reglas.",
         "Seguridad anti-bot: freno automático y aviso al fundador ante conversaciones sensibles.",
       ],
-      notes: "Slide 8: Conecta la historia del fallo corregido con Vivian: una sola fuente de horarios reales entre chat, formulario y Calendar.",
+      notes: "El Setter de Silvania califica cada consulta en WhatsApp Business o en el widget web leyendo una única fuente de horarios reales directamente desde tu Google Calendar. Así propone huecos auténticos, envía invitaciones oficiales con Google Meet y actualiza tu hoja de CRM al instante.",
     },
     {
       title: "Qué vamos a demostrar en directo hoy",
@@ -120,7 +120,7 @@ export const VIVIAN_B2B_DECK_PARAMS: Omit<CreatePresentationParams, "userId" | "
       bullets: [
         "Verás en pantalla dividida cómo lo que dictamos por Telegram aparece al segundo en Google Drive, Calendar, Sheets y Gmail sin trucos.",
       ],
-      notes: "Slide 9: Sirve de puente directo hacia la demo compartiendo pantalla de Telegram + Google Workspace.",
+      notes: "En la demostración operativa en directo recorremos el circuito completo: desde una petición por voz en Telegram creando una carpeta de cliente y un presupuesto en PDF, hasta un visitante reservando una cita desde el widget web con confirmación inmediata en Calendar y en el CRM.",
     },
     {
       title: "Acceso Anticipado · Diagnóstico B2B con Silvania",
@@ -131,7 +131,7 @@ export const VIVIAN_B2B_DECK_PARAMS: Omit<CreatePresentationParams, "userId" | "
         "2. Ejecuta /auth para activar 7 días de CoreAgent Office en tu Drive, Calendar, Sheets y Gmail bajo permisos mínimos.",
         "3. ¿Quieres ver Pro en tu web o WhatsApp? Solicita un diagnóstico 1-a-1 de 15 min en https://silvania.ai.",
       ],
-      notes: "Slide 10: Cierre limpio sin tarifas públicas cerradas mientras dure la fase de validación.",
+      notes: "Actualmente Silvania.ai se encuentra en fase de acceso anticipado con prueba guiada de siete días en Telegram, sin tarifas públicas cerradas. Si buscas ordenar tu operativa diaria con tu propio Google Workspace y validar el Setter en tu negocio, hablamos y lo probamos sobre un caso real tuyo.",
     },
   ],
 };

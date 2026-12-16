@@ -912,6 +912,108 @@ function isSlideFooterNoise(line: string): boolean {
   return false;
 }
 
+function isSlideTableHeaderNoise(line: string): boolean {
+  return /^(?:concepto|cant\.?|cantidad|p\.?\s*unitario|precio\s*unit\.?|importe|descuento|subtotal|total(?:\s*estimado)?)$/i.test(
+    line.trim()
+  );
+}
+
+/**
+ * Detecta notas internas de apoyo al ponente ("Slide 2: Abre conectando...", "Remarca que...")
+ * para no leerlas literalmente al espectador cuando se convierte la presentación en vídeo.
+ */
+export function isStageDirectionSpeakerNote(noteRaw: string): boolean {
+  const clean = String(noteRaw || "").replace(/\s+/g, " ").trim();
+  if (!clean) return true;
+  if (/^(?:slide|diapositiva|l[aá]mina)\s*\d*\s*[:.\-–]/i.test(clean)) return true;
+  if (
+    /^(?:abre|arranca|empieza|conecta|marca la diferencia|destaca|explica|remarca|subraya|enfoca|cierra|cierre|sirve de puente|recuerda|menciona|indica|muestra|haz hincapi[eé]|en el directo\b|nota al ponente\b|tip\s*:|ojo\s*:)/i.test(
+      clean
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function cleanSlideTextForVoice(raw: string): string {
+  return String(raw || "")
+    .replace(/\*\*/g, "")
+    .replace(/^[•\-–—*]\s*/, "")
+    .replace(/\s*(?:->|→)\s*/g, " hacia ")
+    .replace(/https?:\/\/silvania\.ai[^\s]*/gi, "silvania.ai")
+    .replace(/https?:\/\/[^\s)]+/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function lowercaseInitialForJoin(text: string): string {
+  const t = text.trim();
+  if (!t) return "";
+  if (/^[A-ZÁÉÍÓÚÑ]{2,}/.test(t)) return t;
+  return t.charAt(0).toLowerCase() + t.slice(1);
+}
+
+function isMetricValueToken(line: string): boolean {
+  const clean = String(line || "").trim();
+  if (!clean || clean.length > 26) return false;
+  return /^[~<>+€$]?\d[\d.,/\-+%]*(\s+(?:min|horas?|h|d[ií]as?|apps?|citas?|scopes?|carpeta|lectura|clics?|segs?|s|€|%|x))?$/i.test(
+    clean
+  );
+}
+
+function trimToSentenceLimit(text: string, maxLen: number): string {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (clean.length <= maxLen) return clean;
+  const sliced = clean.slice(0, maxLen);
+  const lastStop = Math.max(sliced.lastIndexOf("."), sliced.lastIndexOf("!"), sliced.lastIndexOf("?"));
+  if (lastStop > maxLen * 0.55) {
+    return sliced.slice(0, lastStop + 1).trim();
+  }
+  return `${sliced.replace(/\s+\S*$/, "").replace(/[,;:\-]+$/, "").trim()}.`;
+}
+
+function buildAudienceNarrationFromSlide(opts: {
+  title: string;
+  subtitle?: string;
+  metrics: SlideMetric[];
+  bullets: string[];
+  coverTitle?: string;
+  coverSubtitle?: string;
+  isFirstSlide: boolean;
+}): string {
+  const parts: string[] = [];
+  if (opts.isFirstSlide && opts.coverTitle) {
+    const covTitle = cleanSlideTextForVoice(opts.coverTitle);
+    const covSub = opts.coverSubtitle ? cleanSlideTextForVoice(opts.coverSubtitle) : "";
+    parts.push(
+      covSub ? `Te presentamos ${covTitle}, ${lowercaseInitialForJoin(covSub)}.` : `Te presentamos ${covTitle}.`
+    );
+  }
+
+  const spokenTitle = cleanSlideTextForVoice(opts.title);
+  const spokenSub = opts.subtitle ? cleanSlideTextForVoice(opts.subtitle) : "";
+  if (spokenTitle) {
+    parts.push(spokenSub && spokenSub.toLowerCase() !== spokenTitle.toLowerCase() ? `${spokenTitle}: ${spokenSub}.` : `${spokenTitle}.`);
+  }
+
+  if (opts.metrics.length > 0) {
+    const metricPhrases = opts.metrics
+      .slice(0, 3)
+      .map((m) => `${cleanSlideTextForVoice(String(m.value))} ${lowercaseInitialForJoin(cleanSlideTextForVoice(String(m.label)))}`);
+    parts.push(`En cifras clave: ${metricPhrases.join("; ")}.`);
+  }
+
+  for (const b of opts.bullets.slice(0, 5)) {
+    const cleaned = cleanSlideTextForVoice(b);
+    if (!cleaned || isSlideTableHeaderNoise(cleaned)) continue;
+    const ended = /[.!?]$/.test(cleaned) ? cleaned : `${cleaned}.`;
+    parts.push(ended);
+  }
+
+  return trimToSentenceLimit(parts.join(" ").replace(/\.\./g, "."), 760);
+}
+
 export async function extractSlidesFromPptxBuffer(
   buf: Buffer
 ): Promise<{ slides: MotionSummarySceneInput[]; coverTitle?: string; coverSubtitle?: string }> {
@@ -976,14 +1078,55 @@ export async function extractSlidesFromPptxBuffer(
     const sTitle = (item.lines[0] || `Diapositiva ${i + 1}`).slice(0, 95);
     const hasSub = item.lines.length >= 3 && item.lines[1].length <= 120;
     const sSub = hasSub ? item.lines[1] : undefined;
-    const bodyItems = item.lines.slice(hasSub ? 2 : 1).filter((b) => b.length > 1);
-    const bullets = bodyItems.slice(0, 5).map((b) => b.slice(0, 140));
-    const spokenText = item.notes || [sTitle, sSub, ...bullets].filter(Boolean).join(". ");
+    const bodyItems = item.lines
+      .slice(hasSub ? 2 : 1)
+      .filter((b) => b.length > 1 && !isSlideTableHeaderNoise(b));
+
+    const extractedMetrics: SlideMetric[] = [];
+    const regularBullets: string[] = [];
+    for (let j = 0; j < bodyItems.length; j++) {
+      const curr = bodyItems[j];
+      const next = bodyItems[j + 1];
+      if (isMetricValueToken(curr) && next && !isMetricValueToken(next) && next.length <= 105) {
+        extractedMetrics.push({ value: curr, label: next });
+        j++;
+      } else {
+        regularBullets.push(curr);
+      }
+    }
+
+    const validNotes = !isStageDirectionSpeakerNote(item.notes) ? cleanSlideTextForVoice(item.notes) : "";
+    const isFirstSlide = scenes.length === 0;
+    let spokenText = "";
+    if (validNotes.length >= 45) {
+      const coverPrefix =
+        isFirstSlide && coverTitle && !validNotes.toLowerCase().includes(cleanSlideTextForVoice(coverTitle).slice(0, 14).toLowerCase())
+          ? `Te presentamos ${cleanSlideTextForVoice(coverTitle)}. `
+          : "";
+      spokenText = trimToSentenceLimit(`${coverPrefix}${validNotes}`, 760);
+    } else {
+      spokenText = buildAudienceNarrationFromSlide({
+        title: sTitle,
+        subtitle: sSub,
+        metrics: extractedMetrics,
+        bullets: regularBullets,
+        coverTitle,
+        coverSubtitle,
+        isFirstSlide,
+      });
+    }
+
+    const visualMetrics = extractedMetrics.slice(0, 3);
+    const visualBullets = regularBullets
+      .slice(0, visualMetrics.length > 0 ? 2 : 4)
+      .map((b) => b.slice(0, 130));
+
     scenes.push({
       title: sTitle,
       subtitle: sSub,
-      bullets,
-      narration: spokenText.slice(0, 520),
+      metrics: visualMetrics.length > 0 ? visualMetrics : undefined,
+      bullets: visualBullets,
+      narration: spokenText,
     });
   }
 
@@ -1119,14 +1262,16 @@ export async function createMotionSummaryVideoTool(
   const isLight = theme === "clean_light";
   const sendToTelegram = params.send_telegram !== false;
   const estimatedAutoDur = driveLoaded?.scenes?.length
-    ? Math.max(45, Math.min(240, driveLoaded.scenes.length * 16))
+    ? Math.max(75, Math.min(300, driveLoaded.scenes.length * 20))
     : undefined;
+  const requestedDur = Number(params.target_duration_seconds || 0);
+  const resolvedDurInput =
+    driveLoaded?.scenes?.length && driveLoaded.scenes.length >= 4 && (!requestedDur || requestedDur <= 75)
+      ? estimatedAutoDur
+      : requestedDur || estimatedAutoDur || sourceLast?.durationSeconds || MOTION_LIMITS.DEFAULT_DURATION_SEC;
   const targetDur = Math.max(
     MOTION_LIMITS.MIN_DURATION_SEC,
-    Math.min(
-      MOTION_LIMITS.MAX_DURATION_SEC,
-      Number(params.target_duration_seconds || estimatedAutoDur || sourceLast?.durationSeconds || MOTION_LIMITS.DEFAULT_DURATION_SEC)
-    )
+    Math.min(MOTION_LIMITS.MAX_DURATION_SEC, Number(resolvedDurInput))
   );
 
   const paramScenes = Array.isArray(params.scenes)

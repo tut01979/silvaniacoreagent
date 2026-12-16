@@ -877,12 +877,12 @@ export const llmService = {
               narration_script: { type: "string", description: "Guion unificado completo de locución (máx. 5400 caracteres, ~15–330 s; si pones 4500–5200 caracteres alcanza ~5 minutos reales)" },
               include_voiceover: { type: "boolean", description: "Incluir voz neural gratuita (Edge-TTS). Por defecto true" },
               include_music: { type: "boolean", description: "Añadir música corporativa suave de fondo. Por defecto true" },
-              target_duration_seconds: { type: "number", description: "Duración objetivo en segundos (entre 10 y 330; p.ej. 300 para 5 minutos, default 25)" },
+              target_duration_seconds: { type: "number", description: "Duración objetivo en segundos (entre 10 y 330; p.ej. 300 para 5 minutos, default 25). IMPORTANTE: Si pasas source_drive_file_id para convertir Google Slides/.pptx/Doc, OMITE este parámetro (no envíes 60) para que cada diapositiva se explique al ritmo natural completo salvo que el usuario pida un clip corto explícito." },
               filename: { type: "string", description: "Nombre de archivo MP4 personalizado (opcional)" },
               parent_id: { type: "string", description: "Carpeta de Google Drive (opcional, por defecto silvania/presentaciones)" },
               send_telegram: { type: "boolean", description: "Enviar el MP4 directamente en Telegram (default true; usa false si en el mismo turno llamas a send_video_to_marketing_hitl para no enviarlo dos veces)" },
               source_last_motion: { type: "boolean", description: "Si es true, reutiliza automáticamente título, escenas y guion del último vídeo Motion del usuario (ideal para convertir el último Motion 16:9 a vertical 9:16 sin reescribir ni usar fotos)." },
-              source_drive_file_id: { type: "string", description: "ID o URL de Google Slides, .pptx, Google Doc o PDF en Drive para convertir sus diapositivas/notas directamente en un vídeo MP4 guardado en Drive (sin inventar escenas)." }
+              source_drive_file_id: { type: "string", description: "ID o URL de Google Slides, .pptx, Google Doc o PDF en Drive para convertir sus diapositivas/notas directamente en un vídeo MP4 explicativo guardado en Drive (sin inventar escenas y omitiendo target_duration_seconds salvo petición corta explícita)." }
             }
           }
         }
