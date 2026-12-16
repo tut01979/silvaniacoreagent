@@ -3734,6 +3734,21 @@ async function handleMetricasCommand(ctx: any, rawArgInput: string = "") {
 bot.command("start", async (ctx) => {
   try {
     const startUserId = ctx.from?.id;
+    const startPayload = String(ctx.match || "").trim().toLowerCase();
+    if (startPayload === "deck_vivian" && startUserId && isMetricsAdminUser(startUserId)) {
+      await ctx.reply("📊 Generando tu presentación ejecutiva de 10 diapositivas para el directo B2B (.pptx + Google Slides)...");
+      const { createPresentationTool } = await import("./tools/documents.js");
+      const { VIVIAN_B2B_DECK_PARAMS } = await import("./config/vivianDeck.js");
+      const deckResult = await createPresentationTool({
+        ...VIVIAN_B2B_DECK_PARAMS,
+        parent_id: "silvania/presentaciones",
+        userId: startUserId,
+      });
+      await sendPendingGeneratedDocuments(ctx, startUserId);
+      await safeReply(ctx, deckResult);
+      return;
+    }
+
     const baseUrl = (PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
     const authUrl = startUserId ? getAuthUrl(startUserId) : null;
     const coreUrl = startUserId ? buildPlanCheckoutUrl(baseUrl, startUserId, "coreagent") : `${baseUrl}/coreagent`;
