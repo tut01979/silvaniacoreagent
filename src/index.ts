@@ -6296,11 +6296,25 @@ bot.on("message:document", async (ctx) => {
   const docMime = String(doc.mime_type || "").toLowerCase();
   const docSizeBytes = Number(doc.file_size || 0);
   const isImageDoc = docMime.startsWith("image/") || /\.(png|jpe?g|webp|gif|svg)$/i.test(docName);
+  const isVideoDoc = docMime.startsWith("video/") || /\.(mp4|mov|m4v|webm)$/i.test(docName);
   const isPdfDoc = docMime === "application/pdf" || /\.pdf$/i.test(docName);
   if (/^\/marketing\b/i.test(docCaption) && isImageDoc) {
     const extMatch = docName.match(/\.(png|jpe?g|webp|gif|svg)$/i);
     const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : (docMime.includes("png") ? ".png" : ".jpg");
     return await handleTelegramMarketingImageUpload(ctx, userId, doc.file_id, docCaption, ext);
+  }
+  if (isVideoDoc && /^\/(?:marketing|marketin|marketingstudio)\b/i.test(docCaption)) {
+    const handled = await handleTelegramMarketingVideoUpload(
+      ctx,
+      userId,
+      {
+        fileId: doc.file_id,
+        fileSize: docSizeBytes,
+        fileName: docName,
+      },
+      docCaption
+    );
+    if (handled) return;
   }
 
   const caps = await resolveUserCapabilities(userId);
@@ -6530,34 +6544,52 @@ bot.on("message:video_note", async (ctx) => {
   }
 });
 
-// Manejador de videos de Telegram (subida de clips MP4 para /marketing o transcripción para CoreAgent)
-bot.on("message:video", async (ctx) => {
-  const userId = ctx.from.id;
-  const caption = (ctx.message.caption || "").trim();
+interface TelegramMarketingVideoMeta {
+  fileId: string;
+  fileSize?: number;
+  fileName?: string;
+  width?: number;
+  height?: number;
+  duration?: number;
+}
 
+/**
+ * Procesa vídeos MP4/MOV enviados para Marketing Studio (`/marketing publica ...` o subida de clip)
+ * tanto si llegan como `message:video` como si Telegram los envía como `message:document`.
+ */
+async function handleTelegramMarketingVideoUpload(
+  ctx: any,
+  userId: number,
+  videoMeta: TelegramMarketingVideoMeta,
+  caption: string
+): Promise<boolean> {
   const publishMatch = caption.match(
     /^\/(?:marketing|marketin|marketingstudio)\s+(?:publicar|publica|hitl|redes|enviar)(?:\s+([\s\S]*))?$/i
   );
+  const isMarketingCmd = /^\/(?:marketing|marketin|marketingstudio)\b/i.test(caption);
+  if (!publishMatch && !isMarketingCmd) {
+    return false;
+  }
+
+  const caps = await resolveUserCapabilities(userId);
   if (publishMatch) {
-    const customCopy = (publishMatch[1] || "").trim();
-    const caps = await resolveUserCapabilities(userId);
     if (!caps.modules.marketing) {
       await ctx.reply("🔒 Silvania Marketing Studio (HITL) requiere el plan Suite Completo o permisos de administrador. Consulta /plan.");
-      return;
+      return true;
     }
-    const videoFile = ctx.message.video;
-    if (videoFile.file_size && videoFile.file_size > 19.5 * 1024 * 1024) {
+    if (videoMeta.fileSize && videoMeta.fileSize > 19.5 * 1024 * 1024) {
       await ctx.reply(
         "⚠️ Este vídeo supera los ~19.5 MB permitidos para descarga directa de Telegram Bot API.\n" +
           "💡 Si lo generaste con CoreAgent (Motion), no hace falta reenviarlo: pídeme en el chat \"envía el último vídeo a Marketing para publicar\"."
       );
-      return;
+      return true;
     }
 
+    const customCopy = (publishMatch[1] || "").trim();
     await ctx.reply("📥 Preparando tu vídeo MP4 y textos en tarjeta HITL de Silvania Marketing Studio...");
     let tempVideoPath = "";
     try {
-      const fileInfo = await ctx.getFile();
+      const fileInfo = await ctx.api.getFile(videoMeta.fileId);
       if (!fileInfo.file_path) throw new Error("Telegram no devolvió ruta del archivo de vídeo.");
       const fileUrl = `https://api.telegram.org/file/bot${config.telegram.token}/${fileInfo.file_path}`;
       const resp = await axios.get(fileUrl, { responseType: "arraybuffer", timeout: 45000 });
@@ -6566,15 +6598,20 @@ bot.on("message:video", async (ctx) => {
       tempVideoPath = path.join(tmpDir, `mkt_pub_${userId}_${Date.now()}.mp4`);
       fs.writeFileSync(tempVideoPath, Buffer.from(resp.data));
 
-      const isVertical = Boolean(videoFile.height && videoFile.width && videoFile.height > videoFile.width);
+      const rawName = videoMeta.fileName || "";
+      const isVertical =
+        videoMeta.height && videoMeta.width
+          ? videoMeta.height > videoMeta.width
+          : /(?:9x16|9_16|vertical|short|reel|tiktok)/i.test(rawName);
+
       const { marketingManager } = await import("./marketing/manager.js");
       const res = await marketingManager.createDraftFromExternalVideo({
         userId,
         videoPath: tempVideoPath,
-        filename: videoFile.file_name || `video_${Date.now()}.mp4`,
+        filename: rawName || `video_${Date.now()}.mp4`,
         customCopy: customCopy || undefined,
         aspectRatio: isVertical ? "9:16" : "16:9",
-        durationSeconds: videoFile.duration,
+        durationSeconds: videoMeta.duration,
         bot,
       });
       if (!res.ok) {
@@ -6588,80 +6625,104 @@ bot.on("message:video", async (ctx) => {
         try { fs.unlinkSync(tempVideoPath); } catch {}
       }
     }
-    return;
+    return true;
   }
 
-  if (/^\/marketing\b/i.test(caption)) {
-    const caps = await resolveUserCapabilities(userId);
-    if (!caps.modules.marketing) {
-      return ctx.reply("❌ No tienes permisos para subir clips de vídeo a Marketing Studio en tu plan actual.");
+  if (!caps.modules.marketing) {
+    await ctx.reply("❌ No tienes permisos para subir clips de vídeo a Marketing Studio en tu plan actual.");
+    return true;
+  }
+  if ((videoMeta.fileSize || 0) > 19.5 * 1024 * 1024) {
+    await ctx.reply("⚠️ Este vídeo supera el límite de descarga directa de Telegram Bot API (~20 MB). Comprímelo o recórtalo en clips cortos (<20 MB) para guardarlo en `silvania/marketing/`.", { parse_mode: "Markdown" });
+    return true;
+  }
+
+  await ctx.reply("🎞️ Subiendo clip corto MP4 a tu carpeta de Marketing en Google Drive...");
+  let tmpClipPath = "";
+  try {
+    const file = await ctx.api.getFile(videoMeta.fileId);
+    const fileUrl = `https://api.telegram.org/file/bot${config.telegram.token}/${file.file_path}`;
+    const resp = await fetch(fileUrl);
+    const buf = Buffer.from(await resp.arrayBuffer());
+    const fsMod = await import("fs");
+    const pathMod = await import("path");
+    tmpClipPath = pathMod.default.resolve(process.cwd(), `temp_media/tg_clip_${userId}_${Date.now()}.mp4`);
+    fsMod.default.mkdirSync(pathMod.default.dirname(tmpClipPath), { recursive: true });
+    fsMod.default.writeFileSync(tmpClipPath, buf);
+
+    const { brandDriveAssets } = await import("./marketing/services/brandDriveAssets.js");
+    const { driveMemoryService } = await import("./services/driveMemory.js");
+    const folders = await brandDriveAssets.ensureBrandDriveStructure(userId);
+    if (!folders) {
+      await ctx.reply("⚠️ No pude acceder a tu Google Drive. Verifica `/auth`.");
+      return true;
     }
-    if ((ctx.message.video.file_size || 0) > 19.5 * 1024 * 1024) {
-      return ctx.reply("⚠️ Este vídeo supera el límite de descarga directa de Telegram Bot API (~20 MB). Comprímelo o recórtalo en clips cortos (<20 MB) para guardarlo en `silvania/marketing/`.", { parse_mode: "Markdown" });
+
+    const capProjMatch = caption.match(/\bproyecto:([^\s]+)/i);
+    const targetProjName = capProjMatch ? capProjMatch[1].trim() : brandDriveAssets.getActiveProject(userId);
+    let targetFolderId = folders.clipsCortosFolderId;
+    let folderLabel = "clips_cortos";
+    let projSlug = "";
+    if (targetProjName) {
+      const proj = await brandDriveAssets.ensureProjectFolderStructure(userId, targetProjName, Boolean(capProjMatch));
+      if (proj) {
+        targetFolderId = proj.clipsFolderId;
+        folderLabel = `proyectos/${proj.slug}/clips`;
+        projSlug = proj.slug;
+      }
     }
-    await ctx.reply("🎞️ Subiendo clip corto MP4 a tu carpeta de Marketing en Google Drive...");
-    let tmpClipPath = "";
-    try {
-      const file = await ctx.api.getFile(ctx.message.video.file_id);
-      const fileUrl = `https://api.telegram.org/file/bot${config.telegram.token}/${file.file_path}`;
-      const resp = await fetch(fileUrl);
-      const buf = Buffer.from(await resp.arrayBuffer());
-      const fsMod = await import("fs");
-      const pathMod = await import("path");
-      tmpClipPath = pathMod.default.resolve(process.cwd(), `temp_media/tg_clip_${userId}_${Date.now()}.mp4`);
-      fsMod.default.mkdirSync(pathMod.default.dirname(tmpClipPath), { recursive: true });
-      fsMod.default.writeFileSync(tmpClipPath, buf);
 
-      const { brandDriveAssets } = await import("./marketing/services/brandDriveAssets.js");
-      const { driveMemoryService } = await import("./services/driveMemory.js");
-      const folders = await brandDriveAssets.ensureBrandDriveStructure(userId);
-      if (!folders) {
-        return ctx.reply("⚠️ No pude acceder a tu Google Drive. Verifica `/auth`.");
-      }
+    const fileName = `clip_${Date.now()}.mp4`;
+    const uploadedId = await driveMemoryService.uploadOrReplace(userId, tmpClipPath, fileName, targetFolderId);
+    const driveUrl = uploadedId
+      ? `https://drive.google.com/file/d/${uploadedId}/view`
+      : `https://drive.google.com/drive/folders/${targetFolderId}`;
+    const durSec = videoMeta.duration || 0;
+    const mountHint = projSlug
+      ? `/marketing montar ${projSlug} [tema o guion]`
+      : `/marketing montar [proyecto] [tema]`;
 
-      const capProjMatch = caption.match(/\bproyecto:([^\s]+)/i);
-      const targetProjName = capProjMatch ? capProjMatch[1].trim() : brandDriveAssets.getActiveProject(userId);
-      let targetFolderId = folders.clipsCortosFolderId;
-      let folderLabel = "clips_cortos";
-      let projSlug = "";
-      if (targetProjName) {
-        const proj = await brandDriveAssets.ensureProjectFolderStructure(userId, targetProjName, Boolean(capProjMatch));
-        if (proj) {
-          targetFolderId = proj.clipsFolderId;
-          folderLabel = `proyectos/${proj.slug}/clips`;
-          projSlug = proj.slug;
-        }
-      }
-
-      const fileName = `clip_${Date.now()}.mp4`;
-      const uploadedId = await driveMemoryService.uploadOrReplace(userId, tmpClipPath, fileName, targetFolderId);
-      const driveUrl = uploadedId
-        ? `https://drive.google.com/file/d/${uploadedId}/view`
-        : `https://drive.google.com/drive/folders/${targetFolderId}`;
-      const durSec = ctx.message.video.duration || 0;
-      const mountHint = projSlug
-        ? `/marketing montar ${projSlug} [tema o guion]`
-        : `/marketing montar [proyecto] [tema]`;
-
-      return ctx.reply(
-        `✅ *Clip corto MP4 guardado en Drive* (${durSec}s):\n` +
-        `📁 Carpeta: \`silvania/marketing/${folderLabel}\`\n` +
-        `📄 Archivo: \`${fileName}\`\n` +
-        `🔗 [Ver en Drive](${driveUrl})\n\n` +
-        `🎬 Cuando tengas tus clips e imágenes subidos, móntalo todo con:\n\`${mountHint}\``,
-        { parse_mode: "Markdown" }
-      );
-    } catch (err: any) {
-      return ctx.reply(`❌ Error subiendo clip MP4: ${err.message}`);
-    } finally {
-      if (tmpClipPath) {
-        try {
-          const fsMod = await import("fs");
-          if (fsMod.default.existsSync(tmpClipPath)) fsMod.default.unlinkSync(tmpClipPath);
-        } catch {}
-      }
+    await ctx.reply(
+      `✅ *Clip corto MP4 guardado en Drive* (${durSec}s):\n` +
+      `📁 Carpeta: \`silvania/marketing/${folderLabel}\`\n` +
+      `📄 Archivo: \`${fileName}\`\n` +
+      `🔗 [Ver en Drive](${driveUrl})\n\n` +
+      `🎬 Cuando tengas tus clips e imágenes subidos, móntalo todo con:\n\`${mountHint}\``,
+      { parse_mode: "Markdown" }
+    );
+  } catch (err: any) {
+    await ctx.reply(`❌ Error subiendo clip MP4: ${err.message}`);
+  } finally {
+    if (tmpClipPath) {
+      try {
+        const fsMod = await import("fs");
+        if (fsMod.default.existsSync(tmpClipPath)) fsMod.default.unlinkSync(tmpClipPath);
+      } catch {}
     }
   }
+  return true;
+}
+
+// Manejador de videos de Telegram (subida de clips MP4 para /marketing o transcripción para CoreAgent)
+bot.on("message:video", async (ctx) => {
+  const userId = ctx.from.id;
+  const caption = (ctx.message.caption || "").trim();
+  const videoFile = ctx.message.video;
+
+  const handled = await handleTelegramMarketingVideoUpload(
+    ctx,
+    userId,
+    {
+      fileId: videoFile.file_id,
+      fileSize: videoFile.file_size,
+      fileName: videoFile.file_name,
+      width: videoFile.width,
+      height: videoFile.height,
+      duration: videoFile.duration,
+    },
+    caption
+  );
+  if (handled) return;
 
   const stopTyping = startTypingIndicator(ctx);
 
