@@ -1,6 +1,6 @@
 import { google } from "googleapis";
 import { dbService } from "../database/db.js";
-import { getGoogleCredentials } from "../services/authHelper.js";
+import { getGoogleCredentials, getGoogleOAuthRedirectUri } from "../services/authHelper.js";
 
 export function getOAuth2Client(userId?: number) {
   const creds = getGoogleCredentials(userId);
@@ -10,12 +10,7 @@ export function getOAuth2Client(userId?: number) {
   }
 
   const { client_id, client_secret } = creds;
-  
-  const publicUrlRaw = process.env.PUBLIC_URL || (process.env.RAILWAY_STATIC_URL ? `https://${process.env.RAILWAY_STATIC_URL}` : "");
-  const PORT = process.env.PORT || 3000;
-  const redirectUri = publicUrlRaw
-    ? `${publicUrlRaw.endsWith("/") ? publicUrlRaw.slice(0, -1) : publicUrlRaw}/auth/google/callback`
-    : `http://localhost:${PORT}/auth/google/callback`;
+  const redirectUri = getGoogleOAuthRedirectUri();
 
   return new google.auth.OAuth2(client_id, client_secret, redirectUri);
 }

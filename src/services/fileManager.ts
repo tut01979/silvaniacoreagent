@@ -86,22 +86,35 @@ export const fileManager = {
    * Evita crear duplicados si ya existe alguna carpeta con ese nombre.
    */
   async getOrCreateUploadFolder(userId?: number): Promise<string> {
+    const primaryAdminId = config.telegram?.allowedUsers?.[0] || 1572946817;
+    const isLegacyOwner = !userId || userId === primaryAdminId;
+
+    if (!isLegacyOwner && userId) {
+      try {
+        const { driveMemoryService } = await import("./driveMemory.js");
+        return await driveMemoryService.getOrCreateFolderPath(["silvania", "archivos"], userId);
+      } catch (err: any) {
+        console.warn(`⚠️ [FileManager] Falló carpeta canónica silvania/archivos para ${userId}:`, err?.message || err);
+      }
+    }
+
     const PREFERRED_NAME = UPLOADS_FOLDER_NAME;
 
-    // 1. Intentar con el ID conocido (si sigue siendo válido)
-    try {
-      // Usamos drive list con el ID para verificar existencia rápida
-      const checkRaw = await runGog(`drive get ${UPLOADS_FOLDER_ID} --json`, userId);
-      if (checkRaw && (checkRaw.includes(UPLOADS_FOLDER_ID) || checkRaw.includes("name"))) {
-        const check = JSON.parse(checkRaw);
-        const folder = check.file || check;
-        if (folder && !folder.trashed) {
+    // 1. Intentar con el ID conocido solo para la cuenta histórica del propietario
+    if (isLegacyOwner) {
+      try {
+        const checkRaw = await runGog(`drive get ${UPLOADS_FOLDER_ID} --json`, userId);
+        if (checkRaw && (checkRaw.includes(UPLOADS_FOLDER_ID) || checkRaw.includes("name"))) {
+          const check = JSON.parse(checkRaw);
+          const folder = check.file || check;
+          if (folder && !folder.trashed) {
             console.log(`✅ Carpeta principal verificada por ID: ${UPLOADS_FOLDER_ID}`);
             return UPLOADS_FOLDER_ID;
+          }
         }
-      }
-    } catch (e) {
+      } catch (e) {
         console.log("ID de carpeta principal no accesible o inválido. Buscando por nombre...");
+      }
     }
 
     // 2. Buscar por nombre exacto (y nombre similar como fallback)

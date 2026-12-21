@@ -632,20 +632,24 @@ export const telegramReview = {
           return true;
         }
       } else {
-        // Si NO hay canal configurado: no inventar publicación, marcar como approved_saved
-        console.log(`ℹ️ [Marketing] Skip publish: no hay canal configurado en MARKETING_TELEGRAM_CHANNEL_ID. Guardando borrador #${draftId}...`);
-        draft.status = "approved_saved";
+        // Si NO hay canal Telegram configurado: marcar "published" si salió en alguna red externa (YouTube/X/FB/IG/LinkedIn/Webhook)
+        const anyExternalPublished = Object.keys(publishedUrls).length > 0 || publishReport.some((line) => line.includes("Publicado con éxito") || line.includes("Disparado con éxito"));
+        console.log(`ℹ️ [Marketing] Skip canal Telegram: MARKETING_TELEGRAM_CHANNEL_ID vacío. Guardando borrador #${draftId} (externalPublished=${anyExternalPublished})...`);
+        draft.status = anyExternalPublished ? "published" : "approved_saved";
+        if (anyExternalPublished) {
+          draft.publishedUrls = publishedUrls;
+        }
         draft.updatedAt = new Date().toISOString();
         marketingDb.saveDraft(draft);
-        await ctx.answerCallbackQuery({ text: "✅ Aprobado y guardado." }).catch(() => {});
+        await ctx.answerCallbackQuery({ text: anyExternalPublished ? "✅ Publicado en redes." : "✅ Aprobado y guardado." }).catch(() => {});
         await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
 
-        publishReport.push(`💾 *SQLite Local:* Guardado`);
+        publishReport.push(`💾 *SQLite Local:* Guardado (${draft.status})`);
 
         const reportText = 
-          `✅ *Borrador #${draftId.slice(0, 8)} APROBADO Y GUARDADO*\n\n` +
+          `${anyExternalPublished ? "🚀 *¡Borrador #" + draftId.slice(0, 8) + " PUBLICADO!*" : "✅ *Borrador #" + draftId.slice(0, 8) + " APROBADO Y GUARDADO*"}\n\n` +
           publishReport.join("\n") + "\n\n" +
-          `💡 *Para publicarlo automáticamente en Telegram:*\n` +
+          `💡 *Para enviarlo también al canal de Telegram:*\n` +
           `Configura la variable \`MARKETING_TELEGRAM_CHANNEL_ID\` en Railway.\n\n` +
           `_Toca abajo para copiar los textos formateados para tus otras redes:_`;
 
@@ -657,6 +661,7 @@ export const telegramReview = {
           followUpKeyboard.row().text("📱 Convertir a Motion 9:16 (WhatsApp)", `mkt_wa916_${draftId}`);
         }
         await ctx.reply(reportText, { parse_mode: "Markdown", reply_markup: followUpKeyboard });
+        cleanupDraftTempMedia(draft);
         return true;
       }
     }
@@ -774,6 +779,8 @@ export const telegramReview = {
 };
 
 function cleanupDraftTempMedia(draft: MarketingDraft): void {
+  const tempRoot = path.resolve(process.cwd(), "temp") + path.sep;
+  const tempMediaRoot = path.resolve(process.cwd(), "temp_media") + path.sep;
   const candidates: string[] = [
     ...(draft.imageUrls || []),
     ...(draft.audioUrls || []),
@@ -782,8 +789,11 @@ function cleanupDraftTempMedia(draft: MarketingDraft): void {
   ];
   for (const filePath of candidates) {
     try {
-      if (filePath && (filePath.includes("temp_media") || filePath === draft.srtPath) && fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
+      if (!filePath) continue;
+      const absPath = path.resolve(filePath);
+      const isTemp = absPath.startsWith(tempRoot) || absPath.startsWith(tempMediaRoot) || filePath === draft.srtPath;
+      if (isTemp && fs.existsSync(absPath)) {
+        fs.unlinkSync(absPath);
       }
     } catch {
       // ignore temp cleanup errors

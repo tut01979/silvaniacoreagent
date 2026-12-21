@@ -491,7 +491,7 @@ export const memoryManager = {
 
       if (foundTopicContent) {
         console.log(`🤖 [Memory Manager] Generando reporte estructurado desde archivo de tema para "${topic}"...`);
-        const prompt = `Has realizado una búsqueda por el tema "${topic}" en la memoria persistente de conversaciones del usuario Jesús.
+        const prompt = `Has realizado una búsqueda por el tema "${topic}" en la memoria persistente de conversaciones del usuario (ID ${userId}).
 Se ha encontrado un archivo de tema específico denominado "${foundTopicFileName}" con el siguiente contenido:
 
 ${foundTopicContent}
@@ -585,14 +585,14 @@ ${foundTopicContent}
 
       // Generar reporte detallado y profundo usando el LLM
       console.log(`🤖 [Memory Manager] Generando reporte estructurado de memoria para el tema "${topic}"...`);
-      const prompt = `Has realizado una búsqueda por el tema "${topic}" en la memoria persistente de conversaciones del usuario Jesús.
+      const prompt = `Has realizado una búsqueda por el tema "${topic}" en la memoria persistente de conversaciones del usuario (ID ${userId}).
 A continuación se listan los fragmentos de diálogos, puntos clave y temas relacionados encontrados en el historial:
 
 === PUNTOS CLAVE ENCONTRADOS ===
 ${matchingKeyPoints.length > 0 ? matchingKeyPoints.map(kp => `- ${kp}`).join("\n") : "(Ninguno registrado)"}
 
 === DIÁLOGOS E HISTORIAL DE MENSAJES ===
-${matches.length > 0 ? matches.map(m => `[${m.date}] [${m.role === 'user' ? 'Jesús' : 'Silvania'}]: ${m.content}`).join("\n") : "(Ninguno registrado)"}
+${matches.length > 0 ? matches.map(m => `[${m.date}] [${m.role === 'user' ? 'Usuario' : 'Silvania'}]: ${m.content}`).join("\n") : "(Ninguno registrado)"}
 
 === INSTRUCCIONES OBLIGATORIAS ===
 1. Redacta un reporte consolidado, claro, detallado y profesional en español.

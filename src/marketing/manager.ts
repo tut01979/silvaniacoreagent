@@ -26,7 +26,7 @@ export const marketingManager = {
     format: ContentFormat,
     userId: number,
     bot: Bot,
-    options: { targetPlatform?: SocialPlatform; requestedScenes?: number; projectName?: string } = {}
+    options: { targetPlatform?: SocialPlatform; requestedScenes?: number; projectName?: string; extraInstructions?: string } = {}
   ): Promise<MarketingDraft> {
     const projMatch = topic.match(/\bproyecto:([^\s]+)/i);
     const explicitProject = options.projectName || (projMatch ? projMatch[1].trim() : undefined);
@@ -74,12 +74,14 @@ export const marketingManager = {
       draft.brandDriveSummary = brandParts.join(" + ");
     }
 
+    const effectiveBrandRules = [brandBundle.brandRulesText, options.extraInstructions].filter(Boolean).join("\n\n").trim() || undefined;
+
     try {
     if (format === "social_post") {
       // 1. Redacción de Post y Prompt de Imagen (LLM) adaptado a la red elegida
       const targetPlatform = options.targetPlatform || "generic";
       draft.targetPlatform = targetPlatform;
-      const scriptRes = await scriptWriter.generateSocialPost(topic, undefined, targetPlatform, brandBundle.brandRulesText || undefined);
+      const scriptRes = await scriptWriter.generateSocialPost(topic, undefined, targetPlatform, effectiveBrandRules);
       draft.socialContent = scriptRes.data;
       draft.llmModel = scriptRes.llmModel;
 
@@ -132,10 +134,10 @@ export const marketingManager = {
 
       // 1. Guión Estructurado (LLM)
       const scriptRes = isWhatsApp
-        ? await scriptWriter.generateWhatsAppVideoScript(topic, undefined, brandBundle.brandRulesText || undefined)
+        ? await scriptWriter.generateWhatsAppVideoScript(topic, undefined, effectiveBrandRules)
         : isTikTok
-          ? await scriptWriter.generateTikTokScript(topic, undefined, brandBundle.brandRulesText || undefined)
-          : await scriptWriter.generateYouTubeScript(topic, minutes, brandBundle.brandRulesText || undefined);
+          ? await scriptWriter.generateTikTokScript(topic, undefined, effectiveBrandRules)
+          : await scriptWriter.generateYouTubeScript(topic, minutes, effectiveBrandRules);
       draft.videoScript = scriptRes.data;
       draft.llmModel = scriptRes.llmModel;
 

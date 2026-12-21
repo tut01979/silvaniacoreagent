@@ -22,13 +22,13 @@ export const MARKETING_PRODUCTS: MarketingProductProfile[] = [
   {
     name: "Eva",
     topic: "Eva: Voz interactiva y estimulación del habla en el navegador web con privacidad 100% local",
-    angle: "Juegos fonéticos para familias y niños en navegador web, sin enviar audio de menores a servidores externos ni requerir cuentas infantiles de Google. Estado obligatorio: Próximamente / En el laboratorio (https://silvania.ai/eva). No vender acceso público directo aún.",
+    angle: "Juegos fonéticos para familias y niños en navegador web, sin enviar audio de menores a servidores externos ni requerir cuentas infantiles de Google. Estado obligatorio: Próximamente / En el laboratorio (https://silvania.ai/#eva). No vender acceso público directo aún.",
     status: "proximamente"
   },
   {
     name: "Silvania Marketing Studio",
     topic: "Silvania Marketing Studio: Motor de contenidos multicanal con supervisión Human-in-the-Loop",
-    angle: "Dogfooding responsable y automatización editorial donde cada pieza requiere aprobación con un clic en Telegram antes de ser publicada. Estado obligatorio: Próximamente / Fase interna para creadores (https://silvania.ai/marketing). No vender acceso público directo aún.",
+    angle: "Dogfooding responsable y automatización editorial donde cada pieza requiere aprobación con un clic en Telegram antes de ser publicada. Estado obligatorio: Próximamente / Fase interna para creadores (https://silvania.ai/#marketing). No vender acceso público directo aún.",
     status: "proximamente"
   }
 ];
@@ -45,12 +45,12 @@ function loadCronState(): MarketingCronState {
     if (fs.existsSync(STATE_FILE_PATH)) {
       const data = JSON.parse(fs.readFileSync(STATE_FILE_PATH, "utf8"));
       return {
-        lastRotationIndex: typeof data.lastRotationIndex === "number" ? data.lastRotationIndex : 0,
+        lastRotationIndex: typeof data.lastRotationIndex === "number" ? data.lastRotationIndex : -1,
         lastFiredDate: data.lastFiredDate || ""
       };
     }
   } catch {}
-  return { lastRotationIndex: 0, lastFiredDate: "" };
+  return { lastRotationIndex: -1, lastFiredDate: "" };
 }
 
 function saveCronState(state: MarketingCronState): void {
@@ -98,14 +98,20 @@ export async function runMarketingDailyDraft(
       product.topic,
       "social_post",
       adminId,
-      bot
+      bot,
+      { extraInstructions: product.angle }
     );
 
-    // Actualizar estado persistido
-    const todayStr = new Date().toISOString().slice(0, 10);
+    // Actualizar estado persistido (en fecha Europe/Madrid)
+    const todayMadrid = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Europe/Madrid",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
     saveCronState({
       lastRotationIndex: productIndex,
-      lastFiredDate: todayStr
+      lastFiredDate: todayMadrid
     });
 
     console.log(`✅ [Marketing Cron] Borrador generado con éxito (#${draft.id.slice(0, 8)}) y enviado a Admin ${adminId} para revisión HITL.`);
@@ -144,7 +150,7 @@ export function startMarketingAdminCron(botInstance: Bot) {
   const targetMinute = config.marketing.cronMinute ?? 0;
   console.log(`⏰ Iniciando planificador de Marketing Studio HITL (${String(targetHour).padStart(2, "0")}:${String(targetMinute).padStart(2, "0")} Europe/Madrid) para admins: [${adminIds.join(", ")}]...`);
 
-  let lastFiredDay = "";
+  let lastFiredDay = loadCronState().lastFiredDate || "";
 
   setInterval(async () => {
     try {
@@ -152,9 +158,19 @@ export function startMarketingAdminCron(botInstance: Bot) {
       const madridTime = new Date(now.toLocaleString("en-US", { timeZone: "Europe/Madrid" }));
       const hours = madridTime.getHours();
       const minutes = madridTime.getMinutes();
-      const dayStr = madridTime.toDateString();
+      const dayStr = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Europe/Madrid",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(now);
 
       if (hours === targetHour && minutes === targetMinute && lastFiredDay !== dayStr) {
+        const persisted = loadCronState();
+        if (persisted.lastFiredDate === dayStr) {
+          lastFiredDay = dayStr;
+          return;
+        }
         lastFiredDay = dayStr;
         console.log("🎯 [Marketing Cron] Disparando generación de borrador diario para el administrador...");
         await runMarketingDailyDraft(botInstance);

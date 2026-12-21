@@ -384,6 +384,9 @@ export const voiceStudio = {
     const masterAudioPath = path.join(tempDir, `mkt_paced_master_${userId}_${Date.now()}.mp3`);
     execSync(`"${ffmpegBin}" -y -f concat -safe 0 -i "${masterConcatList}" -c copy "${masterAudioPath}"`, { stdio: "pipe" });
     try { fs.unlinkSync(masterConcatList); } catch {}
+    for (const chunkPath of sceneAudioPaths) {
+      try { if (fs.existsSync(chunkPath)) fs.unlinkSync(chunkPath); } catch {}
+    }
 
     const totalDurationSeconds = await getAudioDuration(masterAudioPath, ffmpegBin);
     console.log(`✅ [VoiceStudio Paced] Audio maestro concatenado (${usedProvider}): ${totalDurationSeconds.toFixed(2)}s totales.`);

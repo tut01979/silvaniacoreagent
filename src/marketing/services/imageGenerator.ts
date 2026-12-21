@@ -247,19 +247,23 @@ export const imageGenerator = {
 
           // ¡CLAVE! Componer la imagen generada por IA en la diapositiva con franja cinematográfica
           console.log(`✅ [ImageGenerator] Imagen de IA recibida. Componiendo diapositiva cinematográfica...`);
-          return generateLocalSceneCard(
-            outputPath,
-            width,
-            height,
-            sceneIndex,
-            sceneTitle,
-            options.onScreenText,
-            totalScenes,
-            options.subtitle,
-            activeProduct,
-            activeCategory,
-            rawAiPath
-          );
+          try {
+            return await generateLocalSceneCard(
+              outputPath,
+              width,
+              height,
+              sceneIndex,
+              sceneTitle,
+              options.onScreenText,
+              totalScenes,
+              options.subtitle,
+              activeProduct,
+              activeCategory,
+              rawAiPath
+            );
+          } finally {
+            try { if (fs.existsSync(rawAiPath)) fs.unlinkSync(rawAiPath); } catch {}
+          }
         }
       } catch (err: any) {
         lastError = err;

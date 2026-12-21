@@ -203,7 +203,7 @@ export const firestoreService = {
     try {
       const db = getDb();
       const docRef = db.collection("user_subscriptions").doc(userId.toString());
-      await docRef.set(subscription);
+      await docRef.set(subscription, { merge: true });
     } catch (error) {
       console.error("Error guardando suscripción en Firestore:", error);
     }

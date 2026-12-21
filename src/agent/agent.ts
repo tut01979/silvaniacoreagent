@@ -724,10 +724,9 @@ export async function runAgent(
     ) {
       const evaReply =
         `🗣️ **Eva — Logopedia y Entrenamiento de Voz Infantil y Familiar**\n\n` +
-        `Eva es la entrenadora de voz y logopedia interactiva de Silvania, diseñada con estricta privacidad para menores y familias: cuenta con **0 scopes de Google** (no accede a correos de Gmail ni archivos de Drive de menores).\n\n` +
-        `El roleplay interactivo, las aventuras de pronunciación y los ejercicios fonéticos funcionan exclusivamente en su plataforma web:\n` +
-        `👉 https://silvania.ai/eva\n` +
-        `🌐 Landing informativa: https://silvania.ai/eva-landing`;
+        `Eva es la entrenadora de voz y logopedia interactiva de Silvania, diseñada con estricta privacidad para menores y familias: audio efímero en memoria y **0 scopes de Google** (no accede a correos de Gmail ni archivos de Drive de menores).\n\n` +
+        `🧪 **Estado actual:** En pruebas de laboratorio internas (sin apertura general todavía).\n` +
+        `🌐 Más información del ecosistema: https://silvania.ai/#eva`;
       await dbService.addMessage(userId, "user", userMessage);
       await dbService.addMessage(userId, "assistant", evaReply);
       return evaReply;
@@ -1471,7 +1470,7 @@ ${
   hasExecTools
     ? `**Google Workspace:** ${googleToolsStr}\n\n` +
       `**Memoria e Historial:** \`memory_get_summary\`, \`memory_update_summary\`, \`memory_list_history\`, \`memory_read_day\`, \`memory_search_by_topic\`, \`memory_list_folder\`\n\n` +
-      `**Internet, Canales & Sistema:** \`web_search\`, \`read_url\`, \`calendar_find_free_slots\`, \`user_profile_update\`, \`unipile_whatsapp_qr\`, ${isMarketingAdmin || userCaps?.modules.setter || hasExternalChannelsAccess(userCaps) ? `\`whatsapp_prospection_prepare\`, \`whatsapp_send_outreach\`, ` : ""}\`execute_command\`, \`analyze_image\`, \`google_workspace\`, \`search_skills\`, \`get_skill\`, \`install_skill\`, \`create_skill\`, \`load_skills\`, \`generate_authorization_link\``
+      `**Internet, Canales & Sistema:** \`web_search\`, \`read_url\`, \`calendar_find_free_slots\`, \`user_profile_update\`, \`unipile_whatsapp_qr\`, ${isMarketingAdmin || userCaps?.modules.setter || hasExternalChannelsAccess(userCaps) ? `\`whatsapp_prospection_prepare\`, \`whatsapp_send_outreach\`, ` : ""}${Boolean(userCaps?.isAdmin) ? `\`execute_command\`, ` : ""}\`analyze_image\`, ${userIsBeta ? `\`google_workspace\`, ` : ""}\`search_skills\`, \`get_skill\`, \`install_skill\`, \`create_skill\`, \`load_skills\`, \`generate_authorization_link\``
     : `**NINGUNA HERRAMIENTA EJECUTIVA NI OCR ACTIVA EN ESTE TURNO (Modo Gratuito Conversacional Free):**\n` +
       `- Este turno opera exclusivamente como asistente conversacional informativo y comercial honesto.\n` +
       `- NO ejecutas acciones en Google Workspace, Drive, Calendar, Gmail, Sheets, Web Research, YouTube ni OCR de imágenes/PDFs hasta que el usuario conecte su cuenta con \`/auth\` (7 días gratis de CoreAgent Básico / Oficina) o active un plan.`
@@ -2414,9 +2413,6 @@ export function sanitizeAlucinatedLinks(responseText: string, history: any[]): s
             validUrls.add(`https://docs.google.com/spreadsheets/d/${m[1]}`);
           }
         }
-      }
-      for (const m of explicitMatches) {
-        if (m[1]) validIds.add(m[1]);
       }
 
       // C. Extraer identificadores técnicos entre backticks que contengan dígitos y letras

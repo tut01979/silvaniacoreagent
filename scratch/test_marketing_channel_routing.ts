@@ -129,13 +129,18 @@ async function runTests() {
   }
   console.log("✅ Aprobación con canal configurado publicó correctamente:", adminReply);
 
-  // Restaurar config original
+  // Restaurar config original y cerrar SQLite limpio en Node 24
   config.marketing.telegramChannelId = originalChannelId;
+  marketingDb.close();
 
   console.log("\n🎉 TODOS LOS TESTS DE CANAL VITRINA Y MARKETING PASARON EXITOSAMENTE!");
 }
 
-runTests().catch(err => {
-  console.error("❌ ERROR EN EL TEST:", err);
-  process.exit(1);
-});
+runTests()
+  .then(() => {
+    process.exit(0);
+  })
+  .catch(err => {
+    console.error("❌ ERROR EN EL TEST:", err);
+    process.exit(1);
+  });

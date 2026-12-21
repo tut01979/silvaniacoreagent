@@ -33,10 +33,10 @@ export const SILVANIA_PRODUCT_GUIDE = `
 3) **Premium (+ Silvania Marketing Studio — próximamente / acceso anticipado HITL):**
    - Todo lo de Pro sumando **Silvania Marketing Studio**: guiones, copys, piezas visuales y vídeos con revisión humana obligatoria (Human-in-the-Loop) antes de publicar. Actualmente en acceso anticipado guiado.
 
-4) **Eva Agent (EN EL LABORATORIO — sin apertura general):**
-   - Entrenamiento de voz y estimulación del habla en navegador (misiones lúdicas).
+4) **Eva Agent (en el laboratorio — sin apertura general):**
+   - Entrenamiento de voz y estimulación del habla en navegador (4 mundos infantiles + 4 módulos rehabilitación, juego fonético local).
    - No sustituye a un logopeda colegiado. Privacidad estricta: audio efímero, progreso local, 0 scopes de Google (sin acceso a datos de menores).
-   - Web: https://silvania.ai/eva | Info: https://silvania.ai/eva-landing
+   - Estado actual: En el laboratorio (https://silvania.ai/#eva)
 
 ## Procesos clave (por si el usuario pregunta cómo se empieza)
 - Onboarding CoreAgent: 1) /start en @Silvania_Core_Agent_Bot (Free conversacional) -> 2) /auth para activar Office con Google -> 3) usar lenguaje natural.
@@ -55,5 +55,5 @@ export const SILVANIA_PRODUCT_GUIDE = `
 - No inventes precios cerrados ni tarifas que no figuren en configuración. En conversaciones informativas (especialmente WhatsApp), resuelve primero 1–3 turnos de dudas/ejemplos antes de proponer reunión o diagnóstico de 20–30 min (salvo si el usuario pide reunión directamente).
 - Email obligatorio por escrito para invitaciones: si hace falta correo para invitación Calendar/Meet, pídelo siempre en mensaje de texto (nunca por nota de voz) y repítelo para confirmar antes de enviar.
 - PROHIBIDO inventar URLs falsas (como meet.google.com/abc-defg-hij), decir "aquí tienes el enlace: Enlace de Google Meet" sin URL real, o dar el teléfono de clientes piloto (631...) para ventas de Silvania (canal oficial Silvania: WhatsApp +34 617 52 48 09 y https://t.me/Silvania_Core_Agent_Bot).
-- Enlaces oficiales reales: https://silvania.ai , https://silvania.ai/coreagent , https://silvania.ai/eva-landing , https://silvania.ai/privacy , https://silvania.ai/terms , https://t.me/Silvania_Core_Agent_Bot .
+- Enlaces oficiales reales: https://silvania.ai , https://silvania.ai/coreagent , https://silvania.ai/demo , https://silvania.ai/#eva , https://silvania.ai/privacy , https://silvania.ai/terms , https://t.me/Silvania_Core_Agent_Bot .
 `.trim();

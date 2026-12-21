@@ -133,11 +133,11 @@
     '  </div>',
     '  <div id="sv-messages" class="sv-messages"></div>',
     '  <div class="sv-input-bar">',
-    '    <input id="sv-input" type="text" placeholder="' + escapeHtml(widgetPlaceholder) + '" autocomplete="off" />',
+    '    <input id="sv-input" type="text" maxlength="1500" placeholder="' + escapeHtml(widgetPlaceholder) + '" autocomplete="off" />',
     '    <button id="sv-mic-btn" class="sv-mic-btn" title="Hablar por micrófono">🎙️</button>',
     '    <button id="sv-send-btn" class="sv-send-btn" title="Enviar">➤</button>',
     '  </div>',
-    '  <div class="sv-powered">Impulsado por <a href="https://silvania.ai" target="_blank" rel="noopener">Silvania AI</a></div>',
+    '  <div class="sv-powered">Impulsado por <a href="https://silvania.ai" target="_blank" rel="noopener noreferrer">Silvania AI</a></div>',
     '</div>',
   ].join("");
   document.body.appendChild(root);
@@ -156,12 +156,25 @@
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function isSafeAudioUrl(url) {
+    var raw = String(url || "").trim();
+    if (!raw) return false;
+    if (raw.charAt(0) === "/" && raw.charAt(1) !== "/") return true;
+    try {
+      var parsed = new URL(raw, baseUrl);
+      return parsed.origin === baseUrl;
+    } catch (e) {
+      return false;
+    }
   }
 
   function playAudioUrls(urls) {
     if (!state.voiceEnabled) return;
-    var list = Array.isArray(urls) ? urls.filter(Boolean) : (urls ? [urls] : []);
+    var list = (Array.isArray(urls) ? urls : (urls ? [urls] : [])).filter(isSafeAudioUrl);
     if (!list.length) return;
     var idx = 0;
 
@@ -267,12 +280,14 @@
     var nameInput = document.createElement("input");
     nameInput.className = "sv-book-input";
     nameInput.placeholder = "Tu nombre completo";
+    nameInput.maxLength = 80;
     nameInput.required = true;
 
     var emailInput = document.createElement("input");
     emailInput.className = "sv-book-input";
     emailInput.type = "email";
     emailInput.placeholder = widgetEmailPlaceholder;
+    emailInput.maxLength = 120;
     emailInput.required = true;
 
     var notesInput = null;
@@ -280,6 +295,7 @@
       notesInput = document.createElement("input");
       notesInput.className = "sv-book-input";
       notesInput.placeholder = widgetNotesPlaceholder;
+      notesInput.maxLength = 240;
     }
 
     var submitBtn = document.createElement("button");
@@ -290,7 +306,7 @@
       var name = nameInput.value.trim();
       var email = emailInput.value.trim();
       var notes = notesInput ? notesInput.value.trim() : "";
-      if (!name || !email || email.indexOf("@") === -1) {
+      if (!name || !/^[^\s@<>]{1,64}@[^\s@<>]{1,120}\.[^\s@<>]{2,24}$/.test(email)) {
         alert("Por favor, introduce tu nombre y un email válido.");
         return;
       }
@@ -345,7 +361,7 @@
     var t = document.createElement("div");
     t.id = "sv-typing-indicator";
     t.className = "sv-typing";
-    t.textContent = "Silvania está escribiendo y preparando audio...";
+    t.textContent = (widgetBrand || "Silvania") + " está escribiendo y preparando audio...";
     messagesEl.appendChild(t);
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
@@ -356,7 +372,7 @@
   }
 
   function sendMessage(text) {
-    var trimmed = String(text || "").trim();
+    var trimmed = String(text || "").trim().slice(0, 1500);
     if (!trimmed || state.isLoading) return;
 
     inputEl.value = "";
@@ -463,10 +479,87 @@
     if (e.key === "Enter") sendMessage(inputEl.value);
   };
 
-  // Speech Input (SpeechRecognition nativo o fallback universal MediaRecorder -> /api/widget/stt para iOS Safari/Firefox)
+  // Speech Input (SpeechRecognition nativo o fallback automático MediaRecorder -> /api/widget/stt)
   var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   var canMediaRecord = Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
   var defaultPlaceholder = inputEl.placeholder;
+  var forceMediaRecorder = false;
+
+  var activeRecorder = null;
+  var activeChunks = [];
+  var activeStream = null;
+
+  function stopMediaStream() {
+    if (activeStream) {
+      try { activeStream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+      activeStream = null;
+    }
+  }
+
+  function startMediaRecording() {
+    if (!canMediaRecord) return;
+    if (state.isListening && activeRecorder) {
+      try { activeRecorder.stop(); } catch (e) {}
+      return;
+    }
+    state.audioEl.pause();
+    state.audioEl.onended = null;
+    navigator.mediaDevices.getUserMedia({ audio: true })
+      .then(function (stream) {
+        activeStream = stream;
+        activeChunks = [];
+        var rec = new MediaRecorder(stream);
+        activeRecorder = rec;
+        rec.ondataavailable = function (ev) {
+          if (ev.data && ev.data.size > 0) activeChunks.push(ev.data);
+        };
+        rec.onstop = function () {
+          state.isListening = false;
+          micBtn.classList.remove("sv-recording");
+          inputEl.placeholder = defaultPlaceholder;
+          stopMediaStream();
+          if (!activeChunks.length) return;
+          var blob = new Blob(activeChunks, { type: rec.mimeType || "audio/webm" });
+          if (blob.size > 5 * 1024 * 1024) {
+            addMessageBubble("assistant", "El audio es demasiado largo. Intenta una frase más corta o escríbenos.");
+            return;
+          }
+          var reader = new FileReader();
+          reader.onloadend = function () {
+            showTyping();
+            fetch(baseUrl + "/api/widget/stt", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ audioBase64: reader.result, mimeType: blob.type || "audio/webm" })
+            })
+              .then(function (r) { return r.json(); })
+              .then(function (stt) {
+                hideTyping();
+                if (stt && stt.success && stt.text) {
+                  sendMessage(stt.text);
+                } else {
+                  addMessageBubble("assistant", (stt && stt.error) || "No pude entender bien el audio. ¿Puedes repetirlo o escribirlo?");
+                }
+              })
+              .catch(function () {
+                hideTyping();
+                addMessageBubble("assistant", "No se pudo transcribir el audio ahora. Escríbenos por favor.");
+              });
+          };
+          reader.readAsDataURL(blob);
+        };
+        state.isListening = true;
+        micBtn.classList.add("sv-recording");
+        inputEl.placeholder = "🎤 Grabando... pulsa de nuevo al terminar";
+        rec.start();
+      })
+      .catch(function () {
+        state.isListening = false;
+        micBtn.classList.remove("sv-recording");
+        inputEl.placeholder = defaultPlaceholder;
+        addMessageBubble("assistant", "Permite el acceso al micrófono en tu navegador o escribe tu consulta aquí abajo.");
+      });
+  }
 
   if (SpeechRecognition) {
     var recognition = new SpeechRecognition();
@@ -487,12 +580,21 @@
       state.isListening = false;
       micBtn.classList.remove("sv-recording");
       inputEl.placeholder = defaultPlaceholder;
-      if (err && (err.error === "not-allowed" || err.error === "service-not-allowed")) {
+      if (err && (err.error === "network" || err.error === "service-not-allowed") && canMediaRecord) {
+        forceMediaRecorder = true;
+        startMediaRecording();
+        return;
+      }
+      if (err && err.error === "not-allowed") {
         addMessageBubble("assistant", "Permite el acceso al micrófono en tu navegador o escribe tu consulta aquí abajo.");
       }
     };
 
     micBtn.onclick = function () {
+      if (forceMediaRecorder && canMediaRecord) {
+        startMediaRecording();
+        return;
+      }
       if (state.isListening) {
         recognition.stop();
       } else {
@@ -507,84 +609,12 @@
           state.isListening = false;
           micBtn.classList.remove("sv-recording");
           inputEl.placeholder = defaultPlaceholder;
+          if (canMediaRecord) startMediaRecording();
         }
       }
     };
   } else if (canMediaRecord) {
-    var activeRecorder = null;
-    var activeChunks = [];
-    var activeStream = null;
-
-    function stopMediaStream() {
-      if (activeStream) {
-        try { activeStream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
-        activeStream = null;
-      }
-    }
-
-    micBtn.onclick = function () {
-      if (state.isListening && activeRecorder) {
-        try { activeRecorder.stop(); } catch (e) {}
-        return;
-      }
-      state.audioEl.pause();
-      state.audioEl.onended = null;
-      navigator.mediaDevices.getUserMedia({ audio: true })
-        .then(function (stream) {
-          activeStream = stream;
-          activeChunks = [];
-          var rec = new MediaRecorder(stream);
-          activeRecorder = rec;
-          rec.ondataavailable = function (ev) {
-            if (ev.data && ev.data.size > 0) activeChunks.push(ev.data);
-          };
-          rec.onstop = function () {
-            state.isListening = false;
-            micBtn.classList.remove("sv-recording");
-            inputEl.placeholder = defaultPlaceholder;
-            stopMediaStream();
-            if (!activeChunks.length) return;
-            var blob = new Blob(activeChunks, { type: rec.mimeType || "audio/webm" });
-            if (blob.size > 5 * 1024 * 1024) {
-              addMessageBubble("assistant", "El audio es demasiado largo. Intenta una frase más corta o escríbenos.");
-              return;
-            }
-            var reader = new FileReader();
-            reader.onloadend = function () {
-              showTyping();
-              fetch(baseUrl + "/api/widget/stt", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ audioBase64: reader.result, mimeType: blob.type || "audio/webm" })
-              })
-                .then(function (r) { return r.json(); })
-                .then(function (stt) {
-                  hideTyping();
-                  if (stt && stt.success && stt.text) {
-                    sendMessage(stt.text);
-                  } else {
-                    addMessageBubble("assistant", "No pude entender bien el audio. ¿Puedes repetirlo o escribirlo?");
-                  }
-                })
-                .catch(function () {
-                  hideTyping();
-                  addMessageBubble("assistant", "No se pudo transcribir el audio ahora. Escríbenos por favor.");
-                });
-            };
-            reader.readAsDataURL(blob);
-          };
-          state.isListening = true;
-          micBtn.classList.add("sv-recording");
-          inputEl.placeholder = "🎤 Grabando... pulsa de nuevo al terminar";
-          rec.start();
-        })
-        .catch(function () {
-          state.isListening = false;
-          micBtn.classList.remove("sv-recording");
-          inputEl.placeholder = defaultPlaceholder;
-          addMessageBubble("assistant", "Permite el acceso al micrófono en tu navegador o escribe tu consulta aquí abajo.");
-        });
-    };
+    micBtn.onclick = startMediaRecording;
   } else {
     micBtn.style.display = "none";
   }

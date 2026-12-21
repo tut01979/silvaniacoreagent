@@ -581,15 +581,16 @@ export const slideRenderer = {
       ctx.textBaseline = "middle";
       ctx.fillText(pillText, pillX + 18, pillY + pillH / 2);
 
-      // 5. Contenido izquierdo (Texto)
-      const leftW = 560;
+      // 5. Contenido adaptado a 16:9 horizontal o 9:16 vertical (evita mockW negativo cuando width=720)
+      const isVerticalSlide = width < height;
+      const leftW = isVerticalSlide ? cardW - 90 : 560;
       const titleText = (options.onScreenText || options.title).trim();
-      ctx.font = "bold 40px SilvaniaBold, sans-serif";
+      ctx.font = isVerticalSlide ? "bold 34px SilvaniaBold, sans-serif" : "bold 40px SilvaniaBold, sans-serif";
       ctx.fillStyle = "#FFFFFF";
       ctx.textBaseline = "top";
 
       const titleLines = wrapText(ctx, titleText, leftW).slice(0, 3);
-      const titleLineHeight = 50;
+      const titleLineHeight = isVerticalSlide ? 42 : 50;
       const titleStartY = cardY + 100;
       for (let i = 0; i < titleLines.length; i++) {
         ctx.fillText(titleLines[i], cardX + 45, titleStartY + i * titleLineHeight);
@@ -599,16 +600,16 @@ export const slideRenderer = {
       const subtitleText = options.subtitle || options.title;
       const subStartY = titleStartY + titleLines.length * titleLineHeight + 20;
       if (subtitleText && subtitleText.toLowerCase() !== titleText.toLowerCase()) {
-        ctx.font = "19px SilvaniaRegular, sans-serif";
+        ctx.font = isVerticalSlide ? "18px SilvaniaRegular, sans-serif" : "19px SilvaniaRegular, sans-serif";
         ctx.fillStyle = "#94A3B8";
         const subLines = wrapText(ctx, subtitleText.trim(), leftW).slice(0, 3);
         for (let i = 0; i < subLines.length; i++) {
-          ctx.fillText(subLines[i], cardX + 45, subStartY + i * 28);
+          ctx.fillText(subLines[i], cardX + 45, subStartY + i * 26);
         }
       }
 
       // Bullets específicos del producto (Garantiza que Eva NUNCA mencione Telegram)
-      const bulletY = subStartY + 100;
+      const bulletY = subStartY + (isVerticalSlide ? 82 : 100);
       if (bulletY < cardY + cardH - 80) {
         ctx.font = "bold 15px SilvaniaBold, sans-serif";
         ctx.fillStyle = theme.accent;
@@ -616,11 +617,11 @@ export const slideRenderer = {
         ctx.fillText(theme.bullet2, cardX + 45, bulletY + 28);
       }
 
-      // 6. Mockup específico del agente a la derecha
-      const mockX = cardX + leftW + 80;
-      const mockY = cardY + 80;
-      const mockW = cardW - leftW - 120;
-      const mockH = cardH - 150;
+      // 6. Mockup específico del agente (debajo en 9:16, a la derecha en 16:9)
+      const mockX = isVerticalSlide ? cardX + 45 : cardX + leftW + 80;
+      const mockY = isVerticalSlide ? Math.min(cardY + cardH - 360, bulletY + 75) : cardY + 80;
+      const mockW = isVerticalSlide ? cardW - 90 : Math.max(220, cardW - leftW - 120);
+      const mockH = isVerticalSlide ? Math.max(180, cardY + cardH - 85 - mockY) : cardH - 150;
       drawProductSpecificMockup(ctx, product, category, mockX, mockY, mockW, mockH, theme);
 
       // 7. Pie corporativo

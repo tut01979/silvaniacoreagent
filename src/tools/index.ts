@@ -1,7 +1,7 @@
 import axios from "axios";
 import * as cheerio from "cheerio";
 import { gmailSearch, gmailList, gmailThread, gmailSend } from "./gmail.js";
-import { checkMaliciousPattern, handleSecurityAlert } from "../services/security.js";
+import { checkToolArgInjection, handleSecurityAlert } from "../services/security.js";
 import { config } from "../config/config.js";
 import { driveList, driveSearch, driveMkdir, driveMove, driveUpload, driveRemove, driveReadFile, resolveOrCreateParentId } from "./drive.js";
 import { createDocumentTool, createPresentationTool, convertOrEditDriveDocumentTool, clearPendingTelegramVideos } from "./documents.js";
@@ -646,7 +646,7 @@ export const tools = {
       }
       let out = `📖 **Historial de conversación del ${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}:**\n\n`;
       messages.forEach(m => {
-        const roleName = m.role === "user" ? "Jesús" : m.role === "assistant" ? "Silvania" : "Sistema";
+        const roleName = m.role === "user" ? "Usuario" : m.role === "assistant" ? "Silvania" : "Sistema";
         out += `**[${roleName}]**:\n${m.content}\n\n`;
       });
       return out;
@@ -1480,13 +1480,13 @@ export async function executeTool(name: string, args: any, userId?: number): Pro
     }
   }
 
-  // 2. Escaneo de inyección de comandos en los argumentos pasados a cualquier herramienta
+  // 2. Escaneo de inyección de comandos contextual en los argumentos de herramientas
   if (args && typeof args === "object") {
     for (const key of Object.keys(args)) {
       if (typeof args[key] === "string") {
-        const threat = checkMaliciousPattern(args[key]);
+        const threat = checkToolArgInjection(name, key, args[key]);
         if (threat) {
-          const warning = await handleSecurityAlert(userId || 0, "Usuario de Telegram", `Inyección detectada en el argumento [${key}] de la herramienta [${name}]: "${args[key]}" (${threat})`);
+          const warning = await handleSecurityAlert(userId || 0, "Usuario de Telegram", `Inyección detectada en el argumento [${key}] de la herramienta [${name}]: "${args[key].slice(0, 120)}" (${threat})`);
           return warning;
         }
       }

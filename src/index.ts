@@ -18,6 +18,9 @@ import { MOTIVATIONAL_QUOTES } from "./config/quotes.js";
 import { 
   checkMaliciousPattern, 
   checkMaliciousFilename, 
+  checkWebWidgetThreat,
+  sanitizeControlChars,
+  sanitizeWidgetHistory,
   handleSecurityAlert, 
   setAdminTelegramNotifier, 
   logRateLimitEvent, 
@@ -31,8 +34,13 @@ import { generateDriveLink } from "./services/linkGenerator.js";
 import {
   getAuthUrl,
   getGoogleCredentials,
+  generateSecureState,
+  verifySecureState,
   verifyYouTubeState,
   getYouTubeOAuthCredentials,
+  safeTimingEqual,
+  signScopedToken,
+  verifyScopedToken,
 } from "./services/authHelper.js";
 import { checkCourtesyGreeting } from "./services/courtesyHelper.js";
 import {
@@ -503,30 +511,7 @@ bot.catch(async (err) => {
   }
 });
 
-// Manejadores globales de excepciones a nivel de proceso para evitar crashes en Railway
-process.on("unhandledRejection", async (reason: any, promise: Promise<any>) => {
-  console.error("❌ RECHAZO DE PROMESA NO CAPTURADO:", reason);
-  try {
-    await criticalLogService.logCritical(
-      "Unhandled Rejection (Crash Prevenido)",
-      `Se detectó un rechazo de promesa no capturado. Razón: ${reason?.stack || reason}`
-    );
-  } catch (logErr: any) {
-    console.error("Error guardando log de unhandled rejection:", logErr.message);
-  }
-});
-
-process.on("uncaughtException", async (error: Error) => {
-  console.error("❌ EXCEPCIÓN NO CAPTURADA:", error);
-  try {
-    await criticalLogService.logCritical(
-      "Uncaught Exception (Crash Prevenido)",
-      `Se detectó una excepción no capturada. Detalles: ${error.stack || error.message}`
-    );
-  } catch (logErr: any) {
-    console.error("Error guardando log de uncaught exception:", logErr.message);
-  }
-});
+// Manejadores globales unificados al inicio del proceso (lines 349-363)
 
 let botUsername = process.env.TELEGRAM_BOT_USERNAME || "Silvania_Core_Agent_Bot";
 try {
@@ -565,12 +550,18 @@ app.use((req: any, res: any, next: any) => {
   next();
 });
 
-// Limitador de tasa de peticiones simple en memoria (60 peticiones por minuto por IP)
+// Limitador de tasa de peticiones simple en memoria (acotado para evitar fugas de RAM)
 const requestCounts = new Map<string, { count: number; resetTime: number }>();
 function rateLimiter(limit: number, windowMs: number) {
   return (req: any, res: any, next: any) => {
-    const ip = req.ip || req.headers["x-forwarded-for"] || req.socket.remoteAddress;
+    const ip = req.ip || req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown";
     const now = Date.now();
+    if (requestCounts.size > 5000) {
+      for (const [k, v] of requestCounts.entries()) {
+        if (now > v.resetTime) requestCounts.delete(k);
+      }
+      if (requestCounts.size > 5000) requestCounts.clear();
+    }
     const record = requestCounts.get(ip);
 
     if (!record) {
@@ -595,36 +586,58 @@ function rateLimiter(limit: number, windowMs: number) {
   };
 }
 
-// Firmado y verificación criptográfica de estados OAuth para prevenir CSRF/Session Hijacking
-const STATE_SECRET = process.env.TELEGRAM_TOKEN || "silvaniacoreagent_secret_state";
-
-function generateSecureState(userId: number): string {
-  const hash = crypto.createHmac("sha256", STATE_SECRET).update(userId.toString()).digest("hex");
-  return `${userId}:${hash}`;
-}
-
-function verifySecureState(state: string): number | null {
-  if (!state) return null;
-  const parts = state.split(":");
-  if (parts.length !== 2) return null;
-  const userId = parseInt(parts[0]);
-  const hash = parts[1];
-  if (isNaN(userId)) return null;
-  const expectedHash = crypto.createHmac("sha256", STATE_SECRET).update(userId.toString()).digest("hex");
-  if (hash !== expectedHash) return null;
-  return userId;
+function isValidInboundWebhookSecret(req: any, envSecret?: string): boolean {
+  const configured = String(envSecret || "").trim();
+  if (!configured) return true;
+  const authHeader = String(req.headers?.authorization || "").trim();
+  const bearer = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
+  const candidates = [
+    bearer,
+    String(req.headers?.["x-webhook-secret"] || "").trim(),
+    String(req.headers?.["x-unipile-signature"] || "").trim(),
+    String(req.query?.secret || "").trim(),
+  ].filter(Boolean);
+  return candidates.some((c) => safeTimingEqual(c, configured));
 }
 
 const PORT = process.env.PORT || 3000;
 const publicUrlRaw = process.env.PUBLIC_URL || (process.env.RAILWAY_STATIC_URL ? `https://${process.env.RAILWAY_STATIC_URL}` : "");
 const PUBLIC_URL = publicUrlRaw.endsWith("/") ? publicUrlRaw.slice(0, -1) : publicUrlRaw;
 
-// Servir archivos multimedia de marketing para APIs públicas de publicación (Instagram Graph API, etc.)
+// Servir exclusivamente archivos multimedia públicos permitidos (audios TTS de widget e imágenes/vídeos de marketing)
 const tempMediaDir = path.join(process.cwd(), "temp");
 if (!fs.existsSync(tempMediaDir)) {
   try { fs.mkdirSync(tempMediaDir, { recursive: true }); } catch (_) {}
 }
-app.use("/marketing-media", express.static(tempMediaDir));
+app.use("/marketing-media", (req: any, res: any, next: any) => {
+  const rel = decodeURIComponent(String(req.path || "")).replace(/^\/+/, "");
+  const isSafeMediaExt = /\.(?:mp3|mp4|jpg|jpeg|png|webp)$/i.test(rel);
+  const isSafePrefix = /^(?:reply_|mkt_|raw_ai_|video_|reel_|post_)/i.test(path.basename(rel));
+  if (!rel || rel.includes("..") || rel.includes("/") || rel.includes("\\") || !isSafeMediaExt || !isSafePrefix) {
+    return res.status(403).send("Acceso no autorizado a recurso temporal.");
+  }
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  next();
+}, express.static(tempMediaDir));
+
+// Limpieza periódica en segundo plano de audios efímeros del widget/STT (>45 min)
+const tempWidgetSweepTimer = setInterval(() => {
+  try {
+    if (!fs.existsSync(tempMediaDir)) return;
+    const cutoff = Date.now() - 45 * 60 * 1000;
+    for (const file of fs.readdirSync(tempMediaDir)) {
+      if (!/^(?:reply_\d+_|widget_stt_)/i.test(file)) continue;
+      const fullPath = path.join(tempMediaDir, file);
+      const st = fs.statSync(fullPath);
+      if (st.isFile() && st.mtimeMs < cutoff) {
+        fs.unlinkSync(fullPath);
+      }
+    }
+  } catch {}
+}, 30 * 60 * 1000);
+if (typeof (tempWidgetSweepTimer as any).unref === "function") {
+  (tempWidgetSweepTimer as any).unref();
+}
 
 function serveTemplatedPublicHtml(res: any, fileName: string, fallbackToIndex: boolean = false): void {
   const htmlPath = path.join(process.cwd(), "public", fileName);
@@ -957,19 +970,26 @@ app.post("/api/mock-checkout-success", rateLimiter(20, 60000), express.json(), a
   }
 });
 
-// Webhook de Stripe (Soporta eventos de Stripe reales)
+// Webhook de Stripe (Verificación estricta de firma en producción)
 app.post("/stripe-webhook", express.raw({ type: "application/json" }), async (req: any, res: any) => {
   const sig = req.headers["stripe-signature"];
-  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
-  let event;
+  const webhookSecret = String(process.env.STRIPE_WEBHOOK_SECRET || "").trim();
+  const stripeKey = String(process.env.STRIPE_SECRET_KEY || "").trim();
+  const allowUnsignedLocalMock =
+    process.env.ALLOW_MOCK_CHECKOUT === "true" &&
+    process.env.NODE_ENV !== "production" &&
+    !webhookSecret &&
+    !sig;
+  let event: any;
 
   try {
-    if (webhookSecret && sig && process.env.STRIPE_SECRET_KEY) {
-      const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, { apiVersion: "2023-10-16" as any });
+    if (webhookSecret && sig && stripeKey) {
+      const stripe = new Stripe(stripeKey, { apiVersion: "2023-10-16" as any });
       event = stripe.webhooks.constructEvent(req.body, sig, webhookSecret);
-    } else {
-      // Fallback sin verificación para pruebas locales o simulación manual
+    } else if (allowUnsignedLocalMock) {
       event = JSON.parse(req.body.toString());
+    } else {
+      return res.status(400).send("Webhook Error: Firma stripe-signature o STRIPE_WEBHOOK_SECRET requerida.");
     }
   } catch (err: any) {
     console.error("❌ Error verificando firma de webhook de Stripe:", err.message);
@@ -988,7 +1008,7 @@ app.post("/stripe-webhook", express.raw({ type: "application/json" }), async (re
         const contractedPlan = parseRequestedPaidPlanKey(session.metadata?.plan);
 
         if (userIdStr) {
-          const userId = parseInt(userIdStr);
+          const userId = parseInt(userIdStr, 10);
           await dbService.createOrUpdateSubscription(userId, "active", stripeCustomerId, stripeSubscriptionId, null, contractedPlan);
           trackEvent(ANALYTICS_EVENTS.CHECKOUT_COMPLETED, "stripe", userId, { stripeCustomerId, plan: contractedPlan });
           const planLabel = SILVANIA_PLAN_TIERS[contractedPlan].shortLabel;
@@ -1010,7 +1030,48 @@ app.post("/stripe-webhook", express.raw({ type: "application/json" }), async (re
           const userId = await dbService.getUserIdByStripeCustomerId(stripeCustomerId);
           if (userId) {
             await dbService.createOrUpdateSubscription(userId, "active", stripeCustomerId, stripeSubscriptionId, null);
+            const newCaps = await resolveUserCapabilities(userId).catch(() => null);
+            if (newCaps) syncTelegramCommandMenuForUser(userId, newCaps).catch(() => {});
             console.log(`✅ Suscripción de usuario ${userId} confirmada/renovada.`);
+          }
+        }
+        break;
+      }
+      case "invoice.payment_failed": {
+        const invoice = event.data.object;
+        const stripeCustomerId = invoice.customer;
+        const stripeSubscriptionId = invoice.subscription;
+        if (stripeCustomerId) {
+          const userId = await dbService.getUserIdByStripeCustomerId(stripeCustomerId);
+          if (userId) {
+            await dbService.createOrUpdateSubscription(userId, "past_due", stripeCustomerId, stripeSubscriptionId, null);
+            const newCaps = await resolveUserCapabilities(userId).catch(() => null);
+            if (newCaps) syncTelegramCommandMenuForUser(userId, newCaps).catch(() => {});
+            await bot.api.sendMessage(
+              userId,
+              "⚠️ **Problema con tu renovación**\n\nNo hemos podido completar el cobro de tu suscripción. Revisa tu método de pago para mantener activas las herramientas y canales."
+            ).catch(() => {});
+          }
+        }
+        break;
+      }
+      case "customer.subscription.updated": {
+        const sub = event.data.object;
+        const stripeSubscriptionId = sub.id;
+        const stripeCustomerId = typeof sub.customer === "string" ? sub.customer : null;
+        if (stripeSubscriptionId) {
+          const userId = await dbService.getUserIdByStripeSubscriptionId(stripeSubscriptionId);
+          if (userId) {
+            const rawStatus = String(sub.status || "active").toLowerCase();
+            const mappedStatus =
+              rawStatus === "active" || rawStatus === "trialing" || rawStatus === "past_due" || rawStatus === "canceled"
+                ? rawStatus
+                : rawStatus === "unpaid" || rawStatus === "incomplete_expired"
+                  ? "canceled"
+                  : "past_due";
+            await dbService.createOrUpdateSubscription(userId, mappedStatus, stripeCustomerId, stripeSubscriptionId, null);
+            const newCaps = await resolveUserCapabilities(userId).catch(() => null);
+            if (newCaps) syncTelegramCommandMenuForUser(userId, newCaps).catch(() => {});
           }
         }
         break;
@@ -1018,10 +1079,13 @@ app.post("/stripe-webhook", express.raw({ type: "application/json" }), async (re
       case "customer.subscription.deleted": {
         const sub = event.data.object;
         const stripeSubscriptionId = sub.id;
+        const stripeCustomerId = typeof sub.customer === "string" ? sub.customer : null;
         if (stripeSubscriptionId) {
           const userId = await dbService.getUserIdByStripeSubscriptionId(stripeSubscriptionId);
           if (userId) {
-            await dbService.createOrUpdateSubscription(userId, "canceled", null, stripeSubscriptionId, null);
+            await dbService.createOrUpdateSubscription(userId, "canceled", stripeCustomerId, stripeSubscriptionId, null);
+            const newCaps = await resolveUserCapabilities(userId).catch(() => null);
+            if (newCaps) syncTelegramCommandMenuForUser(userId, newCaps).catch(() => {});
             trackEvent(ANALYTICS_EVENTS.SUBSCRIPTION_CANCELED, "stripe", userId, { stripeSubscriptionId });
             try {
               await bot.api.sendMessage(userId, `⚠️ **Suscripción Cancelada**\n\nTu suscripción ha sido cancelada. Al expirar el periodo en curso tu cuenta pasará automáticamente al Modo Gratuito Conversacional (sin herramientas Workspace ni OCR) salvo que la reactives.\n\nSi crees que esto es un error, contacta con soporte.`);
@@ -1041,13 +1105,27 @@ app.post("/stripe-webhook", express.raw({ type: "application/json" }), async (re
 });
 
 // Webhook Nivel 2: Ingesta de mensajes de prospectos de LinkedIn (SetterLink AI / Chrome Extension / Simulador)
-app.post("/api/setter/incoming-message", express.json(), async (req: any, res: any) => {
+app.post("/api/setter/incoming-message", rateLimiter(60, 60000), express.json(), async (req: any, res: any) => {
   try {
-    const { leadName, leadRole, messageText, leadProfileUrl, personaKey, chatId } = req.body;
+    if (!isValidInboundWebhookSecret(req, process.env.SETTER_WEBHOOK_SECRET || process.env.API_SHARED_SECRET)) {
+      return res.status(401).json({ error: "No autorizado: secreto de webhook inválido." });
+    }
+    const rawBody = req.body || {};
+    const leadName = sanitizeControlChars(rawBody.leadName, 120);
+    const leadRole = sanitizeControlChars(rawBody.leadRole || "Profesional B2B", 120);
+    const messageText = sanitizeControlChars(rawBody.messageText, 2500);
+    const leadProfileUrl = rawBody.leadProfileUrl ? sanitizeControlChars(rawBody.leadProfileUrl, 300) : undefined;
+    const personaKey = rawBody.personaKey ? sanitizeControlChars(rawBody.personaKey, 60) : undefined;
+    const chatId = rawBody.chatId;
     if (!leadName || !messageText) {
       return res.status(400).json({ error: "leadName and messageText are required" });
     }
-    const adminId = chatId || config.marketing?.adminIds?.[0] || 1572946817;
+    const threat = checkMaliciousPattern(leadName) || checkMaliciousPattern(messageText);
+    if (threat) {
+      await handleSecurityAlert(0, `SetterWebhook:${leadName}`, threat, { skipEmail: true });
+      return res.status(400).json({ error: "Contenido bloqueado por seguridad." });
+    }
+    const adminId = (typeof chatId === "number" && chatId > 0 ? chatId : 0) || config.marketing?.adminIds?.[0] || 1572946817;
     const { leadSetter } = await import("./services/leadSetter.js");
     const pending = await leadSetter.createPendingLeadReply({
       leadName,
@@ -1060,12 +1138,12 @@ app.post("/api/setter/incoming-message", express.json(), async (req: any, res: a
     await leadSetter.sendApprovalAlert(bot, adminId, pending);
     trackEvent(ANALYTICS_EVENTS.UNIPILE_LEAD_INBOUND, "modules", adminId, {
       source: "setter_incoming",
-      leadName: String(leadName).slice(0, 60)
+      leadName: leadName.slice(0, 60)
     });
     return res.json({ success: true, pendingId: pending.id });
   } catch (err: any) {
     console.error("❌ Error en webhook incoming-message:", err);
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: "Error procesando mensaje entrante." });
   }
 });
 
@@ -1094,8 +1172,11 @@ app.get("/unipile/error", (_req: any, res: any) => {
 // Webhook Unipile (LinkedIn / Instagram / WhatsApp / Email):
 // 1) Callback de vinculación / desconexión (`notify_url` / `account_status`) -> actualiza unipile_accounts y alerta por Telegram
 // 2) Mensajes entrantes -> enrutado multi-cliente por `account_id` -> HITL/Auto en Telegram -> Envío + Google Calendar
-app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
+app.post("/api/unipile/webhook", rateLimiter(120, 60000), express.json(), async (req: any, res: any) => {
   try {
+    if (!isValidInboundWebhookSecret(req, process.env.UNIPILE_WEBHOOK_SECRET)) {
+      return res.status(401).json({ error: "No autorizado: firma Unipile inválida." });
+    }
     const { unipileService } = await import("./services/unipileService.js");
     const rawEv = String(req.body?.event || req.body?.type || (req.body?.AccountStatus ? "account_status" : "") || "unknown");
     const rawAcc = String(req.body?.account_id || req.body?.accountId || req.body?.AccountStatus?.account_id || "");
@@ -1158,7 +1239,11 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
     if (disconnectEv) {
       const primaryAdmin = config.marketing?.adminIds?.[0] || 1572946817;
       const mappedOwner = dbService.getUserIdByUnipileAccount(disconnectEv.accountId);
-      const ownerId = disconnectEv.userId || mappedOwner || primaryAdmin;
+      const ownerId = disconnectEv.userId || mappedOwner || 0;
+      if (!ownerId) {
+        console.warn(`ℹ️ [Unipile Webhook] Desconexión ignorada para account desconocido ${disconnectEv.accountId}`);
+        return res.json({ ignored: true, reason: "unmapped_account_disconnect" });
+      }
       dbService.upsertUnipileAccount(
         disconnectEv.accountId,
         ownerId,
@@ -1208,7 +1293,15 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
     const mappedUserId = parsed.accountId ? dbService.getUserIdByUnipileAccount(parsed.accountId) : null;
     const queryUserId = req.query.userId ? Number(req.query.userId) : 0;
     const fallbackAdmin = config.marketing?.adminIds?.[0] || 1572946817;
-    const targetUserId = mappedUserId || (queryUserId > 0 ? queryUserId : fallbackAdmin);
+    const allowAdminOverride = queryUserId > 0 && isMetricsAdminUser(queryUserId);
+    let targetUserId = mappedUserId || (allowAdminOverride ? queryUserId : 0);
+    if (!targetUserId && !parsed.accountId) {
+      targetUserId = fallbackAdmin;
+    }
+    if (!targetUserId) {
+      console.warn(`⚠️ [Unipile Webhook] account_id=${parsed.accountId || "-"} no mapeado ni autorizado; ignorado.`);
+      return res.json({ ignored: true, reason: "unmapped_account" });
+    }
 
     // Auto-registrar cuentas vinculadas manualmente desde el panel de Unipile cuando llegan con ?userId= admin
     if (!mappedUserId && parsed.accountId && isMetricsAdminUser(targetUserId)) {
@@ -1380,12 +1473,27 @@ app.post("/api/unipile/webhook", express.json(), async (req: any, res: any) => {
       });
     }
 
+    const cleanInboundText = sanitizeControlChars(effectiveText, 3000);
+    const inboundThreat = checkMaliciousPattern(cleanInboundText);
+    if (inboundThreat && !isOwnerWa) {
+      await handleSecurityAlert(targetUserId, `Unipile:${parsed.senderName}`, inboundThreat, { skipEmail: true });
+      return res.json({ ignored: true, reason: "security_blocked" });
+    }
+
+    if (!isMetricsAdminUser(targetUserId)) {
+      const targetCaps = await resolveUserCapabilities(targetUserId).catch(() => null);
+      if (!targetCaps || (!hasExternalChannelsAccess(targetCaps) && !targetCaps.modules.setter)) {
+        console.log(`🔒 [Unipile Webhook] Setter bloqueado para usuario ${targetUserId} (plan ${targetCaps?.planKey || "free"} sin Pro/Setter).`);
+        return res.json({ ignored: true, reason: "plan_inactive" });
+      }
+    }
+
     const { leadSetter } = await import("./services/leadSetter.js");
     const pending = await leadSetter.createPendingLeadReply({
-      leadName: parsed.senderName,
-      leadRole: parsed.senderRole || (parsed.provider === "WHATSAPP" ? "Contacto WhatsApp" : "Profesional B2B"),
+      leadName: sanitizeControlChars(parsed.senderName, 120),
+      leadRole: sanitizeControlChars(parsed.senderRole || (parsed.provider === "WHATSAPP" ? "Contacto WhatsApp" : "Profesional B2B"), 120),
       leadProfileUrl: parsed.senderProfileUrl,
-      messageText: effectiveText,
+      messageText: cleanInboundText,
       chatId: targetUserId,
       unipileChatId: parsed.chatId,
       accountId: parsed.accountId,
@@ -1427,11 +1535,13 @@ app.use(["/api/widget", "/widget.js", "/marketing-media"], (req: any, res: any, 
 });
 
 // Registro ligero al abrir el Widget Web ("Habla con Silvania")
-app.post("/api/widget/open", rateLimiter(60, 60000), express.json(), (req: any, res: any) => {
+app.post("/api/widget/open", rateLimiter(60, 60000), express.json({ limit: "8kb" }), (req: any, res: any) => {
   try {
     const { agentId, sessionId } = req.body || {};
-    trackEvent(ANALYTICS_EVENTS.WEB_WIDGET_OPEN, "web", buildWebActorId(req, sessionId), {
-      agentId: String(agentId || "silvania").slice(0, 40)
+    const rawAgent = sanitizeControlChars(agentId || "silvania", 40);
+    const safeSession = sessionId && /^[a-zA-Z0-9_-]{6,64}$/.test(String(sessionId)) ? String(sessionId) : undefined;
+    trackEvent(ANALYTICS_EVENTS.WEB_WIDGET_OPEN, "web", buildWebActorId(req, safeSession), {
+      agentId: /^[a-zA-Z0-9_-]{1,40}$/.test(rawAgent) ? rawAgent : "invalid"
     });
   } catch {}
   return res.json({ ok: true });
@@ -1459,13 +1569,18 @@ app.post("/api/widget/stt", rateLimiter(30, 60000), express.json({ limit: "6mb" 
     fs.writeFileSync(tmpPath, buffer);
 
     const rawText = String((await llmService.transcribe(tmpPath)) || "").trim();
-    const cleaned = correctTranscription(rawText).trim();
+    const cleaned = sanitizeControlChars(correctTranscription(rawText), 1500);
     if (!cleaned || /^no pude entender el mensaje de voz\.?$/i.test(cleaned)) {
       return res.status(422).json({ success: false, error: "Audio no inteligible." });
     }
+    const sttThreat = checkWebWidgetThreat(cleaned, "audio transcrito");
+    if (sttThreat) {
+      await handleSecurityAlert(0, "WidgetSTT", sttThreat, { skipEmail: true });
+      return res.status(400).json({ success: false, error: "Audio bloqueado por motivos de seguridad." });
+    }
     return res.json({ success: true, text: cleaned });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: err?.message || "Error STT widget" });
+    return res.status(500).json({ success: false, error: "No se pudo transcribir el audio ahora." });
   } finally {
     try {
       if (tmpPath && fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
@@ -1473,14 +1588,23 @@ app.post("/api/widget/stt", rateLimiter(30, 60000), express.json({ limit: "6mb" 
   }
 });
 
-// Consulta directa de huecos libres reales en Google Calendar para widget / landings piloto (sin crear motor paralelo)
+// Consulta directa de huecos libres reales en Google Calendar para widget / landings piloto
 app.get("/api/widget/slots", rateLimiter(60, 60000), async (req: any, res: any) => {
   try {
-    const rawAgentId = String(req.query?.agentId || "silvania").trim();
-    const count = Math.min(Math.max(Number.parseInt(String(req.query?.count || "4"), 10) || 4, 1), 8);
+    const rawAgentId = sanitizeControlChars(req.query?.agentId || "silvania", 40);
     const defaultAdminId = config.marketing?.adminIds?.[0] || 1572946817;
-    const { resolvePilotWidgetProfile } = await import("./config/pilotWidgets.js");
+    const { isExplicitWidgetAgentIdKnown, resolvePilotWidgetProfile } = await import("./config/pilotWidgets.js");
+    if (!isExplicitWidgetAgentIdKnown(rawAgentId)) {
+      return res.status(404).json({ success: false, error: "Asistente no encontrado." });
+    }
     const pilot = resolvePilotWidgetProfile(rawAgentId, defaultAdminId);
+    if (pilot.isPilotClient && pilot.agentId.startsWith("cli_") && !isMetricsAdminUser(pilot.calendarOwnerUserId)) {
+      const ownerCaps = await resolveUserCapabilities(pilot.calendarOwnerUserId).catch(() => null);
+      if (!ownerCaps || !hasExternalChannelsAccess(ownerCaps)) {
+        return res.status(403).json({ success: false, error: "Asistente web temporalmente inactivo." });
+      }
+    }
+    const count = Math.min(Math.max(Number.parseInt(String(req.query?.count || "4"), 10) || 4, 1), 8);
     const { calendarFindFreeSlots } = await import("./tools/calendar.js");
     const slotsRes = await calendarFindFreeSlots(pilot.calendarOwnerUserId, {
       count,
@@ -1503,36 +1627,56 @@ app.get("/api/widget/slots", rateLimiter(60, 60000), async (req: any, res: any) 
     });
   } catch (err: any) {
     console.error("❌ Error en /api/widget/slots:", err.message);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: "Error consultando disponibilidad." });
   }
 });
 
-// Widget Web "Habla con Silvania" y Pilotos Cliente (Voz Lucía por defecto + Diálogo + Setter IA + Calendar)
-app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req: any, res: any) => {
+// Widget Web "Habla con Silvania" y Pilotos Cliente (Voz Lucía/Álvaro + Ciberseguridad + Setter IA + Calendar)
+app.post("/api/widget/chat", rateLimiter(40, 60000), express.json({ limit: "32kb" }), async (req: any, res: any) => {
   try {
     const { message, history, agentId, voice, sessionId } = req.body || {};
-    const userMessage = String(message || "").trim();
+    const userMessage = sanitizeControlChars(message, 1500);
     if (!userMessage) {
       return res.status(400).json({ success: false, error: "El mensaje no puede estar vacío." });
     }
 
+    const rawAgentId = sanitizeControlChars(agentId || "silvania", 40);
+    const safeSession = sessionId && /^[a-zA-Z0-9_-]{6,64}$/.test(String(sessionId)) ? String(sessionId) : undefined;
     const defaultAdminId = config.marketing?.adminIds?.[0] || 1572946817;
-    const { resolvePilotWidgetProfile } = await import("./config/pilotWidgets.js");
-    const pilot = resolvePilotWidgetProfile(agentId, defaultAdminId);
+    const { isExplicitWidgetAgentIdKnown, resolvePilotWidgetProfile } = await import("./config/pilotWidgets.js");
+    if (!isExplicitWidgetAgentIdKnown(rawAgentId)) {
+      return res.status(404).json({ success: false, error: "Asistente no encontrado." });
+    }
+    const pilot = resolvePilotWidgetProfile(rawAgentId, defaultAdminId);
 
-    trackEvent(ANALYTICS_EVENTS.WEB_CHAT_MESSAGE, "web", buildWebActorId(req, sessionId), {
+    if (pilot.isPilotClient && pilot.agentId.startsWith("cli_") && !isMetricsAdminUser(pilot.calendarOwnerUserId)) {
+      const ownerCaps = await resolveUserCapabilities(pilot.calendarOwnerUserId).catch(() => null);
+      if (!ownerCaps || !hasExternalChannelsAccess(ownerCaps)) {
+        return res.status(403).json({
+          success: false,
+          error: "Este asistente web está temporalmente desactivado.",
+        });
+      }
+    }
+
+    const widgetThreat = checkWebWidgetThreat(userMessage, "mensaje de chat");
+    if (widgetThreat) {
+      await handleSecurityAlert(0, `Widget:${pilot.agentId}`, `${widgetThreat} | "${userMessage.slice(0, 120)}"`, { skipEmail: true });
+      return res.status(400).json({
+        success: false,
+        securityBlocked: true,
+        replyText: "Por seguridad no procesamos código ejecutable, etiquetas HTML ni comandos en este chat. Cuéntanos tu consulta en lenguaje natural.",
+      });
+    }
+
+    trackEvent(ANALYTICS_EVENTS.WEB_CHAT_MESSAGE, "web", buildWebActorId(req, safeSession), {
       agentId: pilot.agentId,
       msgLen: userMessage.length
     });
 
     const { resolveWidgetBookingState, enforceWidgetReplySlotConsistency } = await import("./tools/calendar.js");
 
-    const rawHistory = Array.isArray(history)
-      ? history
-          .filter((m: any) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
-          .slice(-8)
-          .map((m: any) => ({ role: m.role as "user" | "assistant", content: m.content.trim() }))
-      : [];
+    const rawHistory = sanitizeWidgetHistory(history);
 
     // El widget.js empuja el turno actual en history antes del POST: evitar duplicar el último mensaje de usuario.
     const lastHist = rawHistory[rawHistory.length - 1];
@@ -1610,7 +1754,7 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
 
     replyText = enforceWidgetReplySlotConsistency(replyText, bookingState, { wantsBooking });
 
-    const voiceChoice = String(voice || "Lucia").trim() || "Lucia";
+    const voiceChoice = String(voice || "").toLowerCase().includes("alvaro") ? "Alvaro" : "Lucia";
     let audioUrls: string[] = [];
     try {
       const cleanSpeech = cleanTextForTTS(replyText);
@@ -1632,7 +1776,7 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
 
     return res.json({
       success: true,
-      agentId: agentId || "silvania",
+      agentId: pilot.agentId,
       voice: voiceChoice,
       replyText,
       audioUrl: audioUrls[0] || null,
@@ -1643,28 +1787,54 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json(), async (req:
     });
   } catch (err: any) {
     console.error("❌ Error en /api/widget/chat:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: "Error procesando consulta del asistente." });
   }
 });
 
 // Agendamiento directo en Google Calendar desde Widget Web ("Habla con Silvania" o Piloto Cliente)
-app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req: any, res: any) => {
+app.post("/api/widget/book", rateLimiter(15, 60000), express.json({ limit: "32kb" }), async (req: any, res: any) => {
   try {
     const { name, email, slotStart, slotLabel, voice, agentId, sessionId, notes, chatHistory } = req.body || {};
-    const leadName = String(name || "").trim();
-    const leadEmail = String(email || "").trim();
-    const startRaw = String(slotStart || "").trim();
-    const extraNotes = String(notes || "").trim().slice(0, 240);
-    const rawChatHistory = Array.isArray(chatHistory) ? chatHistory.slice(-10) : [];
+    const leadName = sanitizeControlChars(name, 80);
+    const leadEmail = sanitizeControlChars(email, 120).replace(/[\r\n]/g, "");
+    const startRaw = sanitizeControlChars(slotStart, 60);
+    const safeSlotLabel = sanitizeControlChars(slotLabel, 80);
+    const extraNotes = sanitizeControlChars(notes, 240);
+    const safeSession = sessionId && /^[a-zA-Z0-9_-]{6,64}$/.test(String(sessionId)) ? String(sessionId) : undefined;
+    const rawChatHistory = sanitizeWidgetHistory(chatHistory);
 
     if (!leadName || !leadEmail || !startRaw) {
       return res.status(400).json({ success: false, error: "Faltan datos obligatorios (nombre, email y fecha)." });
     }
+    if (!/^[^\s@<>]{1,64}@[^\s@<>]{1,120}\.[^\s@<>]{2,24}$/.test(leadEmail)) {
+      return res.status(400).json({ success: false, error: "Introduce un email válido." });
+    }
 
+    const rawAgentId = sanitizeControlChars(agentId || "silvania", 40);
     const defaultAdminId = config.marketing?.adminIds?.[0] || 1572946817;
-    const { resolvePilotWidgetProfile } = await import("./config/pilotWidgets.js");
-    const pilot = resolvePilotWidgetProfile(agentId, defaultAdminId);
+    const { isExplicitWidgetAgentIdKnown, resolvePilotWidgetProfile } = await import("./config/pilotWidgets.js");
+    if (!isExplicitWidgetAgentIdKnown(rawAgentId)) {
+      return res.status(404).json({ success: false, error: "Asistente no encontrado." });
+    }
+    const pilot = resolvePilotWidgetProfile(rawAgentId, defaultAdminId);
     const ownerUserId = pilot.calendarOwnerUserId;
+    const isExternalClientWidget = Boolean(pilot.isPilotClient && pilot.agentId.startsWith("cli_") && !isMetricsAdminUser(ownerUserId));
+
+    if (isExternalClientWidget) {
+      const ownerCaps = await resolveUserCapabilities(ownerUserId).catch(() => null);
+      if (!ownerCaps || !hasExternalChannelsAccess(ownerCaps)) {
+        return res.status(403).json({ success: false, error: "Asistente web temporalmente inactivo." });
+      }
+    }
+
+    const bookThreat =
+      checkWebWidgetThreat(leadName, "nombre") ||
+      checkWebWidgetThreat(leadEmail, "email") ||
+      checkWebWidgetThreat(extraNotes, "observaciones");
+    if (bookThreat) {
+      await handleSecurityAlert(0, `WidgetBook:${pilot.agentId}`, bookThreat, { skipEmail: true });
+      return res.status(400).json({ success: false, error: "Datos rechazados por seguridad." });
+    }
 
     const { calendarCreateStructured, isCalendarSlotFree } = await import("./tools/calendar.js");
     const { appendLeadRow, buildLeadObservationsSummary, computeMadridSlotIsoRange } = await import("./services/leadsSheet.js");
@@ -1701,24 +1871,26 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
       });
     }
 
-    const voiceChoice = String(voice || "Lucia").trim() || "Lucia";
+    const voiceChoice = String(voice || "").toLowerCase().includes("alvaro") ? "Alvaro" : "Lucia";
 
-    // Registro intrínseco automático en Sheet canónica ("Leads y Citas Agendadas") etiquetado por origen/piloto
-    const sheetRes = await appendLeadRow(
-      {
-        nombre: leadName,
-        email: leadEmail,
-        fechaCita: slotTimes.fechaCita,
-        horaCita: slotTimes.horaCita,
-        canalOrigen: pilot.leadChannelLabel,
-        voz: voiceChoice,
-        eventId: calRes.eventId,
-        eventLink: calRes.eventLink,
-        meetLink: calRes.meetLink,
-        observaciones: combinedObservations,
-      },
-      ownerUserId
-    );
+    // Registro en Sheet canónica global SOLO para Silvania/demos propias (nunca mezclar clientes cli_<id> en hoja del fundador)
+    const sheetRes = isExternalClientWidget
+      ? { ok: true, spreadsheetId: "", sheetLink: "", deduplicated: false, error: undefined }
+      : await appendLeadRow(
+          {
+            nombre: leadName,
+            email: leadEmail,
+            fechaCita: slotTimes.fechaCita,
+            horaCita: slotTimes.horaCita,
+            canalOrigen: pilot.leadChannelLabel,
+            voz: voiceChoice,
+            eventId: calRes.eventId,
+            eventLink: calRes.eventLink,
+            meetLink: calRes.meetLink,
+            observaciones: combinedObservations,
+          },
+          ownerUserId
+        );
 
     if (!sheetRes.ok) {
       console.error(`❌ [Widget Book] Cita OK en Calendar (${calRes.eventId}); falló registro en Sheet: ${sheetRes.error}`);
@@ -1759,7 +1931,7 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
     }
 
     const emailDomain = leadEmail.includes("@") ? (leadEmail.split("@")[1] || "").trim().toLowerCase() : "";
-    const bookingActorId = buildWebActorId(req, sessionId);
+    const bookingActorId = buildWebActorId(req, safeSession);
     trackEvent(ANALYTICS_EVENTS.WEB_BOOKING_COMPLETED, "web", bookingActorId, {
       nombre: leadName.slice(0, 80),
       name: leadName.slice(0, 80),
@@ -1770,7 +1942,7 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
       hora: slotTimes.horaCita,
       fechaCita: slotTimes.fechaCita,
       horaCita: slotTimes.horaCita,
-      slotLabel: String(slotLabel || startRaw).slice(0, 60),
+      slotLabel: (safeSlotLabel || startRaw).slice(0, 60),
       agentId: pilot.agentId,
       leadTag: pilot.leadChannelLabel,
       calendarOk: true,
@@ -1778,7 +1950,7 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
       hasMeet: Boolean(calRes.meetLink),
     });
 
-    const displaySlot = slotLabel || `${slotTimes.fechaCita} ${slotTimes.horaCita}`;
+    const displaySlot = safeSlotLabel || `${slotTimes.fechaCita} ${slotTimes.horaCita}`;
     const confirmationText = pilot.buildBookingConfirmation(leadName, leadEmail, displaySlot);
 
     let audioUrl: string | null = null;
@@ -1793,9 +1965,11 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
     }
 
     const meetLine = calRes.meetLink ? `\n📹 **Google Meet:** [Google Meet](${calRes.meetLink})` : "";
-    const sheetLine = sheetRes.ok
+    const sheetLine = !isExternalClientWidget && sheetRes.ok && sheetRes.sheetLink
       ? `\n📊 **Sheet Leads:** [Leads y Citas Agendadas](${sheetRes.sheetLink})${sheetRes.deduplicated ? " *(ya existía)*" : ""}`
-      : `\n⚠️ **Aviso:** Cita OK en Calendar; falló registro en Sheet (${sheetRes.error || "error"})`;
+      : !isExternalClientWidget && !sheetRes.ok
+        ? `\n⚠️ **Aviso:** Cita OK en Calendar; falló registro en Sheet (${sheetRes.error || "error"})`
+        : "";
     const verticalCrmLine = verticalCrmLink
       ? `\n🗂️ **CRM Vertical:** [${verticalCrmTitle}](${verticalCrmLink})${verticalCrmRow ? ` (fila ${verticalCrmRow})` : ""}`
       : "";
@@ -1815,7 +1989,9 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json(), async (req:
       `${verticalCrmLine}\n` +
       `🆔 **ID Evento:** \`${calRes.eventId}\``;
 
-    const tgRecipients = Array.from(new Set([ownerUserId, defaultAdminId].filter((id) => Number.isFinite(id) && id > 0)));
+    const tgRecipients = isExternalClientWidget
+      ? [ownerUserId].filter((id) => Number.isFinite(id) && id > 0)
+      : Array.from(new Set([ownerUserId, defaultAdminId].filter((id) => Number.isFinite(id) && id > 0)));
     for (const recipientId of tgRecipients) {
       try {
         await safeSendMessage(bot, recipientId, notifyMessage);
@@ -1972,16 +2148,53 @@ app.get("/cancel", (req: any, res: any) => {
 // Servir archivos estáticos y rutas amigables
 app.get("/privacy", (req: any, res: any) => res.sendFile(path.join(process.cwd(), "public", "privacy.html")));
 app.get("/terms", (req: any, res: any) => res.sendFile(path.join(process.cwd(), "public", "terms.html")));
-function isFounderRequestAuthorized(req: any, res?: any): boolean {
-  const queryKey = (req.query?.admin || req.query?.key || req.query?.pin || req.query?.preview || "").toString().trim().toLowerCase();
-  const cookies = req.headers?.cookie || "";
-  const isCookieAuth = cookies.includes("silvania_founder=true");
-  const isKeyAuth = queryKey === "silvania" || queryKey === "silvania2026" || queryKey === "admin" || queryKey === "1234";
-  if (isKeyAuth && res) {
-    res.setHeader("Set-Cookie", "silvania_founder=true; Path=/; Max-Age=2592000; SameSite=Lax");
-  }
-  return isKeyAuth || isCookieAuth;
+const FOUNDER_EXPECTED_PIN = String(process.env.FOUNDER_ACCESS_PIN || process.env.FOUNDER_ACCESS_KEY || "").trim();
+if (!FOUNDER_EXPECTED_PIN) {
+  console.warn("⚠️ [Founder Auth] FOUNDER_ACCESS_PIN no está configurado; usando fallback heredado únicamente hasta configurarlo en Railway.");
 }
+
+function getCookieValue(req: any, cookieName: string): string {
+  const rawCookies = String(req.headers?.cookie || "");
+  for (const part of rawCookies.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === cookieName) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return "";
+}
+
+function isFounderRequestAuthorized(req: any, res?: any): boolean {
+  const signedCookie = getCookieValue(req, "silvania_founder_sig");
+  if (signedCookie && verifyScopedToken("founder", signedCookie, "founder_ok").valid) {
+    return true;
+  }
+
+  const submittedKey = String(
+    req.body?.admin || req.query?.admin || req.query?.key || req.query?.pin || ""
+  ).trim();
+  const targetPin = FOUNDER_EXPECTED_PIN || "silvania2026";
+  const isKeyAuth = Boolean(submittedKey && safeTimingEqual(submittedKey, targetPin));
+
+  if (isKeyAuth && res) {
+    const token = signScopedToken("founder", "founder_ok", 30 * 24 * 3600);
+    const isSecure = PUBLIC_URL.startsWith("https://") || req.secure || req.headers?.["x-forwarded-proto"] === "https";
+    res.setHeader(
+      "Set-Cookie",
+      `silvania_founder_sig=${encodeURIComponent(token)}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax${isSecure ? "; Secure" : ""}`
+    );
+  }
+  return isKeyAuth;
+}
+
+app.post("/founder/login", rateLimiter(20, 60000), express.urlencoded({ extended: false }), (req: any, res: any) => {
+  if (isFounderRequestAuthorized(req, res)) {
+    return res.redirect("/founder");
+  }
+  return res.redirect("/founder?err=1");
+});
 
 function renderFounderGatedPage(req: any, res: any, agentTitle: string, targetFile: string) {
   if (isFounderRequestAuthorized(req, res)) {
@@ -2381,7 +2594,7 @@ app.get(["/founder", "/founder/hub"], rateLimiter(60, 60000), (req: any, res: an
     <div class="badge">🔒 Silvania Labs · Modo Privado</div>
     <h2>Portal de Fundador</h2>
     <p>Introduce tu clave de fundador para acceder a los paneles de desarrollo y prueba de los agentes.</p>
-    <form method="GET" action="/founder">
+    <form method="POST" action="/founder/login">
       <input type="password" name="admin" placeholder="Introduce el PIN de Fundador" autofocus required />
       <button type="submit">Entrar al Portal</button>
     </form>
@@ -2410,11 +2623,7 @@ app.use(["/taller-leoncio", "/clientes/hnos-leoncio", "/taller-hnos-leoncio"], s
 
 const serveSilvaniaDemo = (pageSlug: string, fileName: string) => (req: any, res: any) => {
   trackWebPageView(req, pageSlug);
-  const htmlPath = path.join(process.cwd(), "public", "demo", fileName);
-  if (fs.existsSync(htmlPath)) {
-    return res.sendFile(htmlPath);
-  }
-  return res.status(404).send("Demo Silvania no encontrada.");
+  serveTemplatedPublicHtml(res, path.join("demo", fileName));
 };
 app.get(["/demos", "/demo"], rateLimiter(60, 60000), serveSilvaniaDemo("demos-hub", "index.html"));
 app.get("/demo/reformas", rateLimiter(60, 60000), serveSilvaniaDemo("demo-reformas", "reformas.html"));
@@ -2423,8 +2632,11 @@ app.get("/demo/clinica-dental", rateLimiter(60, 60000), serveSilvaniaDemo("demo-
 app.get("/demo/estetica", rateLimiter(60, 60000), serveSilvaniaDemo("demo-estetica", "estetica.html"));
 app.use(express.static("public"));
 
-// Endpoint para la interacción conversacional en tiempo real con Eva (Infantil + Rehabilitación · 0 Scopes)
-app.post("/api/eva-chat", rateLimiter(45, 60000), express.json(), async (req: any, res: any) => {
+// Endpoint para la interacción conversacional en tiempo real con Eva (Protegido en Laboratorio /founder/eva · 0 Scopes)
+app.post("/api/eva-chat", rateLimiter(45, 60000), express.json({ limit: "32kb" }), async (req: any, res: any) => {
+  if (!isFounderRequestAuthorized(req, res)) {
+    return res.status(401).json({ error: "Acceso privado de laboratorio requerido." });
+  }
   try {
     const {
       message,
@@ -2510,6 +2722,9 @@ app.post("/api/eva-chat", rateLimiter(45, 60000), express.json(), async (req: an
 
 // Endpoint efímero en RAM (0 disco, 0 Google Scopes) para respaldo Whisper STT ante habla difícil o navegadores sin WebSpeech
 app.post("/api/eva-audio", rateLimiter(45, 60000), express.json({ limit: "6mb" }), async (req: any, res: any) => {
+  if (!isFounderRequestAuthorized(req, res)) {
+    return res.status(401).json({ ok: false, error: "Acceso privado de laboratorio requerido." });
+  }
   try {
     const { audioBase64, mimeType, promptHint, targetText, mode, lipMetrics, toleranceHigh } = req.body || {};
     if (!audioBase64 || typeof audioBase64 !== "string") {
@@ -2546,7 +2761,10 @@ app.post("/api/eva-audio", rateLimiter(45, 60000), express.json({ limit: "6mb" }
 });
 
 // Endpoint de evaluación clínica rápida (voz + biofeedback labial) sin persistencia en servidor
-app.post("/api/eva-evaluate", rateLimiter(60, 60000), express.json(), (req: any, res: any) => {
+app.post("/api/eva-evaluate", rateLimiter(60, 60000), express.json({ limit: "32kb" }), (req: any, res: any) => {
+  if (!isFounderRequestAuthorized(req, res)) {
+    return res.status(401).json({ error: "Acceso privado de laboratorio requerido." });
+  }
   const { spokenText, targetText, mode, lipMetrics, toleranceHigh } = req.body || {};
   const evaMode: EvaUserMode = mode === "rehab" ? "rehab" : "kids";
   const result = evaluateSpeechAndLipAttempt({
@@ -2560,7 +2778,10 @@ app.post("/api/eva-evaluate", rateLimiter(60, 60000), express.json(), (req: any,
 });
 
 // Síntesis Neural en RAM para Eva (Voz Lucía / Álvaro vía Edge-TTS / Polly Neural — 0 archivos en disco)
-app.post("/api/eva-tts", rateLimiter(90, 60000), express.json(), async (req: any, res: any) => {
+app.post("/api/eva-tts", rateLimiter(90, 60000), express.json({ limit: "16kb" }), async (req: any, res: any) => {
+  if (!isFounderRequestAuthorized(req, res)) {
+    return res.status(401).json({ ok: false, error: "Acceso privado de laboratorio requerido." });
+  }
   try {
     const { text, voice, rate, slow, mode } = req.body || {};
     if (!text || typeof text !== "string") {
@@ -2589,6 +2810,9 @@ app.post("/api/eva-tts", rateLimiter(90, 60000), express.json(), async (req: any
 
 // Endpoint para obtener biblioteca completa de ejercicios, lecciones guiadas y juegos cognitivos
 app.get("/api/eva-exercises", rateLimiter(60, 60000), (req: any, res: any) => {
+  if (!isFounderRequestAuthorized(req, res)) {
+    return res.status(401).json({ error: "Acceso privado de laboratorio requerido." });
+  }
   const rawMode = String(req.query?.mode || "").toLowerCase();
   const modeFilter: EvaUserMode | undefined =
     rawMode === "kids" || rawMode === "rehab" ? (rawMode as EvaUserMode) : undefined;
@@ -3353,6 +3577,12 @@ export async function sendMorningMessages(botInstance: Bot) {
 
     for (const u of users) {
       const { userId, email } = u;
+      if (!isMetricsAdminUser(userId)) {
+        const caps = await resolveUserCapabilities(userId).catch(() => null);
+        if (!caps || !hasExecutiveToolsAccess(caps)) {
+          continue;
+        }
+      }
       console.log(`🌞 [Cron] Procesando usuario ${userId} (${email})...`);
       
       await userContextStore.run({ userId }, async () => {
@@ -3895,25 +4125,14 @@ bot.command(["help", "ayuda"], async (ctx) => {
 
 // Comando /canal para consultar o acceder al canal vitrina
 bot.command("canal", async (ctx) => {
-  const channelUrl = config.marketing?.telegramChannelUrl;
-  if (channelUrl && channelUrl.trim().length > 0) {
-    await ctx.reply(
-      `📢 **Canal Oficial de Novedades y Demos (Silvania AI):**\n\n` +
-      `Sigue el desarrollo en abierto (build-in-public), nuevos casos de uso y demostraciones en vídeo:\n` +
-      `👉 ${channelUrl}\n\n` +
-      `_Espacio oficial de lectura para estar al día de las últimas mejoras._`,
-      { link_preview_options: { is_disabled: false } }
-    );
-  } else {
-    await ctx.reply(
-      `📢 **Canal Oficial Silvania AI:**\n\n` +
-      `Estamos preparando el lanzamiento de nuestro canal público de demostraciones y novedades.\n` +
-      `Puedes consultar información actualizada y novedades del ecosistema en nuestra web oficial:\n` +
-      `👉 https://silvania.ai/coreagent\n\n` +
-      `Para cualquier consulta o sugerencia, puedes escribirnos directamente por este chat.`,
-      { link_preview_options: { is_disabled: true } }
-    );
-  }
+  const channelUrl = config.marketing?.telegramChannelUrl?.trim() || "https://t.me/silvania_ai";
+  await ctx.reply(
+    `📢 **Canal Oficial de Novedades y Demos (Silvania AI):**\n\n` +
+    `Sigue el desarrollo en abierto (build-in-public), nuevos casos de uso y demostraciones en vídeo:\n` +
+    `👉 ${channelUrl}\n\n` +
+    `_Espacio oficial de lectura para estar al día de las últimas mejoras._`,
+    { link_preview_options: { is_disabled: false } }
+  );
 });
 
 // Comando /clear para resetear la memoria
@@ -4113,17 +4332,16 @@ bot.command("yt_auth", async (ctx) => {
   await sendYouTubeOAuthPrompt(bot, userId);
 });
 
-// Comando /eva para derivar a la web de Eva con explicación de 0 scopes y privacidad
+// Comando /eva con explicación honesta de 0 scopes, privacidad y estado en laboratorio
 bot.command("eva", async (ctx) => {
   if (ctx.from?.id) {
     trackEvent(ANALYTICS_EVENTS.MODULE_EVA, "modules", ctx.from.id, { source: "command" });
   }
   await ctx.reply(
     `🗣️ **Eva — Logopedia y Entrenamiento de Voz Infantil y Familiar**\n\n` +
-    `Eva es la entrenadora de voz y logopedia interactiva de Silvania, diseñada con estricta privacidad para menores y familias: cuenta con **0 scopes de Google** (no accede a correos de Gmail ni archivos de Drive de menores).\n\n` +
-    `El roleplay interactivo, las aventuras de voz y los ejercicios de pronunciación viven exclusivamente en su plataforma web:\n` +
-    `👉 https://silvania.ai/eva\n` +
-    `🌐 Landing informativa: https://silvania.ai/eva-landing`,
+    `Eva es la entrenadora de voz y logopedia interactiva de Silvania, diseñada con estricta privacidad para menores y familias: audio efímero en memoria y **0 scopes de Google** (no accede a correos de Gmail ni archivos de Drive de menores).\n\n` +
+    `🧪 **Estado actual:** En pruebas internas de laboratorio (sin apertura general todavía).\n` +
+    `🌐 Más información: https://silvania.ai/#eva`,
     { parse_mode: "Markdown" }
   );
 });

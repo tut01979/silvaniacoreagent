@@ -3,7 +3,65 @@ import path from "path";
 import crypto from "crypto";
 import { config } from "../config/config.js";
 
-const STATE_SECRET = process.env.TELEGRAM_TOKEN || "silvaniacoreagent_secret_state";
+let _ephemeralStateSecret: string | null = null;
+
+/**
+ * Obtiene el secreto HMAC para tokens CSRF/OAuth y sesiones internas sin depender
+ * de literales públicos hardcodeados en código fuente.
+ */
+export function getOAuthStateSecret(): string {
+  const configured =
+    process.env.OAUTH_STATE_SECRET?.trim() ||
+    process.env.TELEGRAM_BOT_TOKEN?.trim() ||
+    process.env.TELEGRAM_TOKEN?.trim() ||
+    config.telegram.token?.trim();
+  if (configured) return configured;
+
+  if (!_ephemeralStateSecret) {
+    _ephemeralStateSecret = crypto.randomBytes(32).toString("hex");
+    console.warn("⚠️ [Auth] OAUTH_STATE_SECRET y TELEGRAM_BOT_TOKEN vacíos; usando secreto efímero en memoria.");
+  }
+  return _ephemeralStateSecret;
+}
+
+export function safeTimingEqual(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export function getGoogleOAuthRedirectUri(): string {
+  const publicUrlRaw = process.env.PUBLIC_URL || (process.env.RAILWAY_STATIC_URL ? `https://${process.env.RAILWAY_STATIC_URL}` : "");
+  const cleanPublic = publicUrlRaw.endsWith("/") ? publicUrlRaw.slice(0, -1) : publicUrlRaw;
+  const port = process.env.PORT || 3000;
+  return cleanPublic
+    ? `${cleanPublic}/auth/google/callback`
+    : `http://localhost:${port}/auth/google/callback`;
+}
+
+export function signScopedToken(scope: string, payload: string, ttlSeconds?: number): string {
+  const exp = ttlSeconds && ttlSeconds > 0 ? Math.floor(Date.now() / 1000) + ttlSeconds : 0;
+  const body = `${scope}:${payload}:${exp}`;
+  const sig = crypto.createHmac("sha256", getOAuthStateSecret()).update(body).digest("hex").slice(0, 32);
+  return `${payload}.${exp}.${sig}`;
+}
+
+export function verifyScopedToken(scope: string, token: string, expectedPayload?: string): { valid: boolean; payload?: string } {
+  if (!token || typeof token !== "string") return { valid: false };
+  const parts = token.split(".");
+  if (parts.length !== 3) return { valid: false };
+  const [payload, expStr, sig] = parts;
+  if (expectedPayload !== undefined && payload !== expectedPayload) return { valid: false };
+  const exp = Number.parseInt(expStr, 10);
+  if (!Number.isFinite(exp)) return { valid: false };
+  if (exp > 0 && Math.floor(Date.now() / 1000) > exp) return { valid: false };
+  const body = `${scope}:${payload}:${exp}`;
+  const expectedSig = crypto.createHmac("sha256", getOAuthStateSecret()).update(body).digest("hex").slice(0, 32);
+  if (!safeTimingEqual(sig, expectedSig)) return { valid: false };
+  return { valid: true, payload };
+}
 
 /**
  * Verifica si el usuario es miembro de la lista blanca de beta y si existen credenciales beta.
@@ -20,7 +78,7 @@ export function isBetaUser(userId?: number): boolean {
  * Genera el estado firmado seguro para proteger el callback OAuth contra ataques CSRF.
  */
 export function generateSecureState(userId: number): string {
-  const hash = crypto.createHmac("sha256", STATE_SECRET).update(userId.toString()).digest("hex");
+  const hash = crypto.createHmac("sha256", getOAuthStateSecret()).update(userId.toString()).digest("hex");
   return `${userId}:${hash}`;
 }
 
@@ -31,11 +89,11 @@ export function verifySecureState(state: string): number | null {
   if (!state) return null;
   const parts = state.split(":");
   if (parts.length !== 2) return null;
-  const userId = parseInt(parts[0]);
+  const userId = parseInt(parts[0], 10);
   const hash = parts[1];
   if (isNaN(userId)) return null;
-  const expectedHash = crypto.createHmac("sha256", STATE_SECRET).update(userId.toString()).digest("hex");
-  if (hash !== expectedHash) return null;
+  const expectedHash = crypto.createHmac("sha256", getOAuthStateSecret()).update(userId.toString()).digest("hex");
+  if (!safeTimingEqual(hash, expectedHash)) return null;
   return userId;
 }
 
@@ -100,13 +158,7 @@ export function getAuthUrl(userId: number): string | null {
   if (!creds) return null;
 
   const clientId = creds.client_id;
-  const publicUrlRaw = process.env.PUBLIC_URL || (process.env.RAILWAY_STATIC_URL ? `https://${process.env.RAILWAY_STATIC_URL}` : "");
-  const PUBLIC_URL = publicUrlRaw.endsWith("/") ? publicUrlRaw.slice(0, -1) : publicUrlRaw;
-  const PORT = process.env.PORT || 3000;
-
-  const redirectUri = PUBLIC_URL 
-    ? `${PUBLIC_URL}/auth/google/callback` 
-    : `http://localhost:${PORT}/auth/google/callback`;
+  const redirectUri = getGoogleOAuthRedirectUri();
 
   const secureState = generateSecureState(userId);
 
@@ -124,7 +176,7 @@ export type YouTubeClientMode = "prod" | "youtube" | "beta";
 
 export function generateYouTubeState(userId: number, mode: YouTubeClientMode = "prod"): string {
   const prefix = mode === "beta" ? "ytb" : mode === "youtube" ? "yt" : "ytp";
-  const hash = crypto.createHmac("sha256", STATE_SECRET).update(`${prefix}:${userId}`).digest("hex");
+  const hash = crypto.createHmac("sha256", getOAuthStateSecret()).update(`${prefix}:${userId}`).digest("hex");
   return `${prefix}:${userId}:${hash}`;
 }
 
@@ -136,8 +188,8 @@ export function verifyYouTubeState(state: string): { userId: number; mode: YouTu
   if (prefix !== "yt" && prefix !== "ytb" && prefix !== "ytp") return null;
   const userId = parseInt(userIdStr, 10);
   if (isNaN(userId)) return null;
-  const expectedHash = crypto.createHmac("sha256", STATE_SECRET).update(`${prefix}:${userId}`).digest("hex");
-  if (hash !== expectedHash) return null;
+  const expectedHash = crypto.createHmac("sha256", getOAuthStateSecret()).update(`${prefix}:${userId}`).digest("hex");
+  if (!safeTimingEqual(hash, expectedHash)) return null;
   const mode: YouTubeClientMode = prefix === "ytb" ? "beta" : prefix === "yt" ? "youtube" : "prod";
   return { userId, mode };
 }
@@ -163,12 +215,7 @@ export function getYouTubeOAuthCredentials(mode: YouTubeClientMode = "prod"): {
   }
   if (!client_id || !client_secret) return null;
 
-  const publicUrlRaw = process.env.PUBLIC_URL || (process.env.RAILWAY_STATIC_URL ? `https://${process.env.RAILWAY_STATIC_URL}` : "");
-  const PUBLIC_URL = publicUrlRaw.endsWith("/") ? publicUrlRaw.slice(0, -1) : publicUrlRaw;
-  const PORT = process.env.PORT || 3000;
-  const redirect_uri = PUBLIC_URL
-    ? `${PUBLIC_URL}/auth/google/callback`
-    : `http://localhost:${PORT}/auth/google/callback`;
+  const redirect_uri = getGoogleOAuthRedirectUri();
 
   const scopes = [
     "https://www.googleapis.com/auth/youtube.upload",

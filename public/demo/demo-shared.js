@@ -44,7 +44,17 @@
   if (slotsGrid) {
     fetch("/api/widget/slots?agentId=" + encodeURIComponent(agentId) + "&count=4")
       .then(function (r) { return r.json(); })
-      .then(function (d) { renderSlots(d && d.success ? d.slots : []); })
+      .then(function (d) {
+        renderSlots(d && d.success ? d.slots : []);
+        if (d && d.success && slotsGrid.parentNode) {
+          var badge = document.createElement("div");
+          badge.style.cssText = "font-size:0.78rem;margin:0.45rem 0 0.25rem 0;color:" + (d.verifiedWithCalendar ? "#34d399" : "#94a3b8") + ";";
+          badge.textContent = d.verifiedWithCalendar
+            ? "✅ Disponibilidad verificada en Google Calendar en tiempo real"
+            : "🕒 Horarios orientativos de demostración";
+          slotsGrid.parentNode.insertBefore(badge, slotsGrid.nextSibling);
+        }
+      })
       .catch(function () { renderSlots([]); });
   }
 

@@ -115,9 +115,9 @@ const SILVANIA_DEMO_PRESETS: Record<string, SectorDemoPreset> = {
     servicesList:
       "diagnóstico facial personalizado, hidratación y rejuvenecimiento sin cirugía, depilación láser médica, tratamientos corporales reafirmantes y asesoramiento dermoestético",
     initialGreeting:
-      "¡Hola! Soy la asesora de Silvania Estética. ¿Cómo te llamas y qué te gustaría mejorar en tu rostro, sonrisa, piel o cuerpo?",
+      "¡Hola! Soy la asesora de Silvania Estética. ¿Cómo te llamas y qué te gustaría mejorar en tu rostro, piel o cuerpo?",
     diagnosticQuestion:
-      "Encantada. Para recomendarte el especialista adecuado antes de reservar, ¿qué te gustaría mejorar o cuidar (rostro, arrugas, manchas, labios/sonrisa, cuerpo, depilación láser...) o qué tratamiento buscas?",
+      "Encantada. Para recomendarte el especialista adecuado antes de reservar, ¿qué te gustaría mejorar o cuidar (rostro, arrugas, manchas, piel, cuerpo, depilación láser...) o qué tratamiento buscas?",
     bookingNoun: "sesión de diagnóstico estético personalizado",
     directKeywords: /\b(cita|valoraci[oó]n|l[aá]ser|facial|tratamiento|botox|hialur[oó]nico|limpieza|corporal|est[eé]tica|belleza)\b/i,
     needKeywords: /\b(rostro|cara|facial|arruga|mancha|acn[eé]|labio|sonrisa|hidrataci[oó]n|rejuvenec|l[aá]ser|depilaci[oó]n|botox|hialur[oó]nico|corporal|celulitis|reafirm|limpieza|peeling|ojeras)\b/i,
@@ -262,6 +262,15 @@ export function buildClientWidgetEmbedSnippet(params: {
     `  data-welcome="¡Hola! Soy el asistente de ${brand}. ¿En qué te ayudamos hoy?"\n` +
     `></script>`
   );
+}
+
+export function isExplicitWidgetAgentIdKnown(rawAgentId: string | undefined): boolean {
+  const rawTrimmed = String(rawAgentId || "").trim();
+  if (!rawTrimmed) return true;
+  const normalized = rawTrimmed.toLowerCase();
+  if (normalized === "silvania" || normalized === "default") return true;
+  if (/^(?:cli|u)_(\d{4,20})$/.test(normalized)) return true;
+  return normalized in SILVANIA_DEMO_PRESETS;
 }
 
 export function resolvePilotWidgetProfile(

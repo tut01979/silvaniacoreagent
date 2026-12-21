@@ -1528,7 +1528,8 @@ export const leadSetter = {
       let sheetError: string | undefined;
       const isOwnerAdmin = agentProfilesService.isAdminUser(ownerUserId);
 
-      if (isPilotClient || isSilvania || isOwnerAdmin) {
+      const isCliTenantBooking = Boolean(isPilotClient && pilotProfile?.agentId.startsWith("cli_"));
+      if (!isCliTenantBooking && (isPilotClient || isSilvania || isOwnerAdmin)) {
         const sheetRes = await appendLeadRow(
           {
             nombre: reply.leadName,
@@ -2205,6 +2206,11 @@ export const leadSetter = {
         return true;
       }
 
+      if (cbUserId && item.chatId && cbUserId !== item.chatId && !agentProfilesService.isAdminUser(cbUserId)) {
+        await ctx.reply("⛔ No tienes permiso para aprobar mensajes de otra cuenta.");
+        return true;
+      }
+
       const uId = ctx.from?.id || item.chatId || 0;
       let bookingInfo: SetterBookingRecord | undefined = item.bookedRecord;
       let textToSend = item.suggestedReply;
@@ -2495,6 +2501,10 @@ export const leadSetter = {
         await ctx.reply("⚠️ Esta invitación ya ha expirado.");
         return true;
       }
+      if (cbUserId && item.chatId && cbUserId !== item.chatId && !agentProfilesService.isAdminUser(cbUserId)) {
+        await ctx.reply("⛔ No tienes permiso para enviar invitaciones de otra cuenta.");
+        return true;
+      }
 
       const limit = this.checkDailyLimit(item.chatId);
       if (!limit.allowed) {
@@ -2580,6 +2590,10 @@ export const leadSetter = {
     if (data.startsWith("setter_resume_")) {
       const id = data.replace("setter_resume_", "");
       const item = pendingReplies.get(id);
+      if (item && cbUserId && item.chatId && cbUserId !== item.chatId && !agentProfilesService.isAdminUser(cbUserId)) {
+        await ctx.reply("⛔ No tienes permiso sobre esta conversación.");
+        return true;
+      }
       if (item) {
         const convKey = buildSetterConversationKey(item.channel, item.unipileChatId, item.leadProfileUrl || item.leadName);
         dbService.clearSetterHandoff(convKey);
@@ -2604,7 +2618,10 @@ export const leadSetter = {
     const resumeKb = new InlineKeyboard().text("▶️ Reanudar Setter IA", `setter_resume_${reply.id}`);
 
     const sendHandoffAlert = async (msgText: string) => {
-      const targets = Array.from(new Set([handoffAdminId, chatId].filter((id) => id && id > 0)));
+      const isTenantAccount = !agentProfilesService.isAdminUser(chatId);
+      const targets = isTenantAccount
+        ? [chatId].filter((id) => id && id > 0)
+        : Array.from(new Set([handoffAdminId, chatId].filter((id) => id && id > 0)));
       for (const target of targets) {
         if (bot?.api?.sendMessage) {
           await sendTelegramMarkdownSafe(bot.api, target, msgText, { reply_markup: resumeKb });

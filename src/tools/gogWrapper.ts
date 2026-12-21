@@ -1,14 +1,100 @@
-import { exec, execSync } from "child_process";
+import { execFile, execFileSync } from "child_process";
 import util from "util";
 import path from "path";
 import fs from "fs";
 import { userContextStore } from "../services/context.js";
 import { dbService } from "../database/db.js";
 import { config } from "../config/config.js";
-import { getGoogleCredentials } from "../services/authHelper.js";
+import { getGoogleCredentials, getGoogleOAuthRedirectUri } from "../services/authHelper.js";
 
-const execPromise = util.promisify(exec);
+const execFilePromise = util.promisify(execFile);
 const GOG_PATH = process.platform === "win32" ? "bin\\gog.exe" : "./bin/gog";
+const gogUserLocks = new Map<number, Promise<void>>();
+
+async function withUserGogLock<T>(userId: number, fn: () => Promise<T>): Promise<T> {
+  const prev = gogUserLocks.get(userId) || Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  gogUserLocks.set(userId, prev.catch(() => {}).then(() => current));
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (gogUserLocks.get(userId) === current) {
+      gogUserLocks.delete(userId);
+    }
+  }
+}
+
+/**
+ * Tokeniza comandos de `gog` en array `argv` seguro para `execFile(..., { shell: false })`,
+ * evitando cualquier interpretación de shell (cmd.exe / /bin/sh) sobre metacaracteres.
+ */
+export function tokenizeGogCommand(command: string): string[] {
+  let working = String(command || "").trim();
+  if (!working) return [];
+
+  const placeholderPrefix = "__GOG_VALUES_JSON_PLACEHOLDER_";
+  const extractedJsonArgs = new Map<string, string>();
+  let phIdx = 0;
+
+  // Extraer bloques `--values-json '...'` (pueden contener apóstrofes en nombres como d'Alzira, '+34... o escape POSIX '\'' )
+  working = working.replace(/--values-json\s+'([\s\S]*?)'(?=\s+--|\s*$)/g, (_m, jsonPayload: string) => {
+    const key = `${placeholderPrefix}${phIdx++}__`;
+    const normalizedPayload = jsonPayload.replace(/'\\''/g, "'");
+    extractedJsonArgs.set(key, normalizedPayload);
+    return `--values-json ${key}`;
+  });
+
+  const tokens: string[] = [];
+  let buf = "";
+  let inQuote: '"' | "'" | null = null;
+  let hasToken = false;
+
+  for (let i = 0; i < working.length; i++) {
+    const ch = working[i];
+    if (inQuote) {
+      if (ch === "\\" && i + 1 < working.length && working[i + 1] === inQuote) {
+        buf += working[i + 1];
+        i++;
+        hasToken = true;
+      } else if (ch === inQuote) {
+        inQuote = null;
+      } else {
+        buf += ch;
+        hasToken = true;
+      }
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(extractedJsonArgs.get(buf) ?? buf);
+        buf = "";
+        hasToken = false;
+      }
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      hasToken = true;
+      continue;
+    }
+
+    buf += ch;
+    hasToken = true;
+  }
+
+  if (hasToken) {
+    tokens.push(extractedJsonArgs.get(buf) ?? buf);
+  }
+
+  return tokens;
+}
 
 // Función para limpiar códigos ANSI de la terminal
 export function stripAnsi(text: string): string {
@@ -17,21 +103,11 @@ export function stripAnsi(text: string): string {
 
 export async function runGogRaw(command: string, customEnv?: any): Promise<string> {
   const gogPath = path.join(process.cwd(), "bin", process.platform === "win32" ? "gog.exe" : "gog");
-  let processedCmd = command;
-  if (process.platform === "win32") {
-    processedCmd = processedCmd.replace(/'(\[.*?\]|\{.*?\})'/g, (_, jsonStr) => {
-      const escapedJson = jsonStr.replace(/"/g, '\\"');
-      return `"${escapedJson}"`;
-    });
-  } else {
-    // En POSIX (/bin/sh), las comillas simples internas (ej. '+346...' o d'Alzira) rompen '--values-json '[...]''
-    processedCmd = processedCmd.replace(/--values-json '([\s\S]*?)'(?= --|\s*$)/g, (_, jsonStr) => {
-      const safeSingle = jsonStr.replace(/'/g, `'\\''`);
-      return `--values-json '${safeSingle}'`;
-    });
+  const argv = tokenizeGogCommand(command);
+  if (argv.length === 0) {
+    throw new Error("Comando gog vacío o inválido.");
   }
-
-  const fullCmd = `"${gogPath}" ${processedCmd}`;
+  const fullCmd = `${gogPath} ${argv.join(" ")}`;
   
   // Redirigir APPDATA al directorio local 'data' para persistencia v1.3
   const localDataPath = path.join(process.cwd(), "data");
@@ -43,12 +119,14 @@ export async function runGogRaw(command: string, customEnv?: any): Promise<strin
     GOG_KEYRING_PASSWORD: process.env.GOG_KEYRING_PASSWORD || "silvaniacoreagent"
   };
 
-  console.log(`🔧 [gog] Ejecutando: ${fullCmd}`);
+  console.log(`🔧 [gog] Ejecutando (shell:false): ${argv.slice(0, 3).join(" ")} ...`);
   try {
-    const { stdout, stderr } = await execPromise(fullCmd, { 
+    const { stdout } = await execFilePromise(gogPath, argv, { 
       timeout: 60000, 
       maxBuffer: 1024 * 1024,
-      env: envToUse
+      env: envToUse,
+      shell: false,
+      windowsHide: true,
     });
     let output = stripAnsi(stdout || "").trim();
     
@@ -290,10 +368,10 @@ export async function clearUserGogCredentials(userId: number, email?: string): P
     GOG_KEYRING_PASSWORD: process.env.GOG_KEYRING_PASSWORD || "silvaniacoreagent"
   };
 
-  // 1. Intentar gog auth remove si se conoce el email
+  // 1. Intentar gog auth remove si se conoce el email (sin shell)
   if (email && typeof email === "string" && email.trim().length > 0) {
     try {
-      execSync(`"${executable}" auth remove "${email.trim()}" --force`, { env: customEnv, stdio: "ignore" });
+      execFileSync(executable, ["auth", "remove", email.trim(), "--force"], { env: customEnv, stdio: "ignore", shell: false, windowsHide: true });
       console.log(`🧹 [GOG] gog auth remove ejecutado con éxito para ${email.trim()} (userId=${userId})`);
     } catch {}
   }
@@ -335,125 +413,119 @@ export async function clearUserGogCredentials(userId: number, email?: string): P
  * Utiliza almacenamiento aislado por usuario para garantizar la privacidad y seguridad.
  */
 export async function runGog(command: string, userId?: number): Promise<string> {
-  let preprocessed = preprocessWorkspaceCommand(command);
+  const preprocessed = preprocessWorkspaceCommand(command);
   const uId = userId || userContextStore.getStore()?.userId || (config.telegram?.allowedUsers?.[0]) || 1572946817;
-  
-  const { command: finalCmd, email } = await ensureAccountParam(preprocessed, uId);
-  const userCreds = getGoogleCredentials(uId);
-  const currentTier = userCreds?.tier || "default";
 
-  console.log(`[GOG] Ejecutando con account: ${email} (tier: ${currentTier})`);
-  
-  // Directorio de almacenamiento aislado por usuario
-  const userAppdataPath = path.join(process.cwd(), "data", `user_${uId}`);
-  if (!fs.existsSync(userAppdataPath)) {
-    fs.mkdirSync(userAppdataPath, { recursive: true });
-  }
-  
-  const executable = path.join(process.cwd(), "bin", process.platform === "win32" ? "gog.exe" : "gog");
-  const customEnv = { 
-    ...process.env, 
-    APPDATA: userAppdataPath, 
-    HOME: userAppdataPath, 
-    USERPROFILE: userAppdataPath,
-    GOG_KEYRING_PASSWORD: process.env.GOG_KEYRING_PASSWORD || "silvaniacoreagent",
-    GOG_CLIENT: currentTier
-  };
+  return withUserGogLock(uId, async () => {
+    const { command: finalCmd, email } = await ensureAccountParam(preprocessed, uId);
+    const userCreds = getGoogleCredentials(uId);
+    const currentTier = userCreds?.tier || "default";
 
-  // Registrar la credencial del cliente de Google adecuada (prod vs beta) de forma aislada
-  if (userCreds) {
-    try {
-      const publicUrlRaw = process.env.PUBLIC_URL || (process.env.RAILWAY_STATIC_URL ? `https://${process.env.RAILWAY_STATIC_URL}` : "");
-      const PORT = process.env.PORT || 3000;
-      const redirectUri = publicUrlRaw
-        ? `${publicUrlRaw.endsWith("/") ? publicUrlRaw.slice(0, -1) : publicUrlRaw}/auth/google/callback`
-        : `http://localhost:${PORT}/auth/google/callback`;
+    console.log(`[GOG] Ejecutando con account: ${email} (tier: ${currentTier})`);
+    
+    // Directorio de almacenamiento aislado por usuario
+    const userAppdataPath = path.join(process.cwd(), "data", `user_${uId}`);
+    if (!fs.existsSync(userAppdataPath)) {
+      fs.mkdirSync(userAppdataPath, { recursive: true });
+    }
+    
+    const executable = path.join(process.cwd(), "bin", process.platform === "win32" ? "gog.exe" : "gog");
+    const customEnv = { 
+      ...process.env, 
+      APPDATA: userAppdataPath, 
+      HOME: userAppdataPath, 
+      USERPROFILE: userAppdataPath,
+      GOG_KEYRING_PASSWORD: process.env.GOG_KEYRING_PASSWORD || "silvaniacoreagent",
+      GOG_CLIENT: currentTier
+    };
 
-      const userClientObj = {
-        web: {
-          client_id: userCreds.client_id,
-          client_secret: userCreds.client_secret,
-          redirect_uris: [redirectUri]
+    // Registrar la credencial del cliente de Google adecuada (prod vs beta) de forma aislada
+    if (userCreds) {
+      try {
+        const redirectUri = getGoogleOAuthRedirectUri();
+        const userClientObj = {
+          web: {
+            client_id: userCreds.client_id,
+            client_secret: userCreds.client_secret,
+            redirect_uris: [redirectUri]
+          }
+        };
+
+        const userCredsPath = path.join(userAppdataPath, "gmail-credentials.json");
+        fs.writeFileSync(userCredsPath, JSON.stringify(userClientObj, null, 2));
+
+        // Registrar tanto para el tier específico como por defecto (sin shell)
+        execFileSync(executable, ["auth", "credentials", userCredsPath], { env: customEnv, shell: false, windowsHide: true });
+
+        if (userCreds.tier) {
+          try {
+            execFileSync(executable, [`--client=${userCreds.tier}`, "auth", "credentials", userCredsPath], { env: customEnv, shell: false, windowsHide: true });
+          } catch {}
         }
-      };
-
-      const userCredsPath = path.join(userAppdataPath, "gmail-credentials.json");
-      fs.writeFileSync(userCredsPath, JSON.stringify(userClientObj, null, 2));
-
-      // Registrar tanto para el tier específico como por defecto
-      const clientCmd = `"${executable}" auth credentials "${userCredsPath}"`;
-      execSync(clientCmd, { env: customEnv });
-
-      if (userCreds.tier) {
-        try {
-          execSync(`"${executable}" --client=${userCreds.tier} auth credentials "${userCredsPath}"`, { env: customEnv });
-        } catch {}
+      } catch (err: any) {
+        console.error(`❌ Error registrando credenciales en gog para usuario ${uId}:`, err.message);
       }
-    } catch (err: any) {
-      console.error(`❌ Error registrando credenciales en gog para usuario ${uId}:`, err.message);
     }
-  }
-  
-  const tokenObj = await dbService.getUserToken(uId);
-  if (tokenObj) {
-    const tokenTier = tokenObj.authTier || tokenObj.client;
-    // Si el tier del token no coincide con el tier configurado para este usuario (mismatch prod vs beta)
-    if (tokenTier && userCreds && tokenTier !== userCreds.tier) {
-      // Si el entorno actual no tiene configuradas variables BETA_USER_IDS / GOOGLE_CLIENT_ID_BETA (ej. ejecución local),
-      // NO borrar el token beta compartido en Firestore; solo limpiar keyring local y abortar.
-      if (tokenTier === "beta" && (!config.oauth.betaClientId || !config.oauth.betaUserIds.includes(uId))) {
-        console.warn(`⚠️ [GOG] Token 'beta' para usuario ${uId} protegido: variables beta no activas en este entorno. No se borra de DB.`);
-        throw new Error("Entorno local sin credenciales beta configuradas; token beta preservado en nube.");
+    
+    const tokenObj = await dbService.getUserToken(uId);
+    if (tokenObj) {
+      const tokenTier = tokenObj.authTier || tokenObj.client;
+      if (tokenTier && userCreds && tokenTier !== userCreds.tier) {
+        if (tokenTier === "beta" && (!config.oauth.betaClientId || !config.oauth.betaUserIds.includes(uId))) {
+          console.warn(`⚠️ [GOG] Token 'beta' para usuario ${uId} protegido: variables beta no activas en este entorno. No se borra de DB.`);
+          throw new Error("Entorno local sin credenciales beta configuradas; token beta preservado en nube.");
+        }
+        console.warn(`⚠️ [GOG] Mismatch de tier para usuario ${uId}: token tiene '${tokenTier}', pero tier configurado es '${userCreds.tier}'. Purgando para solicitar /auth.`);
+        try {
+          await dbService.deleteUserToken(uId);
+          await clearUserGogCredentials(uId, email);
+        } catch {}
+        throw new Error("Tu sesión de Google expiró o fue revocada. Usa /auth una vez.");
       }
-      console.warn(`⚠️ [GOG] Mismatch de tier para usuario ${uId}: token tiene '${tokenTier}', pero tier configurado es '${userCreds.tier}'. Purgando para solicitar /auth.`);
+
       try {
-        await dbService.deleteUserToken(uId);
-        await clearUserGogCredentials(uId, email);
-      } catch {}
-      throw new Error("Tu sesión de Google expiró o fue revocada. Usa /auth una vez.");
+        const preparedToken = {
+          ...tokenObj,
+          client: userCreds ? userCreds.tier : (tokenObj.client || "default")
+        };
+        const tempTokenPath = path.join(userAppdataPath, `temp_token_${uId}.json`);
+        fs.writeFileSync(tempTokenPath, JSON.stringify(preparedToken, null, 2));
+        try {
+          execFileSync(executable, ["auth", "tokens", "import", tempTokenPath], { env: customEnv, shell: false, windowsHide: true });
+        } finally {
+          try { fs.unlinkSync(tempTokenPath); } catch {}
+        }
+      } catch (importErr: any) {
+        console.error(`❌ Error importando token en caliente para usuario ${uId}:`, importErr.message);
+      }
     }
 
     try {
-      const preparedToken = {
-        ...tokenObj,
-        client: userCreds ? userCreds.tier : (tokenObj.client || "default")
-      };
-      const tempTokenPath = path.join(userAppdataPath, `temp_token_${uId}.json`);
-      fs.writeFileSync(tempTokenPath, JSON.stringify(preparedToken, null, 2));
-      
-      const importCmd = `"${executable}" auth tokens import "${tempTokenPath}"`;
-      execSync(importCmd, { env: customEnv });
-      try { fs.unlinkSync(tempTokenPath); } catch {}
-    } catch (importErr: any) {
-      console.error(`❌ Error importando token en caliente para usuario ${uId}:`, importErr.message);
-    }
-  }
-
-  try {
-    return await runGogRaw(finalCmd, customEnv);
-  } catch (err: any) {
-    const msg = err.message || "";
-    const lowerMsg = msg.toLowerCase();
-    if (
-      msg.includes("Tu sesión de Google expiró") ||
-      lowerMsg.includes("invalid_grant") ||
-      lowerMsg.includes("unauthorized_client") ||
-      lowerMsg.includes("401") ||
-      lowerMsg.includes("unauthorized") ||
-      lowerMsg.includes("unauthenticated") ||
-      lowerMsg.includes("expired") ||
-      lowerMsg.includes("revoked")
-    ) {
-      console.error(`🚨 [GOG] Sesión revocada/expirada detectada para usuario ${uId}. Purgando tokens locales...`);
-      try {
-        await dbService.deleteUserToken(uId);
-        await clearUserGogCredentials(uId, email);
-      } catch (cleanErr: any) {
-        console.warn(`⚠️ Error durante limpieza de credenciales gog para ${uId}:`, cleanErr.message);
+      return await runGogRaw(finalCmd, customEnv);
+    } catch (err: any) {
+      const msg = err.message || "";
+      const lowerMsg = msg.toLowerCase();
+      if (
+        msg.includes("Tu sesión de Google expiró") ||
+        lowerMsg.includes("invalid_grant") ||
+        lowerMsg.includes("unauthorized_client") ||
+        lowerMsg.includes("401") ||
+        lowerMsg.includes("unauthorized") ||
+        lowerMsg.includes("unauthenticated") ||
+        lowerMsg.includes("expired") ||
+        lowerMsg.includes("revoked")
+      ) {
+        console.error(`🚨 [GOG] Sesión revocada/expirada detectada para usuario ${uId}. Purgando tokens locales...`);
+        try {
+          await dbService.deleteUserToken(uId);
+          await clearUserGogCredentials(uId, email);
+        } catch (cleanErr: any) {
+          console.warn(`⚠️ Error durante limpieza de credenciales gog para ${uId}:`, cleanErr.message);
+        }
+        throw new Error("Tu sesión de Google expiró o fue revocada. Usa /auth una vez.");
       }
-      throw new Error("Tu sesión de Google expiró o fue revocada. Usa /auth una vez.");
+      throw err;
     }
-    throw err;
-  }
+  });
 }
 

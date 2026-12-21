@@ -181,13 +181,34 @@ export async function installSkill(id: string, userId: number) {
   const targetFolderName = skill.folder || id.replace(/[^a-zA-Z0-9]/g, "-").toLowerCase();
   const targetDir = path.join(userSkillsDir, targetFolderName);
 
-  // Si es tipo ZIP
+  // Si es tipo ZIP (descompresión pura en JS multiplataforma Linux/Windows sin invocar PowerShell ni shell)
   if (skill.type === "zip" && skill.path) {
-    const { execSync } = await import("child_process");
     try {
-      if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
-      const cmd = `powershell -Command "Expand-Archive -Path '${skill.path}' -DestinationPath '${targetDir}' -Force"`;
-      execSync(cmd);
+      const resolvedTargetDir = path.resolve(targetDir);
+      if (!fs.existsSync(resolvedTargetDir)) fs.mkdirSync(resolvedTargetDir, { recursive: true });
+      const JSZipMod: any = await import("jszip");
+      const JSZip = JSZipMod.default || JSZipMod;
+      const zipBuffer = fs.readFileSync(skill.path);
+      const zip = await JSZip.loadAsync(zipBuffer);
+
+      for (const entryName of Object.keys(zip.files)) {
+        const entry = zip.files[entryName];
+        const safeRel = entryName.replace(/^[/\\]+/, "");
+        if (!safeRel) continue;
+        const destPath = path.resolve(resolvedTargetDir, safeRel);
+        // Guardia Zip-Slip: impedir escritura fuera de targetDir
+        if (destPath !== resolvedTargetDir && !destPath.startsWith(resolvedTargetDir + path.sep)) {
+          throw new Error(`Entrada ZIP insegura bloqueada: ${entryName}`);
+        }
+        if (entry.dir) {
+          if (!fs.existsSync(destPath)) fs.mkdirSync(destPath, { recursive: true });
+        } else {
+          const parent = path.dirname(destPath);
+          if (!fs.existsSync(parent)) fs.mkdirSync(parent, { recursive: true });
+          const fileBuf = await entry.async("nodebuffer");
+          fs.writeFileSync(destPath, fileBuf);
+        }
+      }
       
       // Subir a Drive para persistencia
       const driveOk = await uploadSkillToDrive(userId, targetFolderName, targetDir);

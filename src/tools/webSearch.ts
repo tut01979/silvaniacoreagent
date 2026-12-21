@@ -1,5 +1,7 @@
 import axios from "axios";
 import * as cheerio from "cheerio";
+import { lookup } from "dns/promises";
+import net from "net";
 import { config } from "../config/config.js";
 import { youtubeSearch } from "./youtube.js";
 import { resolveAndCleanNewsUrl } from "../services/newsUrlResolver.js";
@@ -436,6 +438,66 @@ export async function webSearch(query: string, searchType: string = "web", maxRe
   }
 }
 
+function isPrivateOrReservedIp(ipRaw: string): boolean {
+  const ip = String(ipRaw || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!ip) return true;
+  if (net.isIPv4(ip)) {
+    const parts = ip.split(".").map((n) => parseInt(n, 10));
+    if (parts.length !== 4 || parts.some((n) => isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(ip)) {
+    if (ip === "::" || ip === "::1") return true;
+    if (ip.startsWith("::ffff:")) {
+      return isPrivateOrReservedIp(ip.slice(7));
+    }
+    if (ip.startsWith("fc") || ip.startsWith("fd") || ip.startsWith("fe80")) return true;
+    return false;
+  }
+  return true;
+}
+
+export async function assertSafePublicHttpUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error("URL inválida o malformada.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Solo se permiten URLs públicas HTTP/HTTPS.");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "metadata.google.internal"
+  ) {
+    throw new Error("Acceso a hosts locales o internos bloqueado por seguridad.");
+  }
+  if (net.isIP(host)) {
+    if (isPrivateOrReservedIp(host)) {
+      throw new Error("Acceso a direcciones IP privadas o de metadatos bloqueado.");
+    }
+    return parsed;
+  }
+  const resolved = await lookup(host, { all: true }).catch(() => []);
+  if (!resolved.length || resolved.some((rec) => isPrivateOrReservedIp(rec.address))) {
+    throw new Error("El dominio resuelve a una IP privada o no verificable.");
+  }
+  return parsed;
+}
+
 /**
  * Lee e inspecciona directamente el contenido de una página web a partir de su URL.
  */
@@ -451,6 +513,7 @@ export async function readUrl(rawUrl: string): Promise<string> {
   }
 
   try {
+    await assertSafePublicHttpUrl(targetUrl);
     console.log(`🌐 [readUrl] Solicitando contenido de: ${targetUrl}...`);
     const { data: html } = await axios.get(targetUrl, {
       headers: {
@@ -459,7 +522,18 @@ export async function readUrl(rawUrl: string): Promise<string> {
         'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8',
       },
       timeout: 12000,
-      maxRedirects: 5,
+      maxRedirects: 3,
+      maxContentLength: 3 * 1024 * 1024,
+      maxBodyLength: 3 * 1024 * 1024,
+      beforeRedirect: (options: any) => {
+        const nextUrl = options?.href || "";
+        if (nextUrl) {
+          const u = new URL(nextUrl);
+          if ((u.protocol !== "http:" && u.protocol !== "https:") || (net.isIP(u.hostname) && isPrivateOrReservedIp(u.hostname))) {
+            throw new Error("Redirección hacia destino interno bloqueada por seguridad.");
+          }
+        }
+      },
     });
 
     const $ = cheerio.load(html);

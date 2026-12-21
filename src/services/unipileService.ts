@@ -8,6 +8,7 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { dbService } from "../database/db.js";
+import { getOAuthStateSecret, safeTimingEqual } from "./authHelper.js";
 
 export type UnipileProvider = "WHATSAPP" | "LINKEDIN" | "INSTAGRAM" | "MAIL";
 
@@ -36,10 +37,13 @@ export interface UnipileRemoteAccount {
   status?: string;
 }
 
-const UNIPILE_STATE_SECRET = process.env.TELEGRAM_TOKEN || "silvaniacoreagent_secret_state";
+function getUnipileStateSecret(): string {
+  return process.env.UNIPILE_STATE_SECRET?.trim() || getOAuthStateSecret();
+}
 
 function isUnipileAdminOrGlobal(userId?: number): boolean {
-  if (!userId || userId === 1572946817) return true;
+  if (!userId || userId <= 0) return false;
+  if (userId === 1572946817) return true;
   const admins = (process.env.MARKETING_ADMIN_IDS || "1572946817")
     .split(",")
     .map(s => Number(s.trim()))
@@ -50,7 +54,7 @@ function isUnipileAdminOrGlobal(userId?: number): boolean {
 export function generateUnipileBindName(userId: number, provider: UnipileProvider = "WHATSAPP"): string {
   const cleanProv = String(provider || "WHATSAPP").toUpperCase();
   const sig = crypto
-    .createHmac("sha256", UNIPILE_STATE_SECRET)
+    .createHmac("sha256", getUnipileStateSecret())
     .update(`unipile:${userId}:${cleanProv}`)
     .digest("hex")
     .slice(0, 12);
@@ -68,11 +72,11 @@ export function verifyUnipileBindName(rawName: unknown): { userId: number; provi
     const provider = String(provRaw || "WHATSAPP").toUpperCase();
     if (isNaN(userId) || userId <= 0) return null;
     const expected = crypto
-      .createHmac("sha256", UNIPILE_STATE_SECRET)
+      .createHmac("sha256", getUnipileStateSecret())
       .update(`unipile:${userId}:${provider}`)
       .digest("hex")
       .slice(0, 12);
-    if (sig !== expected) return null;
+    if (!safeTimingEqual(sig, expected)) return null;
     return { userId, provider };
   }
 

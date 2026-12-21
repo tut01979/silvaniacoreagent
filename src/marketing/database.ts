@@ -237,7 +237,7 @@ export const marketingDb = {
   close(): void {
     stmtCache.clear();
     try {
-      db.close();
+      if (db.open) db.close();
     } catch {}
   }
 };

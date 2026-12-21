@@ -353,7 +353,7 @@ export const INVOICE_TYPES: Record<InvoiceDocumentType, InvoiceTypeMetadata> = {
 const SECTOR_ALIASES: Array<{ sector: DocumentTemplateSector; re: RegExp }> = [
   {
     sector: "agencia_ia",
-    re: /\b(silvania|agencia\s+ia|plataforma\s+ia|inteligencia\s+artificial|agente[s]?\s+ia|mantenimiento\s+web|desarrollo\s+web|chatbot|automatizaci[oó]n|saas|landing|setter|software|app\s+web)\b/i,
+    re: /\b(agencia\s+ia|plataforma\s+ia|inteligencia\s+artificial|agente[s]?\s+ia|mantenimiento\s+web|desarrollo\s+web|chatbot|automatizaci[oó]n|saas|landing|setter|software|app\s+web)\b/i,
   },
   {
     sector: "clinica_dental",
@@ -361,7 +361,7 @@ const SECTOR_ALIASES: Array<{ sector: DocumentTemplateSector; re: RegExp }> = [
   },
   {
     sector: "reformas",
-    re: /\b(reforma[s]?|construcci[oó]n|obra[s]?|interiorismo|alba[ñn]iler[ií]a|fontaner[ií]a|electricidad|alicatado|pintura|carpinter[ií]a|pladur|cocina|ba[ñn]o|rehabilitaci[oó]n\s+vivienda)\b/i,
+    re: /\b(reforma[s]?|construcci[oó]n|(?<!mano\s+de\s+)obra[s]?|interiorismo|alba[ñn]iler[ií]a|fontaner[ií]a|electricidad|alicatado|pintura|carpinter[ií]a|pladur|cocina|ba[ñn]o|rehabilitaci[oó]n\s+vivienda)\b/i,
   },
   {
     sector: "taller",
@@ -374,6 +374,10 @@ const SECTOR_ALIASES: Array<{ sector: DocumentTemplateSector; re: RegExp }> = [
   {
     sector: "asesoria",
     re: /\b(asesor[ií]a|gestor[ií]a|abogado[s]?|despacho|consultor[ií]a\s+fiscal|n[oó]minas|contabilidad|mercantil|jur[ií]dic[oa])\b/i,
+  },
+  {
+    sector: "agencia_ia",
+    re: /\bsilvania\b/i,
   },
 ];
 

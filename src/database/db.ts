@@ -805,19 +805,25 @@ export const dbService = {
     `);
     stmt.run(userId, status, stripeCustomerId, stripeSubscriptionId, trialEndsAt, plan ?? null);
 
-    let persistedPlan = plan ?? null;
+    let persistedRow: {
+      stripeCustomerId?: string | null;
+      stripeSubscriptionId?: string | null;
+      trialEndsAt?: string | null;
+      plan?: string | null;
+    } | undefined;
     try {
-      const merged = db.prepare("SELECT plan FROM user_subscriptions WHERE userId = ?").get(userId) as { plan?: string | null } | undefined;
-      persistedPlan = merged?.plan ?? persistedPlan;
+      persistedRow = db
+        .prepare("SELECT stripeCustomerId, stripeSubscriptionId, trialEndsAt, plan FROM user_subscriptions WHERE userId = ?")
+        .get(userId) as any;
     } catch {}
 
     if (config.db.useFirebase) {
       await firestoreService.saveUserSubscription(userId, {
         status,
-        stripeCustomerId,
-        stripeSubscriptionId,
-        trialEndsAt,
-        plan: persistedPlan,
+        stripeCustomerId: persistedRow?.stripeCustomerId ?? stripeCustomerId,
+        stripeSubscriptionId: persistedRow?.stripeSubscriptionId ?? stripeSubscriptionId,
+        trialEndsAt: persistedRow?.trialEndsAt ?? trialEndsAt,
+        plan: persistedRow?.plan ?? plan ?? null,
       });
     }
   },
