@@ -75,6 +75,7 @@ import {
   resolveUserCapabilities,
   hasExecutiveToolsAccess,
   hasExternalChannelsAccess,
+  isMetricsAdminUser,
   arePublicPricesVisible,
   getPlanTierDisplayLabel,
   buildAuthOnboardingGuide,
@@ -513,20 +514,24 @@ bot.catch(async (err) => {
 
 // Manejadores globales unificados al inicio del proceso (lines 349-363)
 
+const IS_HTTP_TEST_MODE = process.env.SILVANIA_HTTP_TEST_MODE === "true";
+
 let botUsername = process.env.TELEGRAM_BOT_USERNAME || "Silvania_Core_Agent_Bot";
-try {
-  console.log("⚙️ Inicializando bot y obteniendo información...");
-  await bot.init();
-  botUsername = bot.botInfo.username;
-  console.log(`🤖 Bot conectado como: @${botUsername}`);
-  bot.api.setMyCommands(buildTelegramCommandsForCapabilities(null)).catch((cmdErr: any) =>
-    console.warn("⚠️ No se pudo actualizar menú de comandos:", cmdErr?.message || cmdErr)
-  );
-} catch (err: any) {
-  console.error("❌ Error inicializando bot:", err.message);
+if (!IS_HTTP_TEST_MODE) {
+  try {
+    console.log("⚙️ Inicializando bot y obteniendo información...");
+    await bot.init();
+    botUsername = bot.botInfo.username;
+    console.log(`🤖 Bot conectado como: @${botUsername}`);
+    bot.api.setMyCommands(buildTelegramCommandsForCapabilities(null)).catch((cmdErr: any) =>
+      console.warn("⚠️ No se pudo actualizar menú de comandos:", cmdErr?.message || cmdErr)
+    );
+  } catch (err: any) {
+    console.error("❌ Error inicializando bot:", err.message);
+  }
 }
 
-const app = express();
+export const app = express();
 
 // --- HARDENING Y SEGURIDAD HTTP ---
 app.disable("x-powered-by");
@@ -550,9 +555,9 @@ app.use((req: any, res: any, next: any) => {
   next();
 });
 
-// Limitador de tasa de peticiones simple en memoria (acotado para evitar fugas de RAM)
-const requestCounts = new Map<string, { count: number; resetTime: number }>();
+// Limitador de tasa de peticiones simple en memoria por ruta (acotado para evitar fugas de RAM)
 function rateLimiter(limit: number, windowMs: number) {
+  const requestCounts = new Map<string, { count: number; resetTime: number }>();
   return (req: any, res: any, next: any) => {
     const ip = req.ip || req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown";
     const now = Date.now();
@@ -592,10 +597,10 @@ function isValidInboundWebhookSecret(req: any, envSecret?: string): boolean {
   const authHeader = String(req.headers?.authorization || "").trim();
   const bearer = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
   const candidates = [
+    String(req.headers?.["unipile-auth"] || "").trim(),
     bearer,
     String(req.headers?.["x-webhook-secret"] || "").trim(),
     String(req.headers?.["x-unipile-signature"] || "").trim(),
-    String(req.query?.secret || "").trim(),
   ].filter(Boolean);
   return candidates.some((c) => safeTimingEqual(c, configured));
 }
@@ -621,22 +626,24 @@ app.use("/marketing-media", (req: any, res: any, next: any) => {
 }, express.static(tempMediaDir));
 
 // Limpieza periódica en segundo plano de audios efímeros del widget/STT (>45 min)
-const tempWidgetSweepTimer = setInterval(() => {
-  try {
-    if (!fs.existsSync(tempMediaDir)) return;
-    const cutoff = Date.now() - 45 * 60 * 1000;
-    for (const file of fs.readdirSync(tempMediaDir)) {
-      if (!/^(?:reply_\d+_|widget_stt_)/i.test(file)) continue;
-      const fullPath = path.join(tempMediaDir, file);
-      const st = fs.statSync(fullPath);
-      if (st.isFile() && st.mtimeMs < cutoff) {
-        fs.unlinkSync(fullPath);
+if (!IS_HTTP_TEST_MODE) {
+  const tempWidgetSweepTimer = setInterval(() => {
+    try {
+      if (!fs.existsSync(tempMediaDir)) return;
+      const cutoff = Date.now() - 45 * 60 * 1000;
+      for (const file of fs.readdirSync(tempMediaDir)) {
+        if (!/^(?:reply_\d+_|widget_stt_)/i.test(file)) continue;
+        const fullPath = path.join(tempMediaDir, file);
+        const st = fs.statSync(fullPath);
+        if (st.isFile() && st.mtimeMs < cutoff) {
+          fs.unlinkSync(fullPath);
+        }
       }
-    }
-  } catch {}
-}, 30 * 60 * 1000);
-if (typeof (tempWidgetSweepTimer as any).unref === "function") {
-  (tempWidgetSweepTimer as any).unref();
+    } catch {}
+  }, 30 * 60 * 1000);
+  if (typeof (tempWidgetSweepTimer as any).unref === "function") {
+    (tempWidgetSweepTimer as any).unref();
+  }
 }
 
 function serveTemplatedPublicHtml(res: any, fileName: string, fallbackToIndex: boolean = false): void {
@@ -1174,18 +1181,20 @@ app.get("/unipile/error", (_req: any, res: any) => {
 // 2) Mensajes entrantes -> enrutado multi-cliente por `account_id` -> HITL/Auto en Telegram -> Envío + Google Calendar
 app.post("/api/unipile/webhook", rateLimiter(120, 60000), express.json(), async (req: any, res: any) => {
   try {
-    if (!isValidInboundWebhookSecret(req, process.env.UNIPILE_WEBHOOK_SECRET)) {
-      return res.status(401).json({ error: "No autorizado: firma Unipile inválida." });
-    }
-    const { unipileService } = await import("./services/unipileService.js");
+    const { unipileService, evaluateUnipileWebhookPolicy } = await import("./services/unipileService.js");
     const rawEv = String(req.body?.event || req.body?.type || (req.body?.AccountStatus ? "account_status" : "") || "unknown");
     const rawAcc = String(req.body?.account_id || req.body?.accountId || req.body?.AccountStatus?.account_id || "");
     const rawStatus = String(req.body?.status || req.body?.AccountStatus?.message || "");
     console.log(`📩 [Unipile Webhook] event=${rawEv} account=${rawAcc || "-"} status=${rawStatus || "-"}`);
 
-    // 1A. Callback de alta / reconexión Hosted Auth (QR WhatsApp o LinkedIn)
+    // 1A. Callback de alta / reconexión Hosted Auth (QR WhatsApp o LinkedIn): autenticado vía firma HMAC independiente (verifyUnipileBindName)
     const hostedEv = unipileService.parseHostedAuthCallback(req.body);
     if (hostedEv) {
+      const existingOwner = dbService.getUserIdByUnipileAccount(hostedEv.accountId);
+      if (existingOwner && existingOwner !== hostedEv.userId) {
+        console.warn(`🚨 [Unipile Webhook] Intento de reasignación de account=${hostedEv.accountId} rechazado.`);
+        return res.status(403).json({ error: "Conflicto de propiedad de canal." });
+      }
       dbService.upsertUnipileAccount(
         hostedEv.accountId,
         hostedEv.userId,
@@ -1232,6 +1241,15 @@ app.post("/api/unipile/webhook", rateLimiter(120, 60000), express.json(), async 
         provider: hostedEv.provider,
         accountId: hostedEv.accountId
       });
+    }
+
+    const whPolicy = evaluateUnipileWebhookPolicy({
+      headers: req.headers,
+      envSecret: process.env.UNIPILE_WEBHOOK_SECRET,
+      strictMode: String(process.env.UNIPILE_WEBHOOK_STRICT || "").trim().toLowerCase() === "true",
+    });
+    if (whPolicy.rejectWith401) {
+      return res.status(401).json({ error: "No autorizado: firma Unipile inválida." });
     }
 
     // 1B. Callback de desconexión / QR caducado (CREDENTIALS, STOPPED, ERROR, DELETED)
@@ -1290,28 +1308,14 @@ app.post("/api/unipile/webhook", rateLimiter(120, 60000), express.json(), async 
       `💬 [Unipile Webhook] Inbound ${parsed.provider} chat=${parsed.chatId} sender=${parsed.senderProviderId || parsed.senderId || "-"} voice=${Boolean(parsed.isVoiceMessage)}`
     );
 
-    const mappedUserId = parsed.accountId ? dbService.getUserIdByUnipileAccount(parsed.accountId) : null;
-    const queryUserId = req.query.userId ? Number(req.query.userId) : 0;
-    const fallbackAdmin = config.marketing?.adminIds?.[0] || 1572946817;
-    const allowAdminOverride = queryUserId > 0 && isMetricsAdminUser(queryUserId);
-    let targetUserId = mappedUserId || (allowAdminOverride ? queryUserId : 0);
-    if (!targetUserId && !parsed.accountId) {
-      targetUserId = fallbackAdmin;
-    }
-    if (!targetUserId) {
-      console.warn(`⚠️ [Unipile Webhook] account_id=${parsed.accountId || "-"} no mapeado ni autorizado; ignorado.`);
+    if (!parsed.accountId) {
+      console.warn(`⚠️ [Unipile Webhook] Mensaje entrante sin account_id; ignorado.`);
       return res.json({ ignored: true, reason: "unmapped_account" });
     }
-
-    // Auto-registrar cuentas vinculadas manualmente desde el panel de Unipile cuando llegan con ?userId= admin
-    if (!mappedUserId && parsed.accountId && isMetricsAdminUser(targetUserId)) {
-      dbService.upsertUnipileAccount(
-        parsed.accountId,
-        targetUserId,
-        parsed.provider,
-        `${parsed.provider} Fundador`,
-        "active"
-      );
+    const targetUserId = dbService.getUserIdByUnipileAccount(parsed.accountId);
+    if (!targetUserId) {
+      console.warn(`⚠️ [Unipile Webhook] account_id=${parsed.accountId} no mapeado en servidor; ignorado.`);
+      return res.json({ ignored: true, reason: "unmapped_account" });
     }
 
     let effectiveText = parsed.messageText;
@@ -1366,39 +1370,43 @@ app.post("/api/unipile/webhook", rateLimiter(120, 60000), express.json(), async 
 
     let isOwnerWa = false;
     if (parsed.provider === "WHATSAPP") {
-      const allowEnvPhones = isMetricsAdminUser(targetUserId);
-      isOwnerWa = dbService.isAuthorizedWhatsAppOwner(targetUserId, parsed.chatId, parsed.senderProviderId, [], {
-        includeEnvPhones: allowEnvPhones,
-      });
-      if (!isOwnerWa) {
-        const hasSavedOwners =
-          dbService.listWhatsAppOwnerIdentifiers(targetUserId).length > 0 ||
-          (allowEnvPhones && Boolean(String(process.env.WHATSAPP_OWNER_PHONES || "").trim()));
-        if (hasSavedOwners) {
-          const resolvedCandidates = await unipileService
-            .resolveWhatsAppChatPhones(parsed.chatId, parsed.senderId)
-            .catch(() => [] as string[]);
-          if (
-            resolvedCandidates.length > 0 &&
-            dbService.isAuthorizedWhatsAppOwner(targetUserId, parsed.chatId, parsed.senderProviderId, resolvedCandidates, {
-              includeEnvPhones: allowEnvPhones,
-            })
-          ) {
-            dbService.addWhatsAppOwnerIdentifier(targetUserId, parsed.chatId, `Auto (${parsed.senderName})`);
-            if (parsed.senderProviderId) {
-              dbService.addWhatsAppOwnerIdentifier(targetUserId, parsed.senderProviderId, `LID (${parsed.senderName})`);
+      if (!whPolicy.allowPrivilegedOwner) {
+        console.warn("🔒 [Unipile Webhook] Modo dueño / runAgent deshabilitado (UNIPILE_WEBHOOK_SECRET faltante o no validado).");
+      } else {
+        const allowEnvPhones = isMetricsAdminUser(targetUserId);
+        isOwnerWa = dbService.isAuthorizedWhatsAppOwner(targetUserId, parsed.chatId, parsed.senderProviderId, [], {
+          includeEnvPhones: allowEnvPhones,
+        });
+        if (!isOwnerWa) {
+          const hasSavedOwners =
+            dbService.listWhatsAppOwnerIdentifiers(targetUserId).length > 0 ||
+            (allowEnvPhones && Boolean(String(process.env.WHATSAPP_OWNER_PHONES || "").trim()));
+          if (hasSavedOwners) {
+            const resolvedCandidates = await unipileService
+              .resolveWhatsAppChatPhones(parsed.chatId, parsed.senderId)
+              .catch(() => [] as string[]);
+            if (
+              resolvedCandidates.length > 0 &&
+              dbService.isAuthorizedWhatsAppOwner(targetUserId, parsed.chatId, parsed.senderProviderId, resolvedCandidates, {
+                includeEnvPhones: allowEnvPhones,
+              })
+            ) {
+              dbService.addWhatsAppOwnerIdentifier(targetUserId, parsed.chatId, `Auto (${parsed.senderName})`);
+              if (parsed.senderProviderId) {
+                dbService.addWhatsAppOwnerIdentifier(targetUserId, parsed.senderProviderId, `LID (${parsed.senderName})`);
+              }
+              isOwnerWa = true;
+              console.log(
+                `👑 [Unipile Webhook] Chat @lid ${parsed.chatId} resuelto automáticamente como Dueño (${resolvedCandidates.join(", ")})`
+              );
             }
-            isOwnerWa = true;
-            console.log(
-              `👑 [Unipile Webhook] Chat @lid ${parsed.chatId} resuelto automáticamente como Dueño (${resolvedCandidates.join(", ")})`
-            );
           }
         }
-      }
-      if (isOwnerWa && !allowEnvPhones) {
-        const ownerCaps = await resolveUserCapabilities(targetUserId).catch(() => null);
-        if (!ownerCaps || !hasExternalChannelsAccess(ownerCaps)) {
-          isOwnerWa = false;
+        if (isOwnerWa && !allowEnvPhones) {
+          const ownerCaps = await resolveUserCapabilities(targetUserId).catch(() => null);
+          if (!ownerCaps || !hasExternalChannelsAccess(ownerCaps)) {
+            isOwnerWa = false;
+          }
         }
       }
     }
@@ -1588,35 +1596,49 @@ app.post("/api/widget/stt", rateLimiter(30, 60000), express.json({ limit: "6mb" 
   }
 });
 
-// Consulta directa de huecos libres reales en Google Calendar para widget / landings piloto
+// Consulta de huecos (simulada en demos públicas /demo/*; Calendar real en cliente autorizado o widget oficial)
 app.get("/api/widget/slots", rateLimiter(60, 60000), async (req: any, res: any) => {
   try {
     const rawAgentId = sanitizeControlChars(req.query?.agentId || "silvania", 40);
+    const widgetToken = sanitizeControlChars(req.query?.widgetToken || req.headers?.["x-widget-token"] || "", 300);
     const defaultAdminId = config.marketing?.adminIds?.[0] || 1572946817;
-    const { isExplicitWidgetAgentIdKnown, resolvePilotWidgetProfile } = await import("./config/pilotWidgets.js");
+    const {
+      isExplicitWidgetAgentIdKnown,
+      resolvePilotWidgetProfile,
+      authorizeWidgetProfileAccess,
+    } = await import("./config/pilotWidgets.js");
     if (!isExplicitWidgetAgentIdKnown(rawAgentId)) {
       return res.status(404).json({ success: false, error: "Asistente no encontrado." });
     }
     const pilot = resolvePilotWidgetProfile(rawAgentId, defaultAdminId);
-    if (pilot.isPilotClient && pilot.agentId.startsWith("cli_") && !isMetricsAdminUser(pilot.calendarOwnerUserId)) {
-      const ownerCaps = await resolveUserCapabilities(pilot.calendarOwnerUserId).catch(() => null);
-      if (!ownerCaps || !hasExternalChannelsAccess(ownerCaps)) {
-        return res.status(403).json({ success: false, error: "Asistente web temporalmente inactivo." });
-      }
+    const authz = await authorizeWidgetProfileAccess(pilot, widgetToken);
+    if (!authz.allowed) {
+      return res.status(authz.statusCode).json({ success: false, error: authz.error || "Asistente no autorizado." });
     }
+
     const count = Math.min(Math.max(Number.parseInt(String(req.query?.count || "4"), 10) || 4, 1), 8);
     const { calendarFindFreeSlots } = await import("./tools/calendar.js");
-    const slotsRes = await calendarFindFreeSlots(pilot.calendarOwnerUserId, {
-      count,
-      durationMinutes: 30,
-      daysAhead: 10,
-      allowSameDay: false,
-      preferDifferentDays: count <= 3,
-    });
+    const slotsRes = pilot.isPublicDemo
+      ? await calendarFindFreeSlots(0, {
+          count,
+          durationMinutes: 30,
+          daysAhead: 10,
+          allowSameDay: false,
+          preferDifferentDays: count <= 3,
+          eventsOverride: [],
+        })
+      : await calendarFindFreeSlots(pilot.calendarOwnerUserId, {
+          count,
+          durationMinutes: 30,
+          daysAhead: 10,
+          allowSameDay: false,
+          preferDifferentDays: count <= 3,
+        });
     return res.json({
       success: true,
       agentId: pilot.agentId,
-      verifiedWithCalendar: slotsRes.verifiedWithCalendar,
+      simulated: Boolean(pilot.isPublicDemo),
+      verifiedWithCalendar: pilot.isPublicDemo ? false : slotsRes.verifiedWithCalendar,
       slots: slotsRes.slots.map((s) => ({
         start: s.startIso,
         end: s.endIso,
@@ -1631,32 +1653,31 @@ app.get("/api/widget/slots", rateLimiter(60, 60000), async (req: any, res: any) 
   }
 });
 
-// Widget Web "Habla con Silvania" y Pilotos Cliente (Voz Lucía/Álvaro + Ciberseguridad + Setter IA + Calendar)
+// Widget Web "Habla con Silvania", Demos Simuladas y Clientes Autorizados
 app.post("/api/widget/chat", rateLimiter(40, 60000), express.json({ limit: "32kb" }), async (req: any, res: any) => {
   try {
-    const { message, history, agentId, voice, sessionId } = req.body || {};
+    const { message, history, agentId, voice, sessionId, widgetToken } = req.body || {};
     const userMessage = sanitizeControlChars(message, 1500);
     if (!userMessage) {
       return res.status(400).json({ success: false, error: "El mensaje no puede estar vacío." });
     }
 
     const rawAgentId = sanitizeControlChars(agentId || "silvania", 40);
+    const cleanToken = sanitizeControlChars(widgetToken || req.headers?.["x-widget-token"] || "", 300);
     const safeSession = sessionId && /^[a-zA-Z0-9_-]{6,64}$/.test(String(sessionId)) ? String(sessionId) : undefined;
     const defaultAdminId = config.marketing?.adminIds?.[0] || 1572946817;
-    const { isExplicitWidgetAgentIdKnown, resolvePilotWidgetProfile } = await import("./config/pilotWidgets.js");
+    const {
+      isExplicitWidgetAgentIdKnown,
+      resolvePilotWidgetProfile,
+      authorizeWidgetProfileAccess,
+    } = await import("./config/pilotWidgets.js");
     if (!isExplicitWidgetAgentIdKnown(rawAgentId)) {
       return res.status(404).json({ success: false, error: "Asistente no encontrado." });
     }
     const pilot = resolvePilotWidgetProfile(rawAgentId, defaultAdminId);
-
-    if (pilot.isPilotClient && pilot.agentId.startsWith("cli_") && !isMetricsAdminUser(pilot.calendarOwnerUserId)) {
-      const ownerCaps = await resolveUserCapabilities(pilot.calendarOwnerUserId).catch(() => null);
-      if (!ownerCaps || !hasExternalChannelsAccess(ownerCaps)) {
-        return res.status(403).json({
-          success: false,
-          error: "Este asistente web está temporalmente desactivado.",
-        });
-      }
+    const authz = await authorizeWidgetProfileAccess(pilot, cleanToken);
+    if (!authz.allowed) {
+      return res.status(authz.statusCode).json({ success: false, error: authz.error || "Asistente no autorizado." });
     }
 
     const widgetThreat = checkWebWidgetThreat(userMessage, "mensaje de chat");
@@ -1671,6 +1692,7 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json({ limit: "32kb
 
     trackEvent(ANALYTICS_EVENTS.WEB_CHAT_MESSAGE, "web", buildWebActorId(req, safeSession), {
       agentId: pilot.agentId,
+      simulated: Boolean(pilot.isPublicDemo),
       msgLen: userMessage.length
     });
 
@@ -1685,10 +1707,16 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json({ limit: "32kb
         ? rawHistory.slice(0, -1)
         : rawHistory;
 
-    const bookingState = await resolveWidgetBookingState(pilot.calendarOwnerUserId, {
-      userMessage,
-      history: formattedHistory,
-    });
+    const bookingState = pilot.isPublicDemo
+      ? await resolveWidgetBookingState(0, {
+          userMessage,
+          history: formattedHistory,
+          eventsOverride: [],
+        })
+      : await resolveWidgetBookingState(pilot.calendarOwnerUserId, {
+          userMessage,
+          history: formattedHistory,
+        });
     const firstSlot = bookingState.slots[0];
     const secondSlot = bookingState.slots[1] || bookingState.slots[0];
     const slots = {
@@ -1777,6 +1805,7 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json({ limit: "32kb
     return res.json({
       success: true,
       agentId: pilot.agentId,
+      simulated: Boolean(pilot.isPublicDemo),
       voice: voiceChoice,
       replyText,
       audioUrl: audioUrls[0] || null,
@@ -1791,10 +1820,10 @@ app.post("/api/widget/chat", rateLimiter(40, 60000), express.json({ limit: "32kb
   }
 });
 
-// Agendamiento directo en Google Calendar desde Widget Web ("Habla con Silvania" o Piloto Cliente)
+// Agendamiento en Google Calendar (simulado y aislado para demos públicas /demo/*; real en Silvania o cliente autorizado)
 app.post("/api/widget/book", rateLimiter(15, 60000), express.json({ limit: "32kb" }), async (req: any, res: any) => {
   try {
-    const { name, email, slotStart, slotLabel, voice, agentId, sessionId, notes, chatHistory } = req.body || {};
+    const { name, email, slotStart, slotLabel, voice, agentId, sessionId, notes, chatHistory, widgetToken } = req.body || {};
     const leadName = sanitizeControlChars(name, 80);
     const leadEmail = sanitizeControlChars(email, 120).replace(/[\r\n]/g, "");
     const startRaw = sanitizeControlChars(slotStart, 60);
@@ -1811,21 +1840,24 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json({ limit: "32kb
     }
 
     const rawAgentId = sanitizeControlChars(agentId || "silvania", 40);
+    const cleanToken = sanitizeControlChars(widgetToken || req.headers?.["x-widget-token"] || "", 300);
     const defaultAdminId = config.marketing?.adminIds?.[0] || 1572946817;
-    const { isExplicitWidgetAgentIdKnown, resolvePilotWidgetProfile } = await import("./config/pilotWidgets.js");
+    const {
+      isExplicitWidgetAgentIdKnown,
+      resolvePilotWidgetProfile,
+      authorizeWidgetProfileAccess,
+    } = await import("./config/pilotWidgets.js");
     if (!isExplicitWidgetAgentIdKnown(rawAgentId)) {
       return res.status(404).json({ success: false, error: "Asistente no encontrado." });
     }
     const pilot = resolvePilotWidgetProfile(rawAgentId, defaultAdminId);
-    const ownerUserId = pilot.calendarOwnerUserId;
-    const isExternalClientWidget = Boolean(pilot.isPilotClient && pilot.agentId.startsWith("cli_") && !isMetricsAdminUser(ownerUserId));
-
-    if (isExternalClientWidget) {
-      const ownerCaps = await resolveUserCapabilities(ownerUserId).catch(() => null);
-      if (!ownerCaps || !hasExternalChannelsAccess(ownerCaps)) {
-        return res.status(403).json({ success: false, error: "Asistente web temporalmente inactivo." });
-      }
+    const authz = await authorizeWidgetProfileAccess(pilot, cleanToken);
+    if (!authz.allowed) {
+      return res.status(authz.statusCode).json({ success: false, error: authz.error || "Asistente no autorizado." });
     }
+
+    const ownerUserId = pilot.calendarOwnerUserId;
+    const isExternalClientWidget = Boolean(pilot.isPilotClient && !pilot.isPublicDemo && !isMetricsAdminUser(ownerUserId));
 
     const bookThreat =
       checkWebWidgetThreat(leadName, "nombre") ||
@@ -1844,6 +1876,38 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json({ limit: "32kb
       messages: rawChatHistory,
     });
     const slotTimes = computeMadridSlotIsoRange(startRaw, 30);
+    const voiceChoice = String(voice || "").toLowerCase().includes("alvaro") ? "Alvaro" : "Lucia";
+
+    // Contención inmediata: en demos públicas (/demo/*), ejecutar simulación pura sin leer/escribir Calendar, Sheets, CRM ni Telegram reales.
+    if (pilot.isPublicDemo) {
+      const displaySlot = safeSlotLabel || `${slotTimes.fechaCita} ${slotTimes.horaCita}`;
+      const simConfirmation = pilot.buildBookingConfirmation(leadName, leadEmail, displaySlot);
+      let simAudioUrl: string | null = null;
+      try {
+        const cleanSpeech = cleanTextForTTS(simConfirmation);
+        const audioPaths = await voiceService.textToSpeech(cleanSpeech, 0, voiceChoice);
+        if (audioPaths && audioPaths.length > 0 && fs.existsSync(audioPaths[0])) {
+          simAudioUrl = `/marketing-media/${path.basename(audioPaths[0])}`;
+        }
+      } catch (ttsErr: any) {
+        console.warn("⚠️ [Widget Book Demo] Falló síntesis TTS:", ttsErr.message);
+      }
+
+      trackEvent(ANALYTICS_EVENTS.WEB_BOOKING_COMPLETED, "web", buildWebActorId(req, safeSession), {
+        agentId: pilot.agentId,
+        simulated: true,
+        calendarOk: false,
+        sheetOk: false,
+        hasMeet: false,
+      });
+
+      return res.json({
+        success: true,
+        simulated: true,
+        replyText: simConfirmation,
+        audioUrl: simAudioUrl,
+      });
+    }
     const avail = await isCalendarSlotFree(ownerUserId, slotTimes.startIso, 30);
     if (avail.verified && !avail.free) {
       return res.status(409).json({
@@ -1866,14 +1930,11 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json({ limit: "32kb
     if (!calRes.ok || !calRes.eventId) {
       return res.status(502).json({
         success: false,
-        error: calRes.error || "No se pudo registrar la cita en Google Calendar.",
-        calendarResult: calRes.formattedMessage,
+        error: "No se pudo registrar la cita en Google Calendar.",
       });
     }
 
-    const voiceChoice = String(voice || "").toLowerCase().includes("alvaro") ? "Alvaro" : "Lucia";
-
-    // Registro en Sheet canónica global SOLO para Silvania/demos propias (nunca mezclar clientes cli_<id> en hoja del fundador)
+    // Registro en Sheet canónica global SOLO para Silvania oficial (nunca mezclar clientes cli_<id> en hoja del fundador)
     const sheetRes = isExternalClientWidget
       ? { ok: true, spreadsheetId: "", sheetLink: "", deduplicated: false, error: undefined }
       : await appendLeadRow(
@@ -1945,6 +2006,7 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json({ limit: "32kb
       slotLabel: (safeSlotLabel || startRaw).slice(0, 60),
       agentId: pilot.agentId,
       leadTag: pilot.leadChannelLabel,
+      simulated: false,
       calendarOk: true,
       sheetOk: sheetRes.ok,
       hasMeet: Boolean(calRes.meetLink),
@@ -2011,14 +2073,10 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json({ limit: "32kb
 
     return res.json({
       success: true,
+      simulated: false,
       replyText: confirmationText,
       audioUrl,
-      calendarResult: calRes.formattedMessage,
-      eventId: calRes.eventId,
-      eventLink: calRes.eventLink,
       meetLink: calRes.meetLink || null,
-      sheetRecorded: sheetRes.ok,
-      sheetLink: sheetRes.sheetLink,
     });
   } catch (err: any) {
     console.error("❌ Error en /api/widget/book:", err);
@@ -3549,24 +3607,26 @@ app.get("/oauth", (req: any, res: any) => {
   `);
 });
 
-if (PUBLIC_URL) {
-  app.use(express.json());
-  app.post(`/bot${config.telegram.token}`, (req: any, res: any) => {
-    res.sendStatus(200);
-    bot.handleUpdate(req.body).catch(err => {
-      console.error("❌ Error procesando update de Telegram:", err);
+if (!IS_HTTP_TEST_MODE) {
+  if (PUBLIC_URL) {
+    app.use(express.json());
+    app.post(`/bot${config.telegram.token}`, (req: any, res: any) => {
+      res.sendStatus(200);
+      bot.handleUpdate(req.body).catch(err => {
+        console.error("❌ Error procesando update de Telegram:", err);
+      });
     });
-  });
-  bot.api.setWebhook(`${PUBLIC_URL}/bot${config.telegram.token}`).then(() => {
-    console.log(`📡 Webhook configurado con éxito en: ${PUBLIC_URL}/bot${config.telegram.token}`);
-  }).catch(err => {
-    console.error("❌ Error configurando webhook:", err.message);
+    bot.api.setWebhook(`${PUBLIC_URL}/bot${config.telegram.token}`).then(() => {
+      console.log(`📡 Webhook configurado con éxito en: ${PUBLIC_URL}/bot${config.telegram.token}`);
+    }).catch(err => {
+      console.error("❌ Error configurando webhook:", err.message);
+    });
+  }
+
+  app.listen(PORT, () => {
+    console.log(`📡 Servidor Express de callback OAuth escuchando en puerto ${PORT}`);
   });
 }
-
-app.listen(PORT, () => {
-  console.log(`📡 Servidor Express de callback OAuth escuchando en puerto ${PORT}`);
-});
 
 // Función para el Cron del mensaje matutino diario
 export async function sendMorningMessages(botInstance: Bot) {
@@ -3774,11 +3834,13 @@ function startMorningCron(botInstance: Bot) {
   }, 30 * 1000); // Comprobar cada 30 segundos
 }
 
-// Iniciar cron matutino
-startMorningCron(bot);
+if (!IS_HTTP_TEST_MODE) {
+  // Iniciar cron matutino
+  startMorningCron(bot);
 
-// Iniciar cron de marketing rotativo exclusivo para administradores (HITL)
-startMarketingAdminCron(bot);
+  // Iniciar cron de marketing rotativo exclusivo para administradores (HITL)
+  startMarketingAdminCron(bot);
+}
 
 // Middleware de prioridad absoluta para el administrador Jesús
 bot.use(async (ctx, next) => {
@@ -3879,12 +3941,6 @@ bot.use(async (ctx, next) => {
   }
   await next();
 });
-
-function isMetricsAdminUser(userId?: number): boolean {
-  if (!userId) return false;
-  const adminIds = config.marketing?.adminIds || [1572946817];
-  return userId === 1572946817 || adminIds.includes(userId);
-}
 
 async function handleHelpCommand(ctx: any) {
   const userId = ctx.from?.id;
@@ -4874,7 +4930,9 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
         `🔔 **Webhooks Unipile configurados**\n` +
           `• URL destino: \`${targetUrl}\`\n` +
           `• Creados ahora: ${reg.created.length > 0 ? reg.created.join(", ") : "ninguno"}\n` +
-          `• Ya existentes: ${reg.alreadyPresent.length > 0 ? reg.alreadyPresent.join(", ") : "ninguno"}`
+          `• Actualizados con seguridad: ${reg.updated.length > 0 ? reg.updated.join(", ") : "ninguno"}\n` +
+          `• Ya al día: ${reg.alreadyPresent.length > 0 ? reg.alreadyPresent.join(", ") : "ninguno"}\n` +
+          `• Cabecera \`Unipile-Auth\`: ${reg.hasAuthHeaders ? "✅ activa" : "⚠️ no configurada (define UNIPILE_WEBHOOK_SECRET)"}`
       );
     }
 
@@ -4884,7 +4942,7 @@ async function handleWhatsAppCommand(ctx: any, rawArgsInput: string = "") {
       return await safeReply(ctx, formatUnipileLinkErrorForUser(whRes, "WEBHOOKS", unipileService.getDsnUrl()));
     }
     const listLines = whRes.webhooks.length > 0
-      ? whRes.webhooks.map((w) => `• \`${w.source}\` → ${w.request_url}`).join("\n")
+      ? whRes.webhooks.map((w) => `• \`${w.source}\` → ${w.request_url} (${w.hasUnipileAuthHeader ? "🔐 Unipile-Auth" : "⚠️ sin cabecera secreta"})`).join("\n")
       : "_No hay webhooks registrados aún en este DSN de Unipile._";
     return await safeReply(
       ctx,
@@ -6980,13 +7038,15 @@ bot.on("message:video", async (ctx) => {
 });
 
 // Iniciar bot
-if (!PUBLIC_URL) {
-  console.log("🚀 SilvaniaCoreAgent encendido y activo (Long Polling)...");
-  bot.start().catch(err => {
-      console.error("❌ Error iniciando el bot:", err);
-  });
-} else {
-  console.log("🚀 SilvaniaCoreAgent encendido y activo (Webhooks)...");
+if (!IS_HTTP_TEST_MODE) {
+  if (!PUBLIC_URL) {
+    console.log("🚀 SilvaniaCoreAgent encendido y activo (Long Polling)...");
+    bot.start().catch(err => {
+        console.error("❌ Error iniciando el bot:", err);
+    });
+  } else {
+    console.log("🚀 SilvaniaCoreAgent encendido y activo (Webhooks)...");
+  }
 }
 
 // Manejo de apagado gracioso para evitar errores 409 (Conflict)

@@ -20,6 +20,7 @@
   if (!baseUrl) baseUrl = window.location.origin;
 
   var agentId = (currentScript && currentScript.getAttribute("data-agent-id")) || "silvania";
+  var widgetToken = (currentScript && currentScript.getAttribute("data-widget-token")) || "";
   var defaultVoice = (currentScript && currentScript.getAttribute("data-voice")) || "Lucia";
   var widgetTitle = (currentScript && currentScript.getAttribute("data-title")) || "Habla con Silvania";
   var widgetBrand = (currentScript && currentScript.getAttribute("data-brand")) || "Silvania AI";
@@ -323,6 +324,7 @@
           slotStart: slot.start,
           slotLabel: slot.label,
           agentId: agentId,
+          widgetToken: widgetToken || undefined,
           voice: defaultVoice,
           sessionId: state.sessionId,
           chatHistory: state.history.slice(-10),
@@ -390,6 +392,7 @@
         message: trimmed,
         history: state.history.slice(-8),
         agentId: agentId,
+        widgetToken: widgetToken || undefined,
         voice: defaultVoice,
         sessionId: state.sessionId,
       }),

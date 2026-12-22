@@ -709,7 +709,7 @@ export async function resolveWidgetBookingState(
         autoOpenSlot: null,
         requestedSlotStatus: "exact_busy",
         requestedLabel: requestedOption.label,
-        unavailableReason: check.conflictingSummary || "Ese horario ya está ocupado en Google Calendar",
+        unavailableReason: "Ese horario ya está ocupado en Google Calendar",
       };
     }
 

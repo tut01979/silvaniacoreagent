@@ -37,6 +37,56 @@ export interface UnipileRemoteAccount {
   status?: string;
 }
 
+export interface UnipileWebhookPolicyResult {
+  secretConfigured: boolean;
+  secretValid: boolean;
+  rejectWith401: boolean;
+  allowPrivilegedOwner: boolean;
+}
+
+export function isValidUnipileWebhookSecret(
+  headers: Record<string, any> | undefined,
+  envSecret?: string,
+  opts: { failClosedWhenMissingSecret?: boolean } = {}
+): boolean {
+  const configured = String(envSecret || "").trim();
+  if (!configured) {
+    return opts.failClosedWhenMissingSecret ? false : true;
+  }
+  const h = headers || {};
+  const authHeader = String(h.authorization || "").trim();
+  const bearer = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
+  const candidates = [
+    String(h["unipile-auth"] || "").trim(),
+    bearer,
+    String(h["x-webhook-secret"] || "").trim(),
+    String(h["x-unipile-signature"] || "").trim(),
+  ].filter(Boolean);
+  return candidates.some((c) => safeTimingEqual(c, configured));
+}
+
+export function evaluateUnipileWebhookPolicy(params: {
+  headers?: Record<string, any>;
+  envSecret?: string;
+  strictMode?: boolean;
+}): UnipileWebhookPolicyResult {
+  const secretConfigured = Boolean(String(params.envSecret || "").trim());
+  const secretValid =
+    secretConfigured &&
+    isValidUnipileWebhookSecret(params.headers, params.envSecret, {
+      failClosedWhenMissingSecret: true,
+    });
+  // Fail-closed obligatorio en mensajería, desconexiones y registros: si falta el secreto o la cabecera no valida, 401.
+  const rejectWith401 = !secretConfigured || !secretValid;
+  const allowPrivilegedOwner = secretConfigured && secretValid;
+  return {
+    secretConfigured,
+    secretValid,
+    rejectWith401,
+    allowPrivilegedOwner,
+  };
+}
+
 function getUnipileStateSecret(): string {
   return process.env.UNIPILE_STATE_SECRET?.trim() || getOAuthStateSecret();
 }
@@ -413,7 +463,7 @@ export const unipileService = {
     return {
       chatId: chatId || `sim_chat_${Date.now()}`,
       messageId,
-      accountId: body.account_id || body.accountId || process.env.UNIPILE_ACCOUNT_ID || undefined,
+      accountId: body.account_id || body.accountId || undefined,
       provider,
       senderId,
       senderProviderId,
@@ -975,7 +1025,13 @@ export const unipileService = {
    */
   async listWebhooks(): Promise<{
     ok: boolean;
-    webhooks: Array<{ id: string; request_url: string; source: string; events?: string[] }>;
+    webhooks: Array<{
+      id: string;
+      request_url: string;
+      source: string;
+      events?: string[];
+      hasUnipileAuthHeader?: boolean;
+    }>;
     error?: string;
     errorType?: string;
     httpStatus?: number;
@@ -997,12 +1053,19 @@ export const unipileService = {
       const items = Array.isArray(data?.items) ? data.items : Array.isArray(data) ? data : [];
       const webhooks = items
         .filter((w: any) => w && (w.id || w.request_url))
-        .map((w: any) => ({
-          id: String(w.id || ""),
-          request_url: String(w.request_url || w.url || ""),
-          source: String(w.source || "unknown"),
-          events: Array.isArray(w.events) ? w.events.map(String) : undefined,
-        }));
+        .map((w: any) => {
+          const rawHeaders = Array.isArray(w.headers) ? w.headers : [];
+          const hasUnipileAuthHeader = rawHeaders.some(
+            (hdr: any) => String(hdr?.key || "").trim().toLowerCase() === "unipile-auth" && Boolean(hdr?.value)
+          );
+          return {
+            id: String(w.id || ""),
+            request_url: String(w.request_url || w.url || ""),
+            source: String(w.source || "unknown"),
+            events: Array.isArray(w.events) ? w.events.map(String) : undefined,
+            hasUnipileAuthHeader,
+          };
+        });
       return { ok: true, webhooks };
     } catch (err: any) {
       return { ok: false, webhooks: [], error: err.message };
@@ -1012,20 +1075,29 @@ export const unipileService = {
   /**
    * Garantiza que Unipile tenga registrados los webhooks de mensajería y estado de cuenta.
    */
-  async ensureWebhookRegistered(webhookUrl: string): Promise<{
+  async ensureWebhookRegistered(
+    webhookUrl: string,
+    opts?: { webhookSecret?: string; forceRecreate?: boolean }
+  ): Promise<{
     ok: boolean;
     created: string[];
+    updated: string[];
     alreadyPresent: string[];
+    hasAuthHeaders: boolean;
     error?: string;
     errorType?: string;
     httpStatus?: number;
   }> {
+    const webhookSecret = String(opts?.webhookSecret ?? process.env.UNIPILE_WEBHOOK_SECRET ?? "").trim();
+    const hasAuthHeaders = Boolean(webhookSecret);
     const existing = await this.listWebhooks();
     if (!existing.ok) {
       return {
         ok: false,
         created: [],
+        updated: [],
         alreadyPresent: [],
+        hasAuthHeaders,
         error: existing.error,
         errorType: existing.errorType,
         httpStatus: existing.httpStatus,
@@ -1035,27 +1107,52 @@ export const unipileService = {
     const dsn = this.getDsnUrl();
     const apiKey = process.env.UNIPILE_API_KEY!.trim();
     const normalizedTarget = webhookUrl.trim().replace(/\/+$/, "");
+    const headersSpec: Array<{ key: string; value: string }> = [
+      { key: "Content-Type", value: "application/json" },
+      ...(webhookSecret ? [{ key: "Unipile-Auth", value: webhookSecret }] : []),
+    ];
     const requiredSpecs: Array<{ source: string; payload: Record<string, any> }> = [
       {
         source: "messaging",
-        payload: { request_url: normalizedTarget, source: "messaging", events: ["message_received"] },
+        payload: {
+          request_url: normalizedTarget,
+          source: "messaging",
+          events: ["message_received"],
+          headers: headersSpec,
+        },
       },
       {
         source: "account_status",
-        payload: { request_url: normalizedTarget, source: "account_status" },
+        payload: {
+          request_url: normalizedTarget,
+          source: "account_status",
+          headers: headersSpec,
+        },
       },
     ];
 
     const created: string[] = [];
+    const updated: string[] = [];
     const alreadyPresent: string[] = [];
 
     for (const spec of requiredSpecs) {
-      const hasIt = existing.webhooks.some(
+      const existingMatch = existing.webhooks.find(
         (w) => w.source === spec.source && w.request_url.replace(/\/+$/, "") === normalizedTarget
       );
-      if (hasIt) {
-        alreadyPresent.push(spec.source);
-        continue;
+      if (existingMatch) {
+        const needsHeaderUpgrade =
+          Boolean(opts?.forceRecreate) ||
+          (Boolean(webhookSecret) && !existingMatch.hasUnipileAuthHeader);
+        if (!needsHeaderUpgrade) {
+          alreadyPresent.push(spec.source);
+          continue;
+        }
+        if (existingMatch.id) {
+          await fetch(`${dsn}/api/v1/webhooks/${encodeURIComponent(existingMatch.id)}`, {
+            method: "DELETE",
+            headers: { "X-API-KEY": apiKey, Accept: "application/json" },
+          }).catch(() => {});
+        }
       }
       try {
         const res = await fetch(`${dsn}/api/v1/webhooks`, {
@@ -1068,18 +1165,28 @@ export const unipileService = {
           body: JSON.stringify(spec.payload),
         });
         if (res.ok) {
-          created.push(spec.source);
+          if (existingMatch) updated.push(spec.source);
+          else created.push(spec.source);
         } else {
           const d: any = await res.json().catch(() => ({}));
           const { errMsg, errorType } = parseUnipileError(res.status, d);
-          return { ok: false, created, alreadyPresent, error: errMsg, errorType, httpStatus: res.status };
+          return {
+            ok: false,
+            created,
+            updated,
+            alreadyPresent,
+            hasAuthHeaders,
+            error: errMsg,
+            errorType,
+            httpStatus: res.status,
+          };
         }
       } catch (err: any) {
-        return { ok: false, created, alreadyPresent, error: err.message };
+        return { ok: false, created, updated, alreadyPresent, hasAuthHeaders, error: err.message };
       }
     }
 
-    return { ok: true, created, alreadyPresent };
+    return { ok: true, created, updated, alreadyPresent, hasAuthHeaders };
   },
 
   /**

@@ -201,6 +201,12 @@ function formatPlanLabel(planKey: NormalizedPlanKey): string {
   }
 }
 
+export function isMetricsAdminUser(userId?: number): boolean {
+  if (!userId) return false;
+  const adminIds = config.marketing?.adminIds || [1572946817];
+  return userId === 1572946817 || adminIds.includes(userId);
+}
+
 /**
  * Resuelve en un único punto qué plan y módulos (CoreAgent, Setter, Marketing) tiene contratados
  * o habilitados el usuario, sin depender de presuposiciones ni mostrar opciones fuera de su plan.
@@ -209,9 +215,7 @@ export async function resolveUserCapabilities(
   userId: number,
   opts?: ResolveCapabilitiesOptions
 ): Promise<UserPlanCapabilities> {
-  const adminIds = config.marketing?.adminIds || [1572946817];
-  const isAdmin =
-    opts?.isAdminOverride ?? (userId === 1572946817 || adminIds.includes(userId));
+  const isAdmin = opts?.isAdminOverride ?? isMetricsAdminUser(userId);
   const oauthTier: "prod" | "beta" =
     (opts?.isBetaOverride ?? isBetaUser(userId)) ? "beta" : "prod";
 

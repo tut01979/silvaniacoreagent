@@ -366,6 +366,20 @@ export const dbService = {
     return row ? row.email : null;
   },
 
+  hasProvisionedClientAccount: (userId: number): boolean => {
+    if (!Number.isFinite(userId) || userId <= 0) return false;
+    try {
+      return Boolean(
+        db.prepare("SELECT 1 FROM user_accounts WHERE userId = ? LIMIT 1").get(userId) ||
+        db.prepare("SELECT 1 FROM user_subscriptions WHERE userId = ? LIMIT 1").get(userId) ||
+        db.prepare("SELECT 1 FROM user_tokens WHERE userId = ? LIMIT 1").get(userId) ||
+        db.prepare("SELECT 1 FROM unipile_accounts WHERE userId = ? LIMIT 1").get(userId)
+      );
+    } catch {
+      return false;
+    }
+  },
+
   getAllUsers: async (): Promise<{ userId: number; email: string }[]> => {
     if (config.db.useFirebase) {
       try {

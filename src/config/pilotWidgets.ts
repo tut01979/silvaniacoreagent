@@ -1,5 +1,13 @@
 import fs from "fs";
 import path from "path";
+import { dbService } from "../database/db.js";
+import { signScopedToken, verifyScopedToken } from "../services/authHelper.js";
+import {
+  hasExternalChannelsAccess,
+  isMetricsAdminUser,
+  resolveUserCapabilities,
+  type UserPlanCapabilities,
+} from "../services/planCapabilities.js";
 import { userWorkspaceProfile } from "../services/userWorkspaceProfile.js";
 
 export interface WidgetSlotPair {
@@ -12,6 +20,7 @@ export interface WidgetSlotPair {
 export interface PilotWidgetConfig {
   agentId: string;
   isPilotClient: boolean;
+  isPublicDemo?: boolean;
   displayName: string;
   /**
    * Cuenta Google / Telegram userId propietario del calendario del piloto o cliente.
@@ -130,33 +139,34 @@ function buildSectorDemoWidgetProfile(preset: SectorDemoPreset, ownerAdminId: nu
   return {
     agentId: preset.agentId,
     isPilotClient: true,
+    isPublicDemo: true,
     displayName: preset.displayName,
     calendarOwnerUserId: ownerAdminId,
     leadChannelLabel: preset.leadChannelLabel,
     initialGreeting: preset.initialGreeting,
     extraNotesPrefix: preset.extraNotesPrefix,
     buildSystemPrompt: (slots, channelMode = "web") =>
-      `Eres la ${preset.roleTitle}, representando una web demostración real construida con Silvania.ai.\n` +
+      `Eres la ${preset.roleTitle}, en una demostración pública interactiva de Silvania.ai.\n` +
       `Hablas en primera persona femenina, con trato cercano, elegante, claro y directo en español.\n\n` +
       `DATOS DE ESTA DEMO (${preset.displayName}):\n` +
       `- Ámbito: ${preset.locationLabel}\n` +
       `- Servicios demostrativos: ${preset.servicesList}\n` +
-      `- Regla de precios: NUNCA inventes tarifas cerradas ni promesas médicas/técnicas irrevocables; orienta que los presupuestos finales se personalizan tras la valoración y pueden generarse en minutos desde Silvania.\n\n` +
-      `FLUJO DE ATENCIÓN DIAGNÓSTICA Y CITA (PASO A PASO):\n` +
+      `- Regla de simulación y precios: Esta demostración usa horarios ficticios de ejemplo y NO agenda citas ni guarda datos en agendas o hojas reales. NUNCA inventes tarifas cerradas ni des diagnósticos médicos/técnicos definitivos.\n\n` +
+      `FLUJO DE ATENCIÓN DIAGNÓSTICA Y CITA SIMULADA (PASO A PASO):\n` +
       `1. PREGUNTA PRIMERO POR SU PROBLEMA O NECESIDAD CONCRETA: Comprueba el historial. Si el visitante solo saluda ("hola", "buenos días"), da solo su nombre o pide "quiero cita" SIN haber contado todavía qué le ocurre o qué tratamiento/servicio necesita exactamente, NO sueltes todavía los huecos del calendario (salvo que él ya pida un día u hora específicos). Pregúntale primero con cercanía: "${preset.diagnosticQuestion}"\n` +
-      `2. DESPUÉS OFRECE LOS HUECOS REALES: En cuanto el visitante cuente qué le ocurre o qué servicio busca (boca/sonrisa, coche/moto, estancia de reforma, tratamiento estético), responde con empatía en 1 frase breve recogiendo su motivo para la ficha de la cita y ofrece los DOS HUECOS LIBRES REALES verificados en agenda para su ${preset.bookingNoun}: "${slots.primaryLabel}" o "${slots.secondaryLabel}". Termina preguntando: "¿Cuál de los dos te viene mejor?"\n` +
+      `2. DESPUÉS OFRECE HUECOS SIMULADOS DE DEMO: En cuanto el visitante cuente qué le ocurre o qué servicio busca (boca/sonrisa, coche/moto, estancia de reforma, tratamiento estético), responde con empatía en 1 frase breve recogiendo su motivo y ofrece estos DOS HUECOS SIMULADOS para su ${preset.bookingNoun}: "${slots.primaryLabel}" o "${slots.secondaryLabel}". Termina preguntando: "¿Cuál de los dos prefieres para probar la reserva simulada?"\n` +
       (channelMode === "whatsapp"
-        ? `3. Si elige un hueco por WhatsApp: pide su nombre (si falta) y que escriba su email por texto para enviar la confirmación sin errores.\n`
-        : `3. Si elige día u hora sin pulsar botón: invítale a completar su nombre, email y detalle breve en el formulario de reserva de esta página para recibir su confirmación real.\n`) +
+        ? `3. Si elige un hueco por WhatsApp: pide su nombre (si falta) y su correo de ejemplo para completar la simulación.\n`
+        : `3. Si elige día u hora sin pulsar botón: invítale a completar su nombre, correo y detalle breve en el formulario de reserva simulada de esta página.\n`) +
       `4. Respuesta breve y natural pensada para lectura rápida y voz con Lucía (máximo 450 caracteres, sin asteriscos ni Markdown).`,
     buildFallbackReply: (userTurnsBefore, userMessage, slots, channelMode = "web") => {
       const asksSpecificDay = /\b(lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|hoy|ma[ñn]ana|\d{1,2}:\d{2})\b/i.test(userMessage);
       if (preset.needKeywords.test(userMessage) || asksSpecificDay || userTurnsBefore >= 2) {
         const tail =
           channelMode === "whatsapp"
-            ? "Dime cuál prefieres junto con tu nombre y correo para confirmarlo."
-            : "¿Cuál de los dos huecos prefieres para tu valoración?";
-        return `En ${preset.displayName} estaremos encantados de atenderte. Tengo disponibles ${slots.primaryLabel} o ${slots.secondaryLabel}. ${tail}`;
+            ? "Dime cuál prefieres junto con tu nombre para continuar la simulación."
+            : "¿Cuál de los dos huecos prefieres para probar la simulación?";
+        return `En ${preset.displayName} estaremos encantados de atenderte. En esta demo tengo libres simulados el ${slots.primaryLabel} o el ${slots.secondaryLabel}. ${tail}`;
       }
       if (userTurnsBefore >= 1 || /\b(cita|hora|reservar|agendar|hola)\b/i.test(userMessage)) {
         return preset.diagnosticQuestion;
@@ -170,8 +180,8 @@ function buildSectorDemoWidgetProfile(preset: SectorDemoPreset, ownerAdminId: nu
       `Email: ${leadEmail}\n` +
       (notes ? `Detalle: ${notes}\n` : "") +
       `Etiqueta origen: ${preset.leadChannelLabel}`,
-    buildBookingConfirmation: (leadName, leadEmail, slotDisplay) =>
-      `¡Perfecto, ${leadName}! Tu ${preset.bookingNoun} en ${preset.displayName} ha quedado registrada para el ${slotDisplay}. Hemos enviado la invitación a ${leadEmail}.`,
+    buildBookingConfirmation: (leadName, _leadEmail, slotDisplay) =>
+      `[Simulación Demo] ¡Perfecto, ${leadName}! Tu prueba de ${preset.bookingNoun} en ${preset.displayName} quedaría registrada para el ${slotDisplay}. Esta demo está aislada: no se ha creado ningún evento real, ni se ha enviado correo ni guardado datos fuera de esta simulación.`,
     buildAdminTelegramTitle: () => preset.telegramTitle,
   };
 }
@@ -250,11 +260,13 @@ export function buildClientWidgetEmbedSnippet(params: {
   const brand = (params.brandName || "Mi Negocio").replace(/"/g, "'");
   const voice = params.voiceName && params.voiceName.toLowerCase().includes("alvaro") ? "Alvaro" : "Lucia";
   const agentId = `cli_${params.userId}`;
+  const widgetToken = signScopedToken("widget", agentId, 3650 * 24 * 3600);
   const cleanBase = params.baseUrl.replace(/\/$/, "");
   return (
     `<script\n` +
     `  src="${cleanBase}/widget.js"\n` +
     `  data-agent-id="${agentId}"\n` +
+    `  data-widget-token="${widgetToken}"\n` +
     `  data-voice="${voice}"\n` +
     `  data-title="Habla con ${brand}"\n` +
     `  data-brand="${brand}"\n` +
@@ -269,8 +281,154 @@ export function isExplicitWidgetAgentIdKnown(rawAgentId: string | undefined): bo
   if (!rawTrimmed) return true;
   const normalized = rawTrimmed.toLowerCase();
   if (normalized === "silvania" || normalized === "default") return true;
-  if (/^(?:cli|u)_(\d{4,20})$/.test(normalized)) return true;
+  if (/^cli_(\d{4,20})$/.test(normalized)) return true;
   return normalized in SILVANIA_DEMO_PRESETS;
+}
+
+export interface WidgetAccessAuthorizationResult {
+  allowed: boolean;
+  statusCode: number;
+  mode: "public_demo" | "silvania_official" | "pilot_client" | "denied";
+  reason?: string;
+  error?: string;
+}
+
+export interface WidgetAccessDeps {
+  isAdminUser?: (userId: number) => boolean;
+  hasProvisionedAccount?: (userId: number) => Promise<boolean>;
+  resolveCapabilities?: (userId: number) => Promise<UserPlanCapabilities | null>;
+  hasExternalChannels?: (caps: UserPlanCapabilities) => boolean;
+  getWidgetEnabledSetting?: (userId: number) => Promise<string | null>;
+  hasConfiguredProfileOrChannel?: (userId: number) => boolean;
+  verifyToken?: (token: string, expectedAgentId: string) => boolean;
+  requireToken?: boolean;
+}
+
+/**
+ * Autoriza el acceso público a un perfil de widget exclusivamente mediante validación en servidor
+ * (cuenta real provisionada, plan/canales activos, estado habilitado, bloqueo del perfil del fundador
+ * y token anti-manipulación cuando se aporta o se exige).
+ */
+export async function authorizeWidgetProfileAccess(
+  pilot: PilotWidgetConfig,
+  providedWidgetToken?: string,
+  deps: WidgetAccessDeps = {}
+): Promise<WidgetAccessAuthorizationResult> {
+  if (pilot.isPublicDemo) {
+    return { allowed: true, statusCode: 200, mode: "public_demo" };
+  }
+  if (!pilot.isPilotClient) {
+    return { allowed: true, statusCode: 200, mode: "silvania_official" };
+  }
+
+  const ownerId = pilot.calendarOwnerUserId;
+  const isAdminFn = deps.isAdminUser || isMetricsAdminUser;
+  if (!Number.isFinite(ownerId) || ownerId <= 0 || isAdminFn(ownerId)) {
+    return {
+      allowed: false,
+      statusCode: 403,
+      mode: "denied",
+      reason: "founder_profile_blocked_public",
+      error: "Asistente no disponible públicamente.",
+    };
+  }
+
+  const hasAccountFn =
+    deps.hasProvisionedAccount ||
+    (async (uid: number) => {
+      if (dbService.hasProvisionedClientAccount(uid)) return true;
+      const [sub, email] = await Promise.all([
+        dbService.getSubscription(uid).catch(() => null),
+        dbService.getUserEmail(uid).catch(() => null),
+      ]);
+      return Boolean(sub || email);
+    });
+
+  if (!(await hasAccountFn(ownerId))) {
+    return {
+      allowed: false,
+      statusCode: 403,
+      mode: "denied",
+      reason: "account_not_found",
+      error: "Asistente no autorizado.",
+    };
+  }
+
+  const resolveCapsFn = deps.resolveCapabilities || ((uid: number) => resolveUserCapabilities(uid));
+  const caps = await resolveCapsFn(ownerId).catch(() => null);
+  const extCheck = deps.hasExternalChannels || hasExternalChannelsAccess;
+  if (!caps || caps.isBlocked || !extCheck(caps)) {
+    return {
+      allowed: false,
+      statusCode: 403,
+      mode: "denied",
+      reason: "plan_inactive",
+      error: "Este asistente web está temporalmente desactivado.",
+    };
+  }
+
+  const getSettingFn =
+    deps.getWidgetEnabledSetting || ((uid: number) => dbService.getDriveFolder(uid, "widget:ENABLED"));
+  const widgetSetting = await getSettingFn(ownerId).catch(() => null);
+  if (widgetSetting === "false") {
+    return {
+      allowed: false,
+      statusCode: 403,
+      mode: "denied",
+      reason: "widget_disabled",
+      error: "Este asistente web está deshabilitado por su propietario.",
+    };
+  }
+
+  const hasProfileOrChannelFn =
+    deps.hasConfiguredProfileOrChannel ||
+    ((uid: number) => {
+      const prof = userWorkspaceProfile.getLocalProfile(uid, false);
+      const hasBrand = Boolean(prof?.nombreMarca && prof.nombreMarca.trim().length > 0);
+      const hasChannel = dbService
+        .getUserUnipileAccounts(uid)
+        .some((a) => a.status === "active");
+      return hasBrand || hasChannel;
+    });
+
+  if (widgetSetting !== "true" && !hasProfileOrChannelFn(ownerId)) {
+    return {
+      allowed: false,
+      statusCode: 403,
+      mode: "denied",
+      reason: "widget_not_enabled",
+      error: "Este asistente web todavía no está habilitado.",
+    };
+  }
+
+  const cleanToken = String(providedWidgetToken || "").trim();
+  const requireToken =
+    deps.requireToken ??
+    (String(process.env.REQUIRE_WIDGET_TOKEN || "").trim().toLowerCase() === "true");
+  const verifyFn =
+    deps.verifyToken || ((tok: string, expectedId: string) => verifyScopedToken("widget", tok, expectedId).valid);
+
+  if (cleanToken) {
+    if (!verifyFn(cleanToken, pilot.agentId)) {
+      return {
+        allowed: false,
+        statusCode: 403,
+        mode: "denied",
+        reason: "invalid_widget_token",
+        error: "Token de asistente inválido o caducado.",
+      };
+    }
+  } else if (requireToken) {
+    return {
+      allowed: false,
+      statusCode: 403,
+      mode: "denied",
+      reason: "missing_widget_token",
+      error: "Se requiere token de asistente válido.",
+    };
+  }
+
+  return { allowed: true, statusCode: 200, mode: "pilot_client" };
 }
 
 export function resolvePilotWidgetProfile(
@@ -280,8 +438,8 @@ export function resolvePilotWidgetProfile(
   const rawTrimmed = String(rawAgentId || "silvania").trim();
   const normalized = rawTrimmed.toLowerCase();
 
-  // 1. Cliente dinámico vinculado en Telegram + Google Drive (ej. cli_1572946817 / u_1572946817)
-  const clientMatch = normalized.match(/^(?:cli|u)_(\d{4,20})$/);
+  // 1. Cliente dinámico vinculado en Telegram + Google Drive (exclusivamente cli_<userId>)
+  const clientMatch = normalized.match(/^cli_(\d{4,20})$/);
   if (clientMatch?.[1]) {
     const clientUserId = parseInt(clientMatch[1], 10);
     if (Number.isFinite(clientUserId) && clientUserId > 0) {
@@ -298,6 +456,7 @@ export function resolvePilotWidgetProfile(
   return {
     agentId: rawTrimmed.slice(0, 40) || "silvania",
     isPilotClient: false,
+    isPublicDemo: false,
     displayName: "Silvania AI",
     calendarOwnerUserId: defaultAdminId,
     leadChannelLabel: "Widget Web",
