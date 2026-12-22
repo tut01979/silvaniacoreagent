@@ -19,6 +19,7 @@ import {
   checkMaliciousPattern, 
   checkMaliciousFilename, 
   checkWebWidgetThreat,
+  formatSafeErrorForLog,
   sanitizeControlChars,
   sanitizeWidgetHistory,
   handleSecurityAlert, 
@@ -3593,20 +3594,35 @@ app.get("/oauth", (req: any, res: any) => {
   `);
 });
 
+export async function registerTelegramWebhook(
+  botInstance: { api: { setWebhook: (url: string) => Promise<unknown> } },
+  publicUrl: string,
+  botToken: string,
+  logger: Pick<Console, "log" | "error"> = console
+): Promise<boolean> {
+  const cleanBase = String(publicUrl || "").trim().replace(/\/+$/, "");
+  const cleanToken = String(botToken || "").trim();
+  if (!cleanBase || !cleanToken) return false;
+  try {
+    await botInstance.api.setWebhook(`${cleanBase}/bot${cleanToken}`);
+    logger.log("📡 Webhook de Telegram configurado correctamente.");
+    return true;
+  } catch (err: any) {
+    logger.error("❌ Error configurando webhook de Telegram:", formatSafeErrorForLog(err));
+    return false;
+  }
+}
+
 if (!IS_HTTP_TEST_MODE) {
   if (PUBLIC_URL) {
     app.use(express.json());
     app.post(`/bot${config.telegram.token}`, (req: any, res: any) => {
       res.sendStatus(200);
       bot.handleUpdate(req.body).catch(err => {
-        console.error("❌ Error procesando update de Telegram:", err);
+        console.error("❌ Error procesando update de Telegram:", formatSafeErrorForLog(err));
       });
     });
-    bot.api.setWebhook(`${PUBLIC_URL}/bot${config.telegram.token}`).then(() => {
-      console.log(`📡 Webhook configurado con éxito en: ${PUBLIC_URL}/bot${config.telegram.token}`);
-    }).catch(err => {
-      console.error("❌ Error configurando webhook:", err.message);
-    });
+    void registerTelegramWebhook(bot, PUBLIC_URL, config.telegram.token);
   }
 
   app.listen(PORT, () => {
@@ -6533,7 +6549,7 @@ bot.on("message:photo", async (ctx) => {
     await safeReply(ctx, response);
     await sendPendingGeneratedDocuments(ctx, userId);
   } catch (error) {
-    console.error("Error procesando foto:", error);
+    console.error("Error procesando foto:", formatSafeErrorForLog(error));
     await ctx.reply("❌ No pude procesar o subir la imagen.");
   } finally {
     stopTyping();
@@ -6636,7 +6652,7 @@ bot.on("message:document", async (ctx) => {
     await safeReply(ctx, response);
     await sendPendingGeneratedDocuments(ctx, userId);
   } catch (error) {
-    console.error("Error procesando documento:", error);
+    console.error("Error procesando documento:", formatSafeErrorForLog(error));
     await ctx.reply("❌ No pude procesar o subir el documento.");
   } finally {
     stopTyping();
@@ -6724,7 +6740,7 @@ bot.on("message:voice", async (ctx) => {
       }
     }
   } catch (error: any) {
-    console.error("Error procesando audio:", error);
+    console.error("Error procesando audio:", formatSafeErrorForLog(error));
     await ctx.reply(formatAgentFailureReply(error, "voz", userId)).catch(() => {});
   } finally {
     stopTyping();
@@ -6798,7 +6814,7 @@ bot.on("message:video_note", async (ctx) => {
       }
     }
   } catch (error) {
-    console.error("Error procesando videonota:", error);
+    console.error("Error procesando videonota:", formatSafeErrorForLog(error));
     await ctx.reply(formatAgentFailureReply(error, "videonota", userId)).catch(() => {});
   } finally {
     stopTyping();
@@ -6879,8 +6895,9 @@ async function handleTelegramMarketingVideoUpload(
         await ctx.reply(`❌ No se pudo preparar el borrador HITL: ${res.error || "error"}`);
       }
     } catch (err: any) {
-      console.error("❌ Error en /marketing publicar (video):", err?.message || err);
-      await ctx.reply(`❌ Error preparando tu vídeo para publicar: ${err?.message || err}`);
+      const safeErr = formatSafeErrorForLog(err);
+      console.error("❌ Error en /marketing publicar (video):", safeErr);
+      await ctx.reply(`❌ Error preparando tu vídeo para publicar: ${safeErr}`);
     } finally {
       if (tempVideoPath && fs.existsSync(tempVideoPath)) {
         try { fs.unlinkSync(tempVideoPath); } catch {}
@@ -7015,7 +7032,7 @@ bot.on("message:video", async (ctx) => {
     await safeReply(ctx, response);
     await sendPendingGeneratedDocuments(ctx, userId);
   } catch (error) {
-    console.error("Error procesando video:", error);
+    console.error("Error procesando video:", formatSafeErrorForLog(error));
     await ctx.reply(formatAgentFailureReply(error, "video", userId)).catch(() => {});
   } finally {
     stopTyping();

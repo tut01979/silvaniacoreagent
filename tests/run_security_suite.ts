@@ -7,6 +7,7 @@ const SUITES = [
   "tests/fase0a_security.test.ts",
   "tests/http_integration.test.ts",
   "tests/fase0b_integrity.test.ts",
+  "tests/secret_log_sanitization.test.ts",
 ];
 
 function cleanupDbFiles(dbPath: string) {

@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { config } from "../config/config.js";
 import { llmService } from "./llm.js";
+import { formatSafeErrorForLog } from "./security.js";
 
 async function downloadFileStreamToDisk(fileUrl: string, filePath: string): Promise<void> {
   const response = await axios({
@@ -30,11 +31,11 @@ async function downloadFileStreamToDisk(fileUrl: string, filePath: string): Prom
       resolve();
     });
     writer.on("error", (err) => {
-      console.error("Error escribiendo archivo de audio:", err);
+      console.error("Error escribiendo archivo de audio:", formatSafeErrorForLog(err));
       fail(err);
     });
     response.data.on("error", (err: any) => {
-      console.error("Error descargando audio de Telegram:", err);
+      console.error("Error descargando audio de Telegram:", formatSafeErrorForLog(err));
       fail(err);
     });
     response.data.pipe(writer);

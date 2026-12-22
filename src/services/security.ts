@@ -72,6 +72,40 @@ export function sanitizeControlChars(raw: unknown, maxLen: number = 2000): strin
     .slice(0, maxLen);
 }
 
+const SENSITIVE_URL_QUERY_KEYS =
+  "(?:token|secret|key|api_key|apikey|code|access_token|refresh_token|client_secret|unipile[-_]?auth|widgettoken|state|password)";
+
+/**
+ * Redacta rutas con tokens (/bot<token>, /file/bot<token>), parámetros sensibles en query string
+ * y ocurrencias literales del token de Telegram antes de imprimir mensajes o URLs en logs.
+ */
+export function sanitizeSecretUrlForLogs(input: unknown): string {
+  let text = String(input ?? "");
+  for (const candidate of [config.telegram?.token, process.env.TELEGRAM_BOT_TOKEN]) {
+    const cleanTok = String(candidate || "").trim();
+    if (cleanTok.length >= 6) {
+      text = text.split(cleanTok).join("[REDACTED]");
+    }
+  }
+  text = text.replace(/(\/(?:file\/)?bot)[^/\s?#"')]+/gi, "$1[REDACTED]");
+  text = text.replace(
+    new RegExp(`([?&]${SENSITIVE_URL_QUERY_KEYS}=)[^&\\s#"')]+`, "gi"),
+    "$1[REDACTED]"
+  );
+  return text.slice(0, 1000);
+}
+
+/**
+ * Extrae únicamente el mensaje sanitizado de un error (evita volcar objetos Axios con config.url/headers).
+ */
+export function formatSafeErrorForLog(err: unknown): string {
+  const msg =
+    err && typeof err === "object" && "message" in err && typeof (err as any).message === "string"
+      ? (err as any).message
+      : String(err ?? "unknown error");
+  return sanitizeSecretUrlForLogs(msg);
+}
+
 /**
  * Escanea un texto de chat en busca de patrones de inyección de comandos o RCE.
  * Diseñado para ZERO falsos positivos en español cotidiano ni en consultas legítimas de negocio/código.
