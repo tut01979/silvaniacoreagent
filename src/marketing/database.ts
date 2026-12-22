@@ -101,10 +101,18 @@ export const marketingDb = {
 
   listUserDrafts(userId: number, limit: number = 10): MarketingDraft[] {
     const stmt = prepareCached(
-      "SELECT data_json FROM marketing_drafts WHERE userId = ? ORDER BY created_at DESC LIMIT ?"
+      "SELECT id, data_json FROM marketing_drafts WHERE userId = ? ORDER BY created_at DESC LIMIT ?"
     );
-    const rows = stmt.all(userId, limit) as Array<{ data_json: string }>;
-    return rows.map(r => JSON.parse(r.data_json) as MarketingDraft);
+    const rows = stmt.all(userId, limit) as Array<{ id: string; data_json: string }>;
+    const drafts: MarketingDraft[] = [];
+    for (const r of rows) {
+      try {
+        drafts.push(JSON.parse(r.data_json) as MarketingDraft);
+      } catch (err: any) {
+        console.error(`❌ [MarketingDB] Borrador con JSON corrupto id=${r.id} (omitido): ${err?.message || err}`);
+      }
+    }
+    return drafts;
   },
 
   updateStatus(id: string, status: MarketingDraft["status"], feedbackNote?: string): boolean {

@@ -60,6 +60,118 @@ export function buildDefaultUserConfig(customPrompt: string = "", muteVoice: boo
   };
 }
 
+export function isValidUserConfigShape(raw: any): boolean {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  return (
+    "customPrompt" in raw ||
+    "agentInstructions" in raw ||
+    "version" in raw ||
+    "muteVoice" in raw ||
+    "installedSkills" in raw ||
+    "memory" in raw ||
+    "role" in raw
+  );
+}
+
+export function hasMeaningfulConfigData(cfg?: Partial<UserConfig> | null): boolean {
+  if (!cfg || typeof cfg !== "object") return false;
+  return Boolean(
+    String(cfg.customPrompt || "").trim().length > 0 ||
+    (Array.isArray(cfg.installedSkills) && cfg.installedSkills.length > 0) ||
+    cfg.muteVoice === true ||
+    (cfg.role && cfg.role !== "ejecutivo") ||
+    (cfg.onboarding_stage && cfg.onboarding_stage !== "new") ||
+    Boolean(String(cfg.custom_role_label || "").trim()) ||
+    (cfg.language && cfg.language !== "es") ||
+    (cfg.profile_dismissed_count || 0) > 0 ||
+    Boolean(cfg.last_profile_prompt_at)
+  );
+}
+
+export const MAX_CONFIG_BACKUP_SNAPSHOTS = 4;
+export const MAX_CORRUPT_CONFIG_SNAPSHOTS = 4;
+let snapshotSeq = 0;
+
+function readValidLocalConfigFile(filePath: string): UserConfig | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    if (!isValidUserConfigShape(parsed)) return null;
+    return configManager.migrateConfig(parsed);
+  } catch {
+    return null;
+  }
+}
+
+function preserveConfigSnapshot(
+  userFolder: string,
+  sourcePath: string,
+  prefix: "config.bak" | "config.corrupt",
+  opts: { move?: boolean; maxKeep?: number; saveLatest?: boolean } = {}
+): string | null {
+  try {
+    if (!fs.existsSync(sourcePath)) return null;
+    if (!fs.existsSync(userFolder)) fs.mkdirSync(userFolder, { recursive: true });
+    snapshotSeq = (snapshotSeq + 1) % 10000;
+    const stamp = `${Date.now()}_${String(snapshotSeq).padStart(4, "0")}`;
+    const targetPath = path.join(userFolder, `${prefix}.${stamp}.json`);
+    if (opts.move) {
+      fs.renameSync(sourcePath, targetPath);
+    } else {
+      fs.copyFileSync(sourcePath, targetPath);
+      if (prefix === "config.bak" && opts.saveLatest) {
+        fs.copyFileSync(sourcePath, path.join(userFolder, "config.bak.latest.json"));
+      }
+    }
+    const defaultMaxKeep = prefix === "config.corrupt" ? MAX_CORRUPT_CONFIG_SNAPSHOTS : MAX_CONFIG_BACKUP_SNAPSHOTS;
+    const maxKeep = Math.max(1, opts.maxKeep ?? defaultMaxKeep);
+    const files = fs
+      .readdirSync(userFolder)
+      .filter((f) => f.startsWith(`${prefix}.`) && f.endsWith(".json") && f !== "config.bak.latest.json")
+      .sort()
+      .reverse();
+    for (const stale of files.slice(maxKeep)) {
+      try { fs.unlinkSync(path.join(userFolder, stale)); } catch {}
+    }
+    return targetPath;
+  } catch {
+    return null;
+  }
+}
+
+function writeLatestBackupSnapshot(userFolder: string, configJson: string): void {
+  try {
+    if (!fs.existsSync(userFolder)) fs.mkdirSync(userFolder, { recursive: true });
+    fs.writeFileSync(path.join(userFolder, "config.bak.latest.json"), configJson, "utf8");
+  } catch {}
+}
+
+function loadLatestValidLocalBackup(userFolder: string): UserConfig | null {
+  try {
+    if (!fs.existsSync(userFolder)) return null;
+    const candidates: string[] = [];
+    if (fs.existsSync(path.join(userFolder, "config.bak.latest.json"))) {
+      candidates.push("config.bak.latest.json");
+    }
+    const stamped = fs
+      .readdirSync(userFolder)
+      .filter((f) => f.startsWith("config.bak.") && f.endsWith(".json") && f !== "config.bak.latest.json")
+      .sort()
+      .reverse();
+    candidates.push(...stamped);
+    for (const fname of candidates) {
+      try {
+        const rawText = fs.readFileSync(path.join(userFolder, fname), "utf8");
+        const parsed = JSON.parse(rawText);
+        if (isValidUserConfigShape(parsed)) {
+          return configManager.migrateConfig(parsed);
+        }
+      } catch {}
+    }
+  } catch {}
+  return null;
+}
+
 export const configManager = {
   /**
    * Resuelve una ruta de carpetas en Drive para el usuario específico.
@@ -77,20 +189,29 @@ export const configManager = {
     
     let configObj: UserConfig = buildDefaultUserConfig();
 
-    // Helper interno para resolver fallback local rápido
+    // Helper interno para resolver fallback local rápido con respaldo y recuperación desde backup/SQLite
     const getLocalFallback = async (): Promise<UserConfig> => {
       try {
         if (fs.existsSync(localConfigPath)) {
           const cachedContent = fs.readFileSync(localConfigPath, "utf8");
-          return this.migrateConfig(JSON.parse(cachedContent));
+          const parsedLocal = JSON.parse(cachedContent);
+          if (!isValidUserConfigShape(parsedLocal)) {
+            throw new Error("Estructura inválida de config.json local");
+          }
+          return this.migrateConfig(parsedLocal);
         }
-      } catch {}
+      } catch {
+        preserveConfigSnapshot(userFolder, localConfigPath, "config.corrupt", { move: true });
+      }
+
+      const bak = loadLatestValidLocalBackup(userFolder);
+      if (bak) return bak;
 
       try {
         const cp = await dbService.getCustomPrompt(userId) || "";
         const mv = await dbService.getMuteVoice(userId) || false;
         return buildDefaultUserConfig(cp, mv);
-      } catch (dbErr: any) {
+      } catch {
         return buildDefaultUserConfig();
       }
     };
@@ -130,21 +251,34 @@ export const configManager = {
           throw firstSearchErr;
         }
       }
-      const parsed = JSON.parse(searchRes);
+      let parsed: any;
+      try {
+        parsed = JSON.parse(searchRes);
+      } catch (searchParseErr: any) {
+        throw new Error(`Respuesta JSON inválida de Drive al buscar config.json: ${searchParseErr?.message || searchParseErr}`);
+      }
+      if (!parsed || (!Array.isArray(parsed) && !Array.isArray(parsed.files))) {
+        throw new Error("Estructura inesperada de Drive al buscar config.json.");
+      }
       const files = parsed.files || (Array.isArray(parsed) ? parsed : []);
-      
+
       if (files.length === 0) {
-        console.log(`📦 [Config Manager] Creando config.json por defecto en Drive para usuario ${userId}...`);
-        
-        // Cargar valores iniciales del caché local si ya existen
-        try {
-          const cp = await dbService.getCustomPrompt(userId) || "";
-          const mv = await dbService.getMuteVoice(userId) || false;
-          configObj.customPrompt = cp;
-          configObj.muteVoice = mv;
-        } catch {}
-        
-        await this.saveConfig(userId, configObj);
+        const recoveredLocal = readValidLocalConfigFile(localConfigPath) || loadLatestValidLocalBackup(userFolder);
+        if (recoveredLocal) {
+          console.warn(`📦 [Config Manager] Restaurando config.json hacia Drive desde copia local válida para usuario ${userId}...`);
+          configObj = recoveredLocal;
+          await this.saveConfig(userId, configObj);
+        } else {
+          console.log(`📦 [Config Manager] Creando config.json por defecto en Drive para usuario ${userId}...`);
+          try {
+            const cp = await dbService.getCustomPrompt(userId) || "";
+            const mv = await dbService.getMuteVoice(userId) || false;
+            configObj.customPrompt = cp;
+            configObj.muteVoice = mv;
+          } catch {}
+          // Nunca usar allowReset en flujos automáticos; si el usuario no tenía estado previo, saveConfig permite inicializar.
+          await this.saveConfig(userId, configObj);
+        }
       } else {
         const driveFile = files[0];
         const driveModifiedTime = driveFile.modifiedTime || "";
@@ -168,13 +302,18 @@ export const configManager = {
           // Leer de la caché local aislada
           try {
             const cachedContent = fs.readFileSync(localConfigPath, "utf8");
-            configObj = JSON.parse(cachedContent);
+            const parsedCached = JSON.parse(cachedContent);
+            if (!isValidUserConfigShape(parsedCached)) {
+              throw new Error("Caché local con estructura inválida");
+            }
+            configObj = parsedCached;
             if (!configObj.version || configObj.version < CURRENT_VERSION || !configObj.role || !configObj.onboarding_stage) {
               configObj = this.migrateConfig(configObj);
               await this.saveConfig(userId, configObj);
             }
           } catch (readErr: any) {
-            console.warn("⚠️ Falló lectura de caché local aislada, procediendo a descargar de Drive:", readErr.message);
+            console.warn("⚠️ Caché local corrupta o inválida, respaldando y descargando de Drive:", readErr.message);
+            preserveConfigSnapshot(userFolder, localConfigPath, "config.corrupt", { move: true });
             isCacheValid = false;
           }
         }
@@ -197,10 +336,18 @@ export const configManager = {
           if (fs.existsSync(downloadedPath)) {
             const content = fs.readFileSync(downloadedPath, "utf8");
             try {
-              configObj = JSON.parse(content);
-              
-              // Guardar en la caché local aislada
+              const parsedRemote = JSON.parse(content);
+              if (!isValidUserConfigShape(parsedRemote)) {
+                throw new Error("config.json descargado no tiene estructura válida");
+              }
+              configObj = parsedRemote;
+
+              if (fs.existsSync(localConfigPath)) {
+                preserveConfigSnapshot(userFolder, localConfigPath, "config.bak");
+              }
+              // Guardar en la caché local aislada y mantener copia .bak.latest validada
               fs.writeFileSync(localConfigPath, content, "utf8");
+              writeLatestBackupSnapshot(userFolder, content);
               
               // Registrar metadatos de sincronización
               await dbService.setConfigSyncInfo(userId, driveModifiedTime, driveSize);
@@ -212,7 +359,7 @@ export const configManager = {
                 await this.saveConfig(userId, configObj);
               }
             } catch (e: any) {
-              console.error("❌ [Config Manager] Error de parseo en config.json descargado:", e.message);
+              console.error("❌ [Config Manager] Error de parseo/validación en config.json descargado:", e.message);
               throw e;
             } finally {
               try { fs.unlinkSync(downloadedPath); } catch {}
@@ -252,19 +399,54 @@ export const configManager = {
   },
 
   /**
-   * Guarda la configuración del usuario en caché local aislada y en Google Drive de forma persistente.
+   * Guarda la configuración del usuario en caché local aislada y en Google Drive de forma persistente,
+   * conservando respaldo previo y bloqueando escrituras destructivas por defecto.
    */
-  async saveConfig(userId: number, config: UserConfig): Promise<void> {
+  async saveConfig(userId: number, config: UserConfig, opts?: { allowReset?: boolean }): Promise<void> {
     const normalized = this.migrateConfig(config);
     const userFolder = path.join(process.cwd(), "data", `user_${userId}`);
     const localConfigPath = path.join(userFolder, "config.json");
     const configStr = JSON.stringify(normalized, null, 2);
 
+    // Verificar que no estemos sobrescribiendo con una configuración por defecto vacía un estado previo real
+    let prevValid: UserConfig | null = null;
+    try {
+      if (fs.existsSync(localConfigPath)) {
+        const parsedPrev = JSON.parse(fs.readFileSync(localConfigPath, "utf8"));
+        if (isValidUserConfigShape(parsedPrev)) {
+          prevValid = this.migrateConfig(parsedPrev);
+        }
+      }
+    } catch {}
+    if (!prevValid) {
+      prevValid = loadLatestValidLocalBackup(userFolder);
+    }
+    const prevSqlitePrompt = await dbService.getCustomPrompt(userId).catch(() => "");
+    const hadRichPreviousState = Boolean(
+      (prevValid && hasMeaningfulConfigData(prevValid)) ||
+      String(prevSqlitePrompt || "").trim().length > 0
+    );
+
+    if (hadRichPreviousState && !hasMeaningfulConfigData(normalized) && !opts?.allowReset) {
+      await criticalLogService.logCritical(
+        "Escritura Destructiva Bloqueada",
+        `Bloqueado guardado de config por defecto vacía para usuario ${userId} (se conserva versión anterior).`
+      ).catch(() => {});
+      throw new Error("Escritura destructiva bloqueada: se conserva la configuración anterior válida.");
+    }
+
     try {
       if (!fs.existsSync(userFolder)) {
         fs.mkdirSync(userFolder, { recursive: true });
       }
+      if (fs.existsSync(localConfigPath) && prevValid) {
+        const currentDisk = fs.readFileSync(localConfigPath, "utf8");
+        if (currentDisk !== configStr) {
+          preserveConfigSnapshot(userFolder, localConfigPath, "config.bak");
+        }
+      }
       fs.writeFileSync(localConfigPath, configStr, "utf8");
+      writeLatestBackupSnapshot(userFolder, configStr);
       await dbService.setCustomPrompt(userId, normalized.customPrompt || "");
       await dbService.setMuteVoice(userId, !!normalized.muteVoice);
     } catch (localErr: any) {
@@ -318,13 +500,13 @@ export const configManager = {
               userId
             );
             const checkParsed = JSON.parse(checkRes);
-            const checkFiles = checkParsed.files || [];
+            const checkFiles = checkParsed?.files || [];
             if (checkFiles.length > 0) {
               const f = checkFiles[0];
               await dbService.setConfigSyncInfo(userId, f.modifiedTime || "", f.size !== undefined ? Number(f.size) : 0);
             }
           } catch (syncErr: any) {
-            console.warn("⚠️ Error registrando metadatos de sincronización tras guardar:", syncErr.message);
+            console.warn("⚠️ Error registrando metadatos de sincronización tras guardar:", syncErr?.message || syncErr);
           }
         }
         console.log(`✅ [Config Manager] Configuración guardada en Drive y caché local para usuario ${userId}.`);
@@ -352,24 +534,73 @@ export const configManager = {
   },
 
   /**
-   * Actualiza parcialmente campos de config.json sin sobreescribir propiedades existentes (customPrompt, skills, memory, etc.).
+   * Actualiza parcialmente campos de config.json sin sobreescribir propiedades existentes
+   * ni perder datos si el archivo local está corrupto.
    */
   async updateConfigFields(
     userId: number,
     patch: Partial<UserConfig>,
-    opts?: { skipDrive?: boolean }
+    opts?: { skipDrive?: boolean; allowReset?: boolean }
   ): Promise<UserConfig> {
     const userFolder = path.join(process.cwd(), "data", `user_${userId}`);
     const localConfigPath = path.join(userFolder, "config.json");
-    let current: UserConfig;
-    try {
-      if (fs.existsSync(localConfigPath)) {
-        current = this.migrateConfig(JSON.parse(fs.readFileSync(localConfigPath, "utf8")));
-      } else {
-        current = opts?.skipDrive ? buildDefaultUserConfig() : await this.loadConfig(userId);
+    let current: UserConfig | null = null;
+    let localWasCorrupt = false;
+
+    if (fs.existsSync(localConfigPath)) {
+      try {
+        const parsedLocal = JSON.parse(fs.readFileSync(localConfigPath, "utf8"));
+        if (!isValidUserConfigShape(parsedLocal)) {
+          throw new Error("Estructura inválida de config.json local");
+        }
+        current = this.migrateConfig(parsedLocal);
+      } catch (err: any) {
+        localWasCorrupt = true;
+        preserveConfigSnapshot(userFolder, localConfigPath, "config.corrupt", { move: true });
+        await criticalLogService.logCritical(
+          "Configuración Local Corrupta",
+          `config.json local corrupto para usuario ${userId}; archivo movido a respaldo (${err?.message || "parse_error"}).`
+        ).catch(() => {});
       }
-    } catch {
-      current = buildDefaultUserConfig();
+    }
+
+    if (!current) {
+      // 1. Intentar recuperación validada desde copia local (.bak)
+      const bak = loadLatestValidLocalBackup(userFolder);
+      if (bak) {
+        current = bak;
+      } else if (!opts?.skipDrive) {
+        // 2. Intentar recuperación desde Drive si hay token vinculado
+        const userToken = await dbService.getUserToken(userId).catch(() => null);
+        if (userToken?.refresh_token) {
+          const loaded = await this.loadConfig(userId);
+          if (hasMeaningfulConfigData(loaded) || fs.existsSync(localConfigPath)) {
+            current = loaded;
+          }
+        }
+      }
+    }
+
+    if (!current) {
+      // 3. Intentar recuperación validada desde SQLite antes de rendirse
+      const [cp, mv, syncInfo] = await Promise.all([
+        dbService.getCustomPrompt(userId).catch(() => ""),
+        dbService.getMuteVoice(userId).catch(() => false),
+        dbService.getConfigSyncInfo(userId).catch(() => ({ lastSyncTime: null, lastSyncSize: null })),
+      ]);
+      const hasRecoveredSqlite = Boolean(String(cp || "").trim().length > 0 || mv);
+
+      if (localWasCorrupt && !hasRecoveredSqlite) {
+        throw new Error(
+          "Recuperación fallida: config.json local corrupto sin copia .bak, Drive ni respaldo SQLite válido; se bloquea escritura para evitar sobrescribir Drive."
+        );
+      }
+      if (!localWasCorrupt && syncInfo.lastSyncTime && !hasRecoveredSqlite && !opts?.allowReset) {
+        throw new Error(
+          "Base de configuración ausente tras sincronización previa sin recuperación válida; se bloquea escritura por seguridad."
+        );
+      }
+      current = buildDefaultUserConfig(cp || "", Boolean(mv));
     }
 
     const updated = this.migrateConfig({
@@ -380,11 +611,18 @@ export const configManager = {
 
     if (opts?.skipDrive) {
       if (!fs.existsSync(userFolder)) fs.mkdirSync(userFolder, { recursive: true });
-      fs.writeFileSync(localConfigPath, JSON.stringify(updated, null, 2), "utf8");
+      if (fs.existsSync(localConfigPath)) {
+        preserveConfigSnapshot(userFolder, localConfigPath, "config.bak");
+      }
+      const nextJson = JSON.stringify(updated, null, 2);
+      fs.writeFileSync(localConfigPath, nextJson, "utf8");
+      writeLatestBackupSnapshot(userFolder, nextJson);
+      await dbService.setCustomPrompt(userId, updated.customPrompt || "").catch(() => {});
+      await dbService.setMuteVoice(userId, !!updated.muteVoice).catch(() => {});
       return updated;
     }
 
-    await this.saveConfig(userId, updated);
+    await this.saveConfig(userId, updated, { allowReset: opts?.allowReset });
     return updated;
   },
 

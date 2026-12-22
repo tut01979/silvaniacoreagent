@@ -101,13 +101,21 @@ export function stripAnsi(text: string): string {
   return text.replace(/[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><]/g, "");
 }
 
+function sanitizeGogLogText(text: string): string {
+  return String(text || "")
+    .replace(/--account=\S+/gi, "--account=[redacted]")
+    .replace(/--values-json\s+[^\s]+/gi, "--values-json [redacted]")
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]")
+    .slice(0, 500);
+}
+
 export async function runGogRaw(command: string, customEnv?: any): Promise<string> {
   const gogPath = path.join(process.cwd(), "bin", process.platform === "win32" ? "gog.exe" : "gog");
   const argv = tokenizeGogCommand(command);
   if (argv.length === 0) {
     throw new Error("Comando gog vacío o inválido.");
   }
-  const fullCmd = `${gogPath} ${argv.join(" ")}`;
+  const safeCmdSummary = argv.slice(0, 2).join(" ");
   
   // Redirigir APPDATA al directorio local 'data' para persistencia v1.3
   const localDataPath = path.join(process.cwd(), "data");
@@ -154,7 +162,7 @@ export async function runGogRaw(command: string, customEnv?: any): Promise<strin
     return output;
   } catch (err: any) {
     const errorOutput = stripAnsi(err.stdout || err.stderr || err.message);
-    console.error(`❌ [gog] Error en comando: ${fullCmd}\n${errorOutput}`);
+    console.error(`❌ [gog] Error en comando [${safeCmdSummary}]: ${sanitizeGogLogText(errorOutput)}`);
     
     const lowerOutput = errorOutput.toLowerCase();
     if (

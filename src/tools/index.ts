@@ -1493,8 +1493,27 @@ export async function executeTool(name: string, args: any, userId?: number): Pro
     }
   }
 
+function summarizeToolArgsForLog(rawArgs: any): Record<string, string> {
+  if (!rawArgs || typeof rawArgs !== "object") return {};
+  const summary: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawArgs)) {
+    if (/(?:email|correo|recipient|to|phone|telefono|token|secret|password|pin|auth|body|message|text|content|values|rows)/i.test(k)) {
+      summary[k] = typeof v === "string" ? `[redacted len=${v.length}]` : Array.isArray(v) ? `[redacted items=${v.length}]` : "[redacted]";
+    } else if (typeof v === "string") {
+      summary[k] = `str(${v.length})`;
+    } else if (Array.isArray(v)) {
+      summary[k] = `arr(${v.length})`;
+    } else if (v !== null && typeof v === "object") {
+      summary[k] = "obj";
+    } else {
+      summary[k] = String(v);
+    }
+  }
+  return summary;
+}
+
   if (name in tools) {
-    console.log(`🔧 Ejecutando herramienta: ${name}`, args);
+    console.log(`🔧 Ejecutando herramienta: ${name}`, summarizeToolArgsForLog(args));
     return String(await (tools as any)[name]({ ...args, userId }));
   }
   throw new Error(`Herramienta no encontrada: ${name}`);

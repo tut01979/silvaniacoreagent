@@ -136,6 +136,7 @@ export interface ResolveCapabilitiesOptions {
   setterAllowlistOverride?: Set<number>;
   marketingAllowlistOverride?: Set<number>;
   hasOwnLinkedInOverride?: boolean;
+  /** @deprecated Ya no amplía permisos; mantenido solo por compatibilidad de firma en tests antiguos. */
   hasConfiguredSetterOverride?: boolean;
 }
 
@@ -146,20 +147,6 @@ function parseUserIdList(raw?: string): Set<number> {
     if (!isNaN(n) && n > 0) out.add(n);
   }
   return out;
-}
-
-function hasLocalConfiguredSetter(userId: number): boolean {
-  try {
-    const empPath = path.join(process.cwd(), "data", `user_${userId}`, "agents", "setter", "empresa_y_oferta.md");
-    if (!fs.existsSync(empPath)) return false;
-    const raw = fs.readFileSync(empPath, "utf8");
-    return raw.split(/\r?\n/).some((line) => {
-      const m = line.match(/^\s*-\s*[^:]+:\s*(.+)$/);
-      return Boolean(m && m[1].trim().length > 0 && !/^(pendiente|\(pendiente\)|n\/a|-+)$/i.test(m[1].trim()));
-    });
-  } catch {
-    return false;
-  }
 }
 
 export function normalizePlanKey(rawPlan?: string | null, status?: string): NormalizedPlanKey {
@@ -268,17 +255,14 @@ export async function resolveUserCapabilities(
       .getUserUnipileAccounts(userId)
       .some((a) => a.status === "active" && a.provider.toUpperCase() === "LINKEDIN");
 
-  const hasConfiguredSetter =
-    opts?.hasConfiguredSetterOverride ?? hasLocalConfiguredSetter(userId);
-
   const basePlanKey = normalizePlanKey(billing.plan, billing.status);
 
+  // Ningún fichero local (.md) ni instrucción de Drive puede ampliar plan, herramientas ni módulos.
   const setterEnabled =
     basePlanKey === "pro_setter" ||
     basePlanKey === "suite" ||
     setterAllowlist.has(userId) ||
-    hasOwnLinkedIn ||
-    (basePlanKey !== "trial" && basePlanKey !== "coreagent" && hasConfiguredSetter);
+    hasOwnLinkedIn;
 
   const marketingEnabled =
     basePlanKey === "marketing" ||

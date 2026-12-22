@@ -220,8 +220,12 @@ export async function handleSecurityAlert(
 ): Promise<string> {
   const adminId = config.telegram.allowedUsers[0] || 1572946817;
   const timestamp = new Date().toLocaleString("es-ES", { timeZone: "Europe/Madrid" });
-  const safeUser = sanitizeControlChars(username || "Desconocido", 80).replace(/[*_`\[\]]/g, "");
-  const safeReason = sanitizeControlChars(reason, 400).replace(/[*_`]/g, "");
+  const safeUser = sanitizeControlChars(username || "Desconocido", 80)
+    .replace(/[*_`\[\]]/g, "")
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]");
+  const safeReason = sanitizeControlChars(reason, 240)
+    .replace(/[*_`]/g, "")
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]");
 
   const subject = `⚠️ ALERTA DE SEGURIDAD: Intento de inyección en Silvania.ai`;
   const body = `Se ha detectado un intento de actividad maliciosa o inyección de comandos en Silvania.ai.\n\n` +

@@ -60,8 +60,25 @@ export function normalizeTelegramActorId(userId: number | string): string {
   return `tg:${userId}`;
 }
 
+const PII_ANALYTICS_KEY_RE = /^(?:name|nombre|email|correo|phone|telefono|tlf|leadName|content|text|message|transcript|eventLink|sheetLink|meetLink|url)$/i;
+
+function sanitizeAnalyticsMetadata(rawMeta?: Record<string, any>): Record<string, any> | null {
+  if (!rawMeta || typeof rawMeta !== "object") return null;
+  const clean: Record<string, any> = {};
+  for (const [k, v] of Object.entries(rawMeta)) {
+    if (PII_ANALYTICS_KEY_RE.test(k)) continue;
+    if (typeof v === "string") {
+      if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(v)) continue;
+      clean[k] = v.slice(0, 120);
+    } else if (typeof v === "number" || typeof v === "boolean") {
+      clean[k] = v;
+    }
+  }
+  return Object.keys(clean).length > 0 ? clean : null;
+}
+
 /**
- * Registra un evento de analítica de forma totalmente no bloqueante.
+ * Registra un evento de analítica de forma totalmente no bloqueante y sin PII.
  */
 export function trackEvent(
   eventType: string,
@@ -75,8 +92,9 @@ export function trackEvent(
       : String(actorId || "anon").slice(0, 80);
 
     let metaJson: string | null = null;
-    if (metadata && Object.keys(metadata).length > 0) {
-      metaJson = JSON.stringify(metadata).slice(0, 600);
+    const safeMeta = sanitizeAnalyticsMetadata(metadata);
+    if (safeMeta) {
+      metaJson = JSON.stringify(safeMeta).slice(0, 600);
     }
     dbService.recordAnalyticsEvent(eventType, channel, cleanActor, metaJson);
   } catch (err: any) {

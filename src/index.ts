@@ -1145,7 +1145,6 @@ app.post("/api/setter/incoming-message", rateLimiter(60, 60000), express.json(),
     await leadSetter.sendApprovalAlert(bot, adminId, pending);
     trackEvent(ANALYTICS_EVENTS.UNIPILE_LEAD_INBOUND, "modules", adminId, {
       source: "setter_incoming",
-      leadName: leadName.slice(0, 60)
     });
     return res.json({ success: true, pendingId: pending.id });
   } catch (err: any) {
@@ -1511,10 +1510,8 @@ app.post("/api/unipile/webhook", rateLimiter(120, 60000), express.json(), async 
     await leadSetter.processIncomingLeadMessage(bot, targetUserId, pending);
     trackEvent(ANALYTICS_EVENTS.UNIPILE_LEAD_INBOUND, "modules", targetUserId, {
       channel: parsed.provider,
-      accountId: parsed.accountId || "",
       pilotAgentId: "silvania",
       inboundWasAudio,
-      leadName: String(parsed.senderName || "").slice(0, 60)
     });
     return res.json({
       success: true,
@@ -1991,19 +1988,8 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json({ limit: "32kb
       console.warn("⚠️ [Widget Book] No se pudo sincronizar CRM por negocio:", crmErr?.message || crmErr);
     }
 
-    const emailDomain = leadEmail.includes("@") ? (leadEmail.split("@")[1] || "").trim().toLowerCase() : "";
     const bookingActorId = buildWebActorId(req, safeSession);
     trackEvent(ANALYTICS_EVENTS.WEB_BOOKING_COMPLETED, "web", bookingActorId, {
-      nombre: leadName.slice(0, 80),
-      name: leadName.slice(0, 80),
-      email: leadEmail.slice(0, 100),
-      emailDomain,
-      eventId: calRes.eventId,
-      fecha: slotTimes.fechaCita,
-      hora: slotTimes.horaCita,
-      fechaCita: slotTimes.fechaCita,
-      horaCita: slotTimes.horaCita,
-      slotLabel: (safeSlotLabel || startRaw).slice(0, 60),
       agentId: pilot.agentId,
       leadTag: pilot.leadChannelLabel,
       simulated: false,
@@ -6670,8 +6656,7 @@ bot.on("message:voice", async (ctx) => {
     // 1. Transcribir
     const rawTranscribedText = await audioService.downloadAndTranscribe(fileUrl, fileName);
     const transcribedText = correctTranscription(rawTranscribedText);
-    console.log(`🎙️ Usuario dijo (original): ${rawTranscribedText}`);
-    console.log(`🎙️ Usuario dijo (corregido): ${transcribedText}`);
+    console.log(`🎙️ Nota de voz recibida (user=${userId}, chars=${rawTranscribedText.length})`);
     
     // Escaneo de seguridad del audio transcrito
     const voiceThreat = checkMaliciousPattern(transcribedText);
@@ -6759,7 +6744,7 @@ bot.on("message:video_note", async (ctx) => {
     // 1. Descargar y transcribir
     const rawTranscribedText = await audioService.downloadAndTranscribe(fileUrl, fileName);
     const transcribedText = correctTranscription(rawTranscribedText);
-    console.log(`📹 Videonota del usuario (original): ${rawTranscribedText}`);
+    console.log(`📹 Videonota recibida (user=${userId}, chars=${rawTranscribedText.length})`);
 
     // Escaneo de seguridad del texto
     const threat = checkMaliciousPattern(transcribedText);
@@ -7010,7 +6995,7 @@ bot.on("message:video", async (ctx) => {
     // 1. Descargar y transcribir
     const rawTranscribedText = await audioService.downloadAndTranscribe(fileUrl, fileName);
     const transcribedText = correctTranscription(rawTranscribedText);
-    console.log(`🎥 Video del usuario (original): ${rawTranscribedText}`);
+    console.log(`🎥 Video recibido (user=${userId}, chars=${rawTranscribedText.length})`);
 
     // Escaneo de seguridad del texto
     const threat = checkMaliciousPattern(transcribedText);

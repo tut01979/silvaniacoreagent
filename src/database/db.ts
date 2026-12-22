@@ -508,17 +508,28 @@ export const dbService = {
       if (token) return token;
     }
 
-    const stmt = db.prepare("SELECT token FROM user_tokens WHERE userId = ?");
-    const row = stmt.get(userId) as { token: string } | undefined;
-    if (row) {
-      const parsed = JSON.parse(row.token);
-      if (config.db.useFirebase && parsed?.refresh_token) {
-        // Auto-curación si Firestore perdió el documento pero SQLite del volumen aún lo conserva
-        firestoreService.saveUserToken(userId, parsed).catch(() => {});
+    try {
+      const stmt = db.prepare("SELECT token FROM user_tokens WHERE userId = ?");
+      const row = stmt.get(userId) as { token: string } | undefined;
+      if (row) {
+        let parsed: any;
+        try {
+          parsed = JSON.parse(row.token);
+        } catch (parseErr: any) {
+          console.error(`❌ [DB] Token OAuth corrupto en user_tokens para userId=${userId}: ${parseErr?.message || parseErr}`);
+          return null;
+        }
+        if (config.db.useFirebase && parsed?.refresh_token) {
+          // Auto-curación si Firestore perdió el documento pero SQLite del volumen aún lo conserva
+          firestoreService.saveUserToken(userId, parsed).catch(() => {});
+        }
+        return parsed;
       }
-      return parsed;
+      return null;
+    } catch (dbErr: any) {
+      console.error(`❌ [DB] Error leyendo user_tokens para userId=${userId}: ${dbErr?.message || dbErr}`);
+      return null;
     }
-    return null;
   },
 
   deleteUserToken: async (userId: number): Promise<void> => {
@@ -550,8 +561,10 @@ export const dbService = {
     try {
       const stmt = db.prepare("SELECT token FROM system_tokens WHERE key = ?");
       const row = stmt.get(key) as { token: string } | undefined;
-      return row ? JSON.parse(row.token) : null;
-    } catch {
+      if (!row) return null;
+      return JSON.parse(row.token);
+    } catch (err: any) {
+      console.error(`❌ [DB] Token de sistema corrupto o ilegible para key=${key}: ${err?.message || err}`);
       return null;
     }
   },

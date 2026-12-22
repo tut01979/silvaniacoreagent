@@ -368,8 +368,8 @@ export const memoryManager = {
           let parsedData: any;
           try {
             parsedData = JSON.parse(content);
-          } catch (parseErr) {
-            console.error(`❌ [Memory Manager] Error parseando contenido de ${fileName}:`, content);
+          } catch (parseErr: any) {
+            console.error(`❌ [Memory Manager] Error parseando contenido de ${fileName} (chars=${content.length}): ${parseErr?.message || parseErr}`);
             return null;
           }
           
@@ -706,7 +706,7 @@ No incluyas explicaciones, saludos ni formateo de markdown (no uses triple comil
         lastSummaryUpdates.set(userId, Date.now());
         console.log(`✅ [Memory Manager] Memoria de conversación memoria_conversacion.json actualizada correctamente.`);
       } catch (jsonErr: any) {
-        console.error(`❌ [Memory Manager] Error al parsear el JSON generado por el LLM:`, jsonErr.message, "\nContenido recibido:", responseContent);
+        console.error(`❌ [Memory Manager] Error al parsear el JSON generado por el LLM (chars=${String(responseContent || "").length}):`, jsonErr.message);
       }
     } catch (err: any) {
       console.error(`❌ [Memory Manager] Falló auto-actualización del resumen de memoria:`, err.message);
