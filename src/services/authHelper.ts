@@ -104,50 +104,86 @@ export interface GoogleCredentialsResult {
   tier: "beta" | "prod";
 }
 
-/**
- * Obtiene las credenciales de la API de Google según el nivel del usuario (prod vs beta).
- */
-export function getGoogleCredentials(userId?: number): GoogleCredentialsResult | null {
-  const useBeta = isBetaUser(userId);
+export interface ExplicitOAuthProfileResolution {
+  tier: "beta" | "prod";
+  source: "beta_allowlist" | "prod_env" | "prod_file" | "none";
+  reason: string;
+  credentials: GoogleCredentialsResult | null;
+}
 
-  if (useBeta) {
-    return {
+/**
+ * Selección explícita y auditable de perfil OAuth (`beta` vs `prod`).
+ * Regla no negociable: solo cuentas explícitamente incluidas en `BETA_USER_IDS` (con env beta activo)
+ * obtienen credenciales `beta`. Un archivo de configuración o Drive jamás altera este perfil.
+ */
+export function resolveExplicitOAuthProfile(userId?: number): ExplicitOAuthProfileResolution {
+  if (userId && isBetaUser(userId)) {
+    const credentials: GoogleCredentialsResult = {
       client_id: config.oauth.betaClientId,
       client_secret: config.oauth.betaClientSecret,
       scopes: config.oauth.betaScopes,
-      tier: "beta"
+      tier: "beta",
+    };
+    return {
+      tier: "beta",
+      source: "beta_allowlist",
+      reason: "Cuenta incluida en BETA_USER_IDS con cliente OAuth beta configurado.",
+      credentials,
     };
   }
 
-  // Si hay credenciales de prod en variables de entorno, usarlas prioritariamente
   if (config.oauth.prodClientId && config.oauth.prodClientSecret) {
-    return {
+    const credentials: GoogleCredentialsResult = {
       client_id: config.oauth.prodClientId,
       client_secret: config.oauth.prodClientSecret,
       scopes: config.oauth.prodScopes,
-      tier: "prod"
+      tier: "prod",
+    };
+    return {
+      tier: "prod",
+      source: "prod_env",
+      reason: "Perfil estándar de producción (scopes mínimos).",
+      credentials,
     };
   }
 
-  // Fallback a gmail-credentials.json
   try {
     const credsPath = path.join(process.cwd(), "data", "gmail-credentials.json");
     if (fs.existsSync(credsPath)) {
       const data = JSON.parse(fs.readFileSync(credsPath, "utf8"));
       const clientInfo = data.installed || data.web;
       if (clientInfo) {
-        return {
+        const credentials: GoogleCredentialsResult = {
           client_id: clientInfo.client_id,
           client_secret: clientInfo.client_secret,
           scopes: config.oauth.prodScopes,
-          tier: "prod"
+          tier: "prod",
+        };
+        return {
+          tier: "prod",
+          source: "prod_file",
+          reason: "Perfil estándar de producción (credencial local gmail-credentials.json).",
+          credentials,
         };
       }
     }
   } catch (err: any) {
     console.error("Error leyendo gmail-credentials.json:", err.message);
   }
-  return null;
+
+  return {
+    tier: "prod",
+    source: "none",
+    reason: "Sin credenciales OAuth configuradas para el perfil correspondiente.",
+    credentials: null,
+  };
+}
+
+/**
+ * Obtiene las credenciales de la API de Google según el nivel del usuario (prod vs beta).
+ */
+export function getGoogleCredentials(userId?: number): GoogleCredentialsResult | null {
+  return resolveExplicitOAuthProfile(userId).credentials;
 }
 
 /**

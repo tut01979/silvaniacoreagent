@@ -1,11 +1,20 @@
 import crypto from "crypto";
-import { dbService } from "../database/db.js";
+import fs from "fs";
+import path from "path";
+import { dbService, isFounderBriefingDefaultAccount } from "../database/db.js";
 import { firestoreService } from "../database/firestore.js";
 import { config } from "../config/config.js";
 import { configManager } from "./configManager.js";
 import { formatSafeErrorForLog, sanitizeControlChars } from "./security.js";
-import { isMetricsAdminUser, resolveUserCapabilities } from "./planCapabilities.js";
+import { isMetricsAdminUser, hasExecutiveToolsAccess, resolveUserCapabilities } from "./planCapabilities.js";
 import { userContextStore } from "./context.js";
+import {
+  buildMinimizedAdminAuthSummary,
+  buildOwnerMorningBriefing,
+  getPrimaryAdminUserId,
+  type MorningBriefingDeps,
+} from "./morningBriefing.js";
+import { inspectMorningCalendarState } from "../tools/calendar.js";
 
 export type BackgroundTaskStatus =
   | "pending"
@@ -24,6 +33,8 @@ export type BackgroundTaskType =
   | "draft"
   | "check"
   | "followup"
+  | "cron_briefing_0630"
+  | "cron_admin_auth_summary"
   | "cron_morning"
   | "cron_evening"
   | "event_alert"
@@ -134,6 +145,10 @@ export interface BackgroundTaskDeps {
     now: Date,
     timezone: string
   ) => Promise<CronDigestSummary>;
+  briefingDeps?: MorningBriefingDeps;
+  adminSummaryCollector?: () => Promise<string | null>;
+  targetUserIds?: number[];
+  isAuthorizedTelegramRecipient?: (userId: number) => boolean;
 }
 
 export class BackgroundApprovalRequiredError extends Error {
@@ -735,8 +750,16 @@ export async function deliverTaskNotification(
     return { delivered: false, deferred: true };
   }
 
-  // Respetar horas de silencio para avisos rutinarios/proactivos (los avisos urgentes de fallo definitivo también pueden esperar si no es respuesta directa, salvo que estén dentro de ventana)
-  if ((task.taskType === "cron_morning" || task.taskType === "cron_evening" || task.origin === "event") && isInsideQuietHours(now, prefs)) {
+  // Respetar horas de silencio para avisos rutinarios/proactivos.
+  // Para el briefing matinal de las 06:30 solo aplica silencio si el dueño personalizó explícitamente sus horas de silencio
+  // (ya que el silencio por defecto 22:00–08:00 no debe bloquear las 06:30). Pausa general siempre aplica.
+  const quietApplies =
+    task.taskType === "cron_morning" ||
+    task.taskType === "cron_evening" ||
+    task.taskType === "cron_admin_auth_summary" ||
+    (task.taskType === "cron_briefing_0630" && Boolean(prefs.quietHoursCustom)) ||
+    task.origin === "event";
+  if (quietApplies && isInsideQuietHours(now, prefs)) {
     dbService.updateBackgroundTaskState(task.id, task.userId, {
       deliveryError: "quiet_hours",
       updatedAt: nowIso,
@@ -754,6 +777,26 @@ export async function deliverTaskNotification(
         updatedAt: nowIso,
       });
       return { delivered: false, deferred: true };
+    }
+  }
+
+  // Re-validar autorización y suspensión justo antes de cruzar red para cron_briefing_0630
+  if (task.taskType === "cron_briefing_0630" && kind === "result") {
+    const elig = await evaluateMorningBriefingEligibility(task.userId, deps);
+    if (!elig.eligible) {
+      if (elig.reason === "notices_paused") {
+        dbService.updateBackgroundTaskState(task.id, task.userId, {
+          deliveryError: "notices_paused",
+          updatedAt: nowIso,
+        });
+        return { delivered: false, deferred: true };
+      }
+      dbService.updateBackgroundTaskState(task.id, task.userId, {
+        status: "cancelled",
+        deliveryError: elig.reason || "ineligible_before_delivery",
+        updatedAt: nowIso,
+      });
+      return { delivered: false, error: elig.reason || "Cuenta no elegible para briefing." };
     }
   }
 
@@ -952,6 +995,33 @@ async function defaultExecuteTask(
 ): Promise<BackgroundTaskExecutionResult> {
   const now = deps?.now ? deps.now() : new Date();
 
+  if (task.taskType === "cron_briefing_0630") {
+    const elig = await evaluateMorningBriefingEligibility(task.userId, deps);
+    if (!elig.eligible) {
+      return { ok: true, silent: true, resultText: "SILENCE_NO_RELEVANT_ITEMS" };
+    }
+    const effectiveDeps: MorningBriefingDeps = {
+      ...(deps?.briefingDeps || {}),
+      now: deps?.briefingDeps?.now || deps?.now,
+    };
+    const built = await buildOwnerMorningBriefing(task.userId, effectiveDeps);
+    return { ok: true, resultText: built.text };
+  }
+
+  if (task.taskType === "cron_admin_auth_summary") {
+    const msg = deps?.adminSummaryCollector
+      ? await deps.adminSummaryCollector()
+      : await buildMinimizedAdminAuthSummary(
+          deps?.briefingDeps?.calendarDeps
+            ? (uid) => inspectMorningCalendarState(uid, "Europe/Madrid", now, deps.briefingDeps?.calendarDeps)
+            : undefined
+        );
+    if (!msg) {
+      return { ok: true, silent: true, resultText: "SILENCE_NO_RELEVANT_ITEMS" };
+    }
+    return { ok: true, resultText: msg };
+  }
+
   if (task.taskType === "cron_morning" || task.taskType === "cron_evening") {
     const prefs = dbService.getBackgroundTaskPrefs(task.userId);
     const kind = task.taskType === "cron_morning" ? "morning" : "evening";
@@ -1137,7 +1207,11 @@ export async function runWorkerTick(deps?: BackgroundTaskDeps): Promise<{
     const hadPriorUnconfirmedSend = item.deliveryAttempts > 0 && Boolean(item.deliveryStartedAt) && !item.deliveredAt;
     if (hadPriorUnconfirmedSend) {
       const isProactiveCronOrEvent =
-        item.taskType === "cron_morning" || item.taskType === "cron_evening" || item.origin === "event";
+        item.taskType === "cron_morning" ||
+        item.taskType === "cron_evening" ||
+        item.taskType === "cron_briefing_0630" ||
+        item.taskType === "cron_admin_auth_summary" ||
+        item.origin === "event";
       if (isProactiveCronOrEvent) {
         dbService.updateBackgroundTaskState(item.id, item.userId, {
           deliveryError: "ambiguous_after_restart_skipped_resend",
@@ -1388,7 +1462,13 @@ async function notifyFinalFailure(
 }
 
 function formatTaskResultForOwner(task: BackgroundTaskRecord): string {
-  if (task.taskType === "cron_morning" || task.taskType === "cron_evening" || task.taskType === "event_alert") {
+  if (
+    task.taskType === "cron_morning" ||
+    task.taskType === "cron_evening" ||
+    task.taskType === "cron_briefing_0630" ||
+    task.taskType === "cron_admin_auth_summary" ||
+    task.taskType === "event_alert"
+  ) {
     return String(task.resultText || "");
   }
   return `✅ **Resultado de tu tarea (\`${task.id}\`):**\n\n${String(task.resultText || "Completada.")}`;
@@ -1483,7 +1563,14 @@ export async function defaultCronDataCollector(
     limit: 10,
   });
   for (const t of activeTasks) {
-    if (t.taskType === "cron_morning" || t.taskType === "cron_evening") continue;
+    if (
+      t.taskType === "cron_morning" ||
+      t.taskType === "cron_evening" ||
+      t.taskType === "cron_briefing_0630" ||
+      t.taskType === "cron_admin_auth_summary"
+    ) {
+      continue;
+    }
     if (t.status === "waiting_approval") {
       summary.importantAlerts.push(`Tarea \`${t.id}\` esperando tu aprobación (${t.approvalReason || "acción externa"})`);
     } else if (t.status === "failed") {
@@ -1546,11 +1633,133 @@ export async function defaultCronDataCollector(
  * Revisa qué resúmenes programados tocan en la ventana actual y encola tareas idempotentes
  * en la misma cola de la Fase A (nunca ejecuta lógica pesada dentro del timer).
  */
+function readLocalDriveBriefingOptIn(userId: number): boolean {
+  try {
+    const cfgPath = path.join(process.cwd(), "data", `user_${userId}`, "config.json");
+    if (!fs.existsSync(cfgPath)) return false;
+    const raw = fs.readFileSync(cfgPath, "utf8");
+    const parsed = JSON.parse(raw);
+    return parsed?.proactive?.briefingEnabled === true;
+  } catch {
+    return false;
+  }
+}
+
+function getExplicitBriefingLegacyIds(): Set<number> {
+  const out = new Set<number>();
+  const raw = `${process.env.BRIEFING_LEGACY_USER_IDS || ""},${process.env.BRIEFING_ENABLED_USER_IDS || ""}`;
+  for (const part of raw.split(/[,\s]+/)) {
+    const n = parseInt(part.trim(), 10);
+    if (Number.isInteger(n) && n > 0) out.add(n);
+  }
+  return out;
+}
+
+/**
+ * Control estricto de destinatarios del briefing matinal 06:30:
+ * - Opt-in por defecto: solo la cuenta fundadora hereda programación automática (salvo desactivación).
+ * - Cualquier cuenta nueva o estado desconocido tras migración permanece desactivada hasta solicitud expresa.
+ * - Rechaza demos, visitantes públicos, cuentas suspendidas/bloqueadas o sin destinatario Telegram autorizado.
+ */
+export async function evaluateMorningBriefingEligibility(
+  userId: number,
+  deps?: BackgroundTaskDeps
+): Promise<{
+  eligible: boolean;
+  reason?: string;
+  prefs: ReturnType<typeof dbService.getBackgroundTaskPrefs>;
+}> {
+  const prefs = dbService.getBackgroundTaskPrefs(userId);
+
+  if (!Number.isInteger(userId) || userId <= 0) {
+    return { eligible: false, reason: "invalid_or_demo_account", prefs };
+  }
+  if (prefs.noticesPaused) {
+    return { eligible: false, reason: "notices_paused", prefs };
+  }
+  if (prefs.briefingSource === "user_disabled") {
+    return { eligible: false, reason: "briefing_disabled_by_user", prefs };
+  }
+
+  const sub = await dbService.getSubscription(userId).catch(() => null);
+  const subStatus = String(sub?.status || "").trim().toLowerCase();
+  if (["suspended", "blocked", "disabled", "banned", "canceled", "cancelled", "past_due", "unpaid"].includes(subStatus)) {
+    return { eligible: false, reason: "account_suspended_or_inactive", prefs };
+  }
+
+  const isFounder = isFounderBriefingDefaultAccount(userId);
+  if (!isFounder) {
+    const caps = await resolveUserCapabilities(userId).catch(() => null);
+    if (!caps || caps.isBlocked || !hasExecutiveToolsAccess(caps)) {
+      return { eligible: false, reason: "no_executive_plan_or_suspended", prefs };
+    }
+  }
+
+  // Verificar destinatario Telegram autorizado real (nunca demos, IDs sintéticos ni WhatsApp sin destino autorizado)
+  const target = resolveAuthorizedReplyTarget({
+    userId,
+    origin: "cron",
+    replyChannel: "telegram",
+    requestedRecipient: String(userId),
+  });
+  if (!target.allowed || target.channel !== "telegram" || target.authorizedRecipient !== String(userId)) {
+    return { eligible: false, reason: "no_authorized_recipient", prefs };
+  }
+  if (deps?.isAuthorizedTelegramRecipient && !deps.isAuthorizedTelegramRecipient(userId)) {
+    return { eligible: false, reason: "no_authorized_recipient", prefs };
+  }
+
+  if (isFounder) {
+    return {
+      eligible: prefs.briefingEnabled,
+      reason: prefs.briefingEnabled ? undefined : "briefing_disabled_by_user",
+      prefs,
+    };
+  }
+
+  const legacyAllowlist = getExplicitBriefingLegacyIds();
+  const hasExplicitDbOptIn = prefs.briefingEnabled && prefs.briefingSource === "user_enabled";
+  const hasExplicitLegacyOptIn = legacyAllowlist.has(userId) || readLocalDriveBriefingOptIn(userId);
+  if (!hasExplicitDbOptIn && !hasExplicitLegacyOptIn) {
+    return { eligible: false, reason: "opt_in_required", prefs };
+  }
+
+  // Confirmar que cuenta opt-in no es un ID sintético sin vínculo en sistema o whitelist
+  const hasKnownOwnerIdentity =
+    isMetricsAdminUser(userId) ||
+    (config.telegram?.allowedUsers || []).includes(userId) ||
+    prefs.briefingSource === "user_enabled" ||
+    Boolean(await dbService.getUserEmail(userId).catch(() => null)) ||
+    Boolean((await dbService.getUserToken(userId).catch(() => null))?.refresh_token);
+  if (!hasKnownOwnerIdentity) {
+    return { eligible: false, reason: "no_authorized_recipient", prefs };
+  }
+
+  return { eligible: true, prefs };
+}
+
 export async function runCronSchedulerTick(deps?: BackgroundTaskDeps): Promise<{ scheduled: number; skipped: number }> {
   const now = deps?.now ? deps.now() : new Date();
-  const userIds = getAllTargetCronUserIds();
+  let userIds: number[];
+  if (Array.isArray(deps?.targetUserIds)) {
+    userIds = Array.from(new Set(deps.targetUserIds.filter((n) => Number.isFinite(n) && n > 0)));
+  } else {
+    const idSet = new Set<number>(getAllTargetCronUserIds());
+    try {
+      const dbUsers = await dbService.getAllUsers();
+      for (const u of dbUsers) {
+        const uid = Number(u?.userId);
+        if (Number.isFinite(uid) && uid > 0) idSet.add(uid);
+      }
+    } catch {}
+    userIds = Array.from(idSet);
+  }
+
   let scheduled = 0;
   let skipped = 0;
+  let adminSummaryEligibleToday = false;
+  const adminId = getPrimaryAdminUserId();
+  const adminPrefs = dbService.getBackgroundTaskPrefs(adminId);
 
   for (const userId of userIds) {
     const prefs = dbService.getBackgroundTaskPrefs(userId);
@@ -1562,6 +1771,40 @@ export async function runCronSchedulerTick(deps?: BackgroundTaskDeps): Promise<{
     const { ymd, hour, minute } = getLocalZonedClockParts(now, prefs.timezone);
     const nowMinutes = hour * 60 + minute;
 
+    // 1. Briefing diario principal (06:30 para fundador o hora solicitada expresamente por clientes opt-in),
+    //    sujeto a verificación estricta de destinatario autorizado, suspensión y ventana [0, 45] min.
+    const schedBriefingMin = prefs.briefingHour * 60 + prefs.briefingMinute;
+    const briefingDelta = nowMinutes - schedBriefingMin;
+    if (briefingDelta >= 0 && briefingDelta <= 45) {
+      const elig = await evaluateMorningBriefingEligibility(userId, deps);
+      if (elig.eligible) {
+        if (userId === adminId) adminSummaryEligibleToday = true;
+        // Idempotencia estricta por cuenta + fecha: garantiza como máximo UN briefing diario por cuenta
+        // aunque se cambie la hora varias veces el mismo día o Railway reinicie.
+        const briefingIdem = `cron:${userId}:briefing:${ymd}`;
+        const resB = await enqueueBackgroundTask(
+          {
+            userId,
+            origin: "cron",
+            replyChannel: "telegram",
+            authorizedRecipient: String(userId),
+            taskType: "cron_briefing_0630",
+            instruction: `Briefing matinal (${ymd} ${String(prefs.briefingHour).padStart(2, "0")}:${String(prefs.briefingMinute).padStart(2, "0")})`,
+            priority: 3,
+            idempotencyKey: briefingIdem,
+            dedupeKey: null,
+            bypassQuotaForCron: true,
+          },
+          deps
+        );
+        if (resB.ok && !resB.deduplicated) scheduled++;
+        else skipped++;
+      } else {
+        skipped++;
+      }
+    }
+
+    // 2. Resúmenes operativos Fase B opcionales (desactivados por defecto salvo activación del dueño)
     const specs: Array<{ kind: "morning" | "evening"; enabled: boolean; targetH: number; targetM: number }> = [
       { kind: "morning", enabled: prefs.morningEnabled, targetH: prefs.morningHour, targetM: prefs.morningMinute },
       { kind: "evening", enabled: prefs.eveningEnabled, targetH: prefs.eveningHour, targetM: prefs.eveningMinute },
@@ -1597,6 +1840,27 @@ export async function runCronSchedulerTick(deps?: BackgroundTaskDeps): Promise<{
       if (res.ok && !res.deduplicated) scheduled++;
       else skipped++;
     }
+  }
+
+  // 3. Resumen técnico administrativo separado del briefing personal (agregado sin PII, máx 1/día)
+  if (adminSummaryEligibleToday && !adminPrefs.noticesPaused) {
+    const adminYmd = getLocalZonedClockParts(now, adminPrefs.timezone).ymd;
+    const adminRes = await enqueueBackgroundTask(
+      {
+        userId: adminId,
+        origin: "cron",
+        replyChannel: "telegram",
+        authorizedRecipient: String(adminId),
+        taskType: "cron_admin_auth_summary",
+        instruction: `Resumen técnico agregado de vinculaciones Google (${adminYmd})`,
+        priority: 6,
+        idempotencyKey: `cron:${adminId}:admin_auth_summary:${adminYmd}`,
+        dedupeKey: null,
+        bypassQuotaForCron: true,
+      },
+      deps
+    );
+    if (adminRes.ok && !adminRes.deduplicated) scheduled++;
   }
 
   return { scheduled, skipped };
@@ -1868,7 +2132,8 @@ export async function handleOwnerBackgroundControlMessage(
   }
 
   // 5. Enseñar preferencias proactivas hablando (horas resumen, silencio, zona horaria, desactivar resumen)
-  const prefChange = parseConversationalProactivePrefs(raw);
+  const currentPrefsForEdit = dbService.getBackgroundTaskPrefs(userId);
+  const prefChange = parseConversationalProactivePrefs(raw, currentPrefsForEdit);
   if (prefChange) {
     const updated = dbService.upsertBackgroundTaskPrefs(userId, prefChange.patch);
     const hasToken = Boolean((await dbService.getUserToken(userId).catch(() => null))?.refresh_token);
@@ -1879,6 +2144,9 @@ export async function handleOwnerBackgroundControlMessage(
           proactive: {
             noticesPaused: updated.noticesPaused,
             timezone: updated.timezone,
+            briefingEnabled: updated.briefingEnabled,
+            briefingHour: updated.briefingHour,
+            briefingMinute: updated.briefingMinute,
             morningEnabled: updated.morningEnabled,
             morningHour: updated.morningHour,
             morningMinute: updated.morningMinute,
@@ -1887,6 +2155,7 @@ export async function handleOwnerBackgroundControlMessage(
             eveningMinute: updated.eveningMinute,
             quietStartHour: updated.quietStartHour,
             quietEndHour: updated.quietEndHour,
+            quietHoursCustom: updated.quietHoursCustom,
             enabledEvents: updated.enabledEvents,
           },
         },
@@ -1942,13 +2211,75 @@ export async function handleOwnerBackgroundControlMessage(
   return { handled: false };
 }
 
+const SPANISH_HOUR_WORDS: Record<string, number> = {
+  cero: 0,
+  una: 1,
+  un: 1,
+  dos: 2,
+  tres: 3,
+  cuatro: 4,
+  cinco: 5,
+  seis: 6,
+  siete: 7,
+  ocho: 8,
+  nueve: 9,
+  diez: 10,
+  once: 11,
+  doce: 12,
+};
+
+function parseSpanishHourToken(token: string): number | null {
+  const clean = String(token || "").trim().toLowerCase();
+  if (/^\d{1,2}$/.test(clean)) {
+    const n = parseInt(clean, 10);
+    return n >= 0 && n <= 23 ? n : null;
+  }
+  return clean in SPANISH_HOUR_WORDS ? SPANISH_HOUR_WORDS[clean] : null;
+}
+
+function isHourInsideQuietRange(hour: number, startH: number, endH: number): boolean {
+  if (startH === endH) return false;
+  if (startH < endH) return hour >= startH && hour < endH;
+  return hour >= startH || hour < endH;
+}
+
 function parseConversationalProactivePrefs(
-  rawText: string
+  rawText: string,
+  currentPrefs?: ReturnType<typeof dbService.getBackgroundTaskPrefs>
 ): { patch: Parameters<typeof dbService.upsertBackgroundTaskPrefs>[1]; confirmation: string } | null {
   const norm = String(rawText || "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();
+
+  const hourWordPat = "\\d{1,2}|cero|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce";
+  const briefingTime = norm.match(
+    new RegExp(
+      `\\bbriefing(?:\\s+(?:de\\s+)?(?:la\\s+)?manana|\\s+matinal|\\s+diario)?\\s+(?:para\\s+|a\\s+las\\s+)(${hourWordPat})(?::(\\d{2})|\\s+y\\s+(media|cuarto))?`,
+      "i"
+    )
+  );
+  if (briefingTime) {
+    const h = parseSpanishHourToken(briefingTime[1]);
+    if (h !== null) {
+      const m = briefingTime[3] === "media" ? 30 : briefingTime[3] === "cuarto" ? 15 : Math.min(59, Math.max(0, parseInt(briefingTime[2] || "0", 10)));
+      const quietConflict =
+        currentPrefs?.quietHoursCustom && isHourInsideQuietRange(h, currentPrefs.quietStartHour, currentPrefs.quietEndHour)
+          ? ` ⚠️ Nota: tienes horas de silencio personalizadas (${String(currentPrefs.quietStartHour).padStart(2, "0")}:00–${String(currentPrefs.quietEndHour).padStart(2, "0")}:00); mientras sigan activas, el briefing quedará retenido hasta que acabe el silencio.`
+          : "";
+      return {
+        patch: { briefingEnabled: true, briefingHour: h, briefingMinute: m },
+        confirmation: `Briefing matinal programado a las **${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}**.${quietConflict}`,
+      };
+    }
+  }
+
+  if (/\b(activa|enciende|habilita|reactiva)\b[^.!?\n]{0,30}\bbriefing(?:\s+(?:de\s+)?(?:la\s+)?manana|\s+matinal|\s+diario)?\b/i.test(norm)) {
+    return { patch: { briefingEnabled: true }, confirmation: "Briefing matinal activado (a la hora configurada)." };
+  }
+  if (/\b(desactiva|quita|apaga)\b[^.!?\n]{0,30}\bbriefing(?:\s+(?:de\s+)?(?:la\s+)?manana|\s+matinal|\s+diario)?\b/i.test(norm)) {
+    return { patch: { briefingEnabled: false }, confirmation: "Briefing matinal desactivado." };
+  }
 
   const morningTime = norm.match(/(?:resumen\s+(?:de\s+)?(?:la\s+)?manana|resumen\s+matinal)\s+a\s+las\s+(\d{1,2})(?::(\d{2}))?/i);
   if (morningTime) {
@@ -1983,14 +2314,54 @@ function parseConversationalProactivePrefs(
     return { patch: { eveningEnabled: false }, confirmation: "Cierre de tarde/noche desactivado." };
   }
 
-  const quietMatch = norm.match(/(?:horas\s+de\s+silencio|silencio|no\s+me\s+avises)\s+de\s+(\d{1,2})(?::\d{2})?\s+(?:a|hasta\s+las?)\s+(\d{1,2})(?::\d{2})?/i);
-  if (quietMatch) {
-    const startH = Math.min(23, Math.max(0, parseInt(quietMatch[1], 10)));
-    const endH = Math.min(23, Math.max(0, parseInt(quietMatch[2], 10)));
+  if (/\b(desactiva|quita|elimina|apaga|borra)\b[^.!?\n]{0,30}\b(?:horas\s+de\s+)?silencio\b/i.test(norm)) {
     return {
-      patch: { quietStartHour: startH, quietEndHour: endH },
-      confirmation: `Horas de silencio configuradas de **${String(startH).padStart(2, "0")}:00 a ${String(endH).padStart(2, "0")}:00**.`,
+      patch: { quietHoursCustom: false, quietStartHour: 22, quietEndHour: 8 },
+      confirmation: "Horas de silencio personalizadas desactivadas (se restaura la ventana por defecto).",
     };
+  }
+
+  const quietMatch = norm.match(
+    new RegExp(
+      `(?:horas\\s+de\\s+silencio|silencio|no\\s+(?:me\\s+avises|me\\s+escribas|quiero\\s+(?:recibir\\s+)?(?:mensajes|avisos|notificaciones)))\\s+de\\s+(${hourWordPat})(?::\\d{2})?\\s+(?:a|hasta\\s+las?)\\s+(${hourWordPat})(?::\\d{2})?`,
+      "i"
+    )
+  );
+  if (quietMatch) {
+    const startH = parseSpanishHourToken(quietMatch[1]);
+    const endH = parseSpanishHourToken(quietMatch[2]);
+    if (startH !== null && endH !== null) {
+      return {
+        patch: { quietStartHour: startH, quietEndHour: endH, quietHoursCustom: true },
+        confirmation: `Horas de silencio configuradas de **${String(startH).padStart(2, "0")}:00 a ${String(endH).padStart(2, "0")}:00**.`,
+      };
+    }
+  }
+
+  const noBeforeMatch = norm.match(
+    new RegExp(
+      `(?:no\\s+quiero\\s+(?:recibir\\s+)?(?:mensajes|avisos|notificaciones)|no\\s+me\\s+(?:avises|escribas|molestes)|sin\\s+(?:mensajes|avisos|notificaciones)|horas\\s+de\\s+silencio|silencio)\\s+(?:antes\\s+de\\s+las?|hasta\\s+las?)\\s+(${hourWordPat})(?::(\\d{2}))?`,
+      "i"
+    )
+  );
+  if (noBeforeMatch) {
+    const parsedEndH = parseSpanishHourToken(noBeforeMatch[1]);
+    if (parsedEndH !== null) {
+      const endM = Math.min(59, Math.max(0, parseInt(noBeforeMatch[2] || "0", 10)));
+      const effectiveEndH = endM > 0 ? Math.min(23, parsedEndH + 1) : parsedEndH;
+      const baseStartH =
+        currentPrefs && (currentPrefs.quietStartHour >= 20 || currentPrefs.quietStartHour === 0)
+          ? currentPrefs.quietStartHour
+          : 22;
+      const briefingHeld =
+        currentPrefs?.briefingEnabled && isHourInsideQuietRange(currentPrefs.briefingHour, baseStartH, effectiveEndH)
+          ? ` Tu briefing diario (${String(currentPrefs.briefingHour).padStart(2, "0")}:${String(currentPrefs.briefingMinute).padStart(2, "0")}) quedará retenido hasta las **${String(effectiveEndH).padStart(2, "0")}:00**.`
+          : "";
+      return {
+        patch: { quietStartHour: baseStartH, quietEndHour: effectiveEndH, quietHoursCustom: true },
+        confirmation: `Sin avisos ni mensajes proactivos antes de las **${String(effectiveEndH).padStart(2, "0")}:00** (silencio de ${String(baseStartH).padStart(2, "0")}:00 a ${String(effectiveEndH).padStart(2, "0")}:00).${briefingHeld}`,
+      };
+    }
   }
 
   const tzMatch = rawText.match(/\bzona\s+horaria\s+(?:a\s+)?([A-Za-z]+\/[A-Za-z_]+)/i);
@@ -2026,7 +2397,7 @@ export function formatOwnerTasksSummary(userId: number): {
   const lines: string[] = [
     `📋 **Tus Tareas y Avisos Proactivos**`,
     `• Avisos: ${prefs.noticesPaused ? "⏸️ **Pausados**" : "▶️ **Activos**"} · Zona: \`${prefs.timezone}\``,
-    `• Mañana: ${prefs.morningEnabled ? `${String(prefs.morningHour).padStart(2, "0")}:${String(prefs.morningMinute).padStart(2, "0")}` : "desactivado (briefing 06:30 aparte)"} · Tarde: ${prefs.eveningEnabled ? `${String(prefs.eveningHour).padStart(2, "0")}:${String(prefs.eveningMinute).padStart(2, "0")}` : "desactivado (activable hablando)"} · Silencio: ${prefs.quietStartHour}:00–${prefs.quietEndHour}:00`,
+    `• Briefing diario: ${prefs.briefingEnabled ? `${String(prefs.briefingHour).padStart(2, "0")}:${String(prefs.briefingMinute).padStart(2, "0")}` : "desactivado"} · Mañana op.: ${prefs.morningEnabled ? `${String(prefs.morningHour).padStart(2, "0")}:${String(prefs.morningMinute).padStart(2, "0")}` : "desactivado"} · Tarde op.: ${prefs.eveningEnabled ? `${String(prefs.eveningHour).padStart(2, "0")}:${String(prefs.eveningMinute).padStart(2, "0")}` : "desactivado"} · Silencio: ${prefs.quietStartHour}:00–${prefs.quietEndHour}:00`,
     "",
   ];
 

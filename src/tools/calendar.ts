@@ -1,5 +1,5 @@
 import { google } from "googleapis";
-import { getGoogleAuthForUser } from "./googleAuth.js";
+import { getGoogleAuthForUser, resolveGoogleAuthStatus, type GoogleAuthResolutionResult } from "./googleAuth.js";
 import { dbService } from "../database/db.js";
 import { formatEventLink } from "../services/linkFormatter.js";
 import { addDaysToYmd, buildMadridBoundaryDate, computeCalendarListWindows, getMadridYmdParts } from "./calendarDates.js";
@@ -195,6 +195,228 @@ export const calendarList = async (userId: number, daysAhead = 7, startDate?: st
     return `📅 No se encontraron eventos en Google Calendar (primary) entre ${windows.expanded.minYmd} y ${windows.expanded.maxYmd} (Europe/Madrid, incluyendo semana actual y próximos 14 días).`;
   } catch (error: any) {
     return `❌ Error listando eventos: ${error.message}`;
+  }
+};
+
+export type MorningCalendarState =
+  | "linked_with_events"
+  | "linked_empty"
+  | "not_linked"
+  | "token_expired_or_revoked"
+  | "calendar_error";
+
+export interface MorningCalendarInspection {
+  state: MorningCalendarState;
+  oauthTier: "beta" | "prod";
+  oauthSource: string;
+  dateYmd: string;
+  timezone: string;
+  events: Array<{
+    title: string;
+    startLabel: string;
+    endLabel: string;
+    isAllDay: boolean;
+    location?: string;
+    hasMeet: boolean;
+    eventUrl: string;
+  }>;
+  tokenRevokedByGoogle?: boolean;
+  errorDetail?: string;
+}
+
+export interface InspectMorningCalendarDeps {
+  resolveAuth?: (userId: number) => Promise<GoogleAuthResolutionResult>;
+  listDayEvents?: (authClient: any, timeMinIso: string, timeMaxIso: string, timezone: string) => Promise<any[]>;
+}
+
+function formatHmInTimezone(isoOrDate: string, timezone: string): string {
+  const d = new Date(isoOrDate);
+  if (Number.isNaN(d.getTime())) return isoOrDate;
+  return new Intl.DateTimeFormat("es-ES", {
+    timeZone: timezone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(d);
+}
+
+function getZonedDayWindow(date: Date, timezone: string): { tz: string; ymd: string; timeMinIso: string; timeMaxIso: string } {
+  let safeTz = timezone || "Europe/Madrid";
+  let ymd = "";
+  try {
+    ymd = new Intl.DateTimeFormat("en-CA", {
+      timeZone: safeTz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(date);
+  } catch {
+    safeTz = "Europe/Madrid";
+    ymd = getMadridYmdParts(date).ymd;
+  }
+
+  if (safeTz === "Europe/Madrid") {
+    return {
+      tz: safeTz,
+      ymd,
+      timeMinIso: buildMadridBoundaryDate(ymd, false).date.toISOString(),
+      timeMaxIso: buildMadridBoundaryDate(ymd, true).date.toISOString(),
+    };
+  }
+
+  try {
+    const [yyyy, mm, dd] = ymd.split("-").map(Number);
+    const probe = new Date(Date.UTC(yyyy, mm - 1, dd, 12, 0, 0));
+    const tzName =
+      new Intl.DateTimeFormat("en-US", { timeZone: safeTz, timeZoneName: "shortOffset" })
+        .formatToParts(probe)
+        .find((p) => p.type === "timeZoneName")?.value || "GMT+0";
+    const m = tzName.match(/([+-])(\d{1,2})(?::?(\d{2}))?/);
+    const offsetStr = m ? `${m[1]}${m[2].padStart(2, "0")}:${m[3] || "00"}` : "+00:00";
+    return {
+      tz: safeTz,
+      ymd,
+      timeMinIso: new Date(`${ymd}T00:00:00${offsetStr}`).toISOString(),
+      timeMaxIso: new Date(`${ymd}T23:59:59${offsetStr}`).toISOString(),
+    };
+  } catch {
+    return {
+      tz: safeTz,
+      ymd,
+      timeMinIso: buildMadridBoundaryDate(ymd, false).date.toISOString(),
+      timeMaxIso: buildMadridBoundaryDate(ymd, true).date.toISOString(),
+    };
+  }
+}
+
+/**
+ * Inspecciona la agenda real del día en la zona horaria del dueño sin mezclar estados ni exponer PII de terceros.
+ */
+export async function inspectMorningCalendarState(
+  userId: number,
+  timezone: string = "Europe/Madrid",
+  now: Date = new Date(),
+  deps?: InspectMorningCalendarDeps
+): Promise<MorningCalendarInspection> {
+  const win = getZonedDayWindow(now, timezone);
+  const safeTz = win.tz;
+  const todayYmd = win.ymd;
+  const resolveFn = deps?.resolveAuth || resolveGoogleAuthStatus;
+  const authRes = await resolveFn(userId);
+
+  if (!authRes.ok || !authRes.client) {
+    if (authRes.status === "tier_mismatch") {
+      return {
+        state: "token_expired_or_revoked",
+        oauthTier: authRes.profile.tier,
+        oauthSource: authRes.profile.source,
+        dateYmd: todayYmd,
+        timezone: safeTz,
+        events: [],
+        tokenRevokedByGoogle: false,
+        errorDetail: authRes.reason,
+      };
+    }
+    return {
+      state: "not_linked",
+      oauthTier: authRes.profile.tier,
+      oauthSource: authRes.profile.source,
+      dateYmd: todayYmd,
+      timezone: safeTz,
+      events: [],
+      tokenRevokedByGoogle: false,
+      errorDetail: authRes.reason,
+    };
+  }
+
+  const timeMinIso = win.timeMinIso;
+  const timeMaxIso = win.timeMaxIso;
+
+  try {
+    const items = deps?.listDayEvents
+      ? await deps.listDayEvents(authRes.client, timeMinIso, timeMaxIso, safeTz)
+      : (
+          await google.calendar({ version: "v3", auth: authRes.client }).events.list({
+            calendarId: "primary",
+            timeMin: timeMinIso,
+            timeMax: timeMaxIso,
+            timeZone: safeTz,
+            singleEvents: true,
+            orderBy: "startTime",
+            maxResults: 30,
+          })
+        ).data.items || [];
+
+    if (!items || items.length === 0) {
+      return {
+        state: "linked_empty",
+        oauthTier: authRes.profile.tier,
+        oauthSource: authRes.profile.source,
+        dateYmd: todayYmd,
+        timezone: safeTz,
+        events: [],
+      };
+    }
+
+    const mapped = items.slice(0, 12).map((ev: any) => {
+      const startIso = ev?.start?.dateTime || ev?.start?.date || "";
+      const endIso = ev?.end?.dateTime || ev?.end?.date || "";
+      const isAllDay = Boolean(ev?.start?.date && !ev?.start?.dateTime);
+      const cleanLoc = ev?.location ? String(ev.location).replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "").trim() : "";
+      const rawUrl = buildCanonicalCalendarLink(ev?.id, ev?.htmlLink, authRes.email);
+      return {
+        title: String(ev?.summary || "(Sin título)").trim(),
+        startLabel: isAllDay ? "Todo el día" : formatHmInTimezone(startIso, safeTz),
+        endLabel: isAllDay ? "" : formatHmInTimezone(endIso, safeTz),
+        isAllDay,
+        location: cleanLoc || undefined,
+        hasMeet: Boolean(extractMeetLinkFromEvent(ev)),
+        eventUrl: appendCalendarAuthUser(rawUrl, authRes.email),
+      };
+    });
+
+    return {
+      state: "linked_with_events",
+      oauthTier: authRes.profile.tier,
+      oauthSource: authRes.profile.source,
+      dateYmd: todayYmd,
+      timezone: safeTz,
+      events: mapped,
+    };
+  } catch (err: any) {
+    const rawMsg = String(err?.response?.data?.error || err?.message || err || "");
+    const lower = rawMsg.toLowerCase();
+    const isAuthRevoked =
+      lower.includes("invalid_grant") ||
+      lower.includes("unauthorized_client") ||
+      lower.includes("invalid_client") ||
+      lower.includes("token has been expired") ||
+      lower.includes("token has been revoked") ||
+      lower.includes("401") ||
+      lower.includes("invalid credentials");
+
+    if (isAuthRevoked) {
+      return {
+        state: "token_expired_or_revoked",
+        oauthTier: authRes.profile.tier,
+        oauthSource: authRes.profile.source,
+        dateYmd: todayYmd,
+        timezone: safeTz,
+        events: [],
+        tokenRevokedByGoogle: true,
+        errorDetail: "Sesión Google expirada o revocada.",
+      };
+    }
+
+    return {
+      state: "calendar_error",
+      oauthTier: authRes.profile.tier,
+      oauthSource: authRes.profile.source,
+      dateYmd: todayYmd,
+      timezone: safeTz,
+      events: [],
+      errorDetail: rawMsg.slice(0, 180) || "Error temporal leyendo Google Calendar",
+    };
   }
 };
 

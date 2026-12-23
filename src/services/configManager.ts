@@ -14,6 +14,9 @@ export type OnboardingStage = "new" | "partial" | "ready";
 export interface ProactivePreferencesConfig {
   noticesPaused?: boolean;
   timezone?: string;
+  briefingEnabled?: boolean;
+  briefingHour?: number;
+  briefingMinute?: number;
   morningEnabled?: boolean;
   morningHour?: number;
   morningMinute?: number;
@@ -22,6 +25,7 @@ export interface ProactivePreferencesConfig {
   eveningMinute?: number;
   quietStartHour?: number;
   quietEndHour?: number;
+  quietHoursCustom?: boolean;
   eventLeadNoReplyMinutes?: number;
   eventBudgetFollowupDays?: number;
   enabledEvents?: Record<string, boolean>;
@@ -692,6 +696,12 @@ function sanitizeProactiveConfig(raw: any): ProactivePreferencesConfig {
   const out: ProactivePreferencesConfig = {};
   if (typeof raw.noticesPaused === "boolean") out.noticesPaused = raw.noticesPaused;
   if (typeof raw.timezone === "string" && raw.timezone.trim()) out.timezone = raw.timezone.trim().slice(0, 64);
+  if (typeof raw.briefingEnabled === "boolean") out.briefingEnabled = raw.briefingEnabled;
+  const bh = clampInt(raw.briefingHour, 0, 23);
+  if (bh !== undefined) out.briefingHour = bh;
+  const bm = clampInt(raw.briefingMinute, 0, 59);
+  if (bm !== undefined) out.briefingMinute = bm;
+  if (typeof raw.quietHoursCustom === "boolean") out.quietHoursCustom = raw.quietHoursCustom;
   if (typeof raw.morningEnabled === "boolean") out.morningEnabled = raw.morningEnabled;
   const mh = clampInt(raw.morningHour, 0, 23);
   if (mh !== undefined) out.morningHour = mh;

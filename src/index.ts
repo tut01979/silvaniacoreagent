@@ -14,7 +14,6 @@ import { userContextStore } from "./services/context.js";
 import { executeTool } from "./tools/index.js";
 import { consumePendingTelegramDocuments, consumePendingWhatsAppDocuments } from "./tools/documents.js";
 import { classifyWorkload, registerTelegramImageTurn } from "./services/capacityManager.js";
-import { MOTIVATIONAL_QUOTES } from "./config/quotes.js";
 import { 
   checkMaliciousPattern, 
   checkMaliciousFilename, 
@@ -58,7 +57,11 @@ import {
 } from "./services/eva/evaEngine.js";
 import { clearUserGogCredentials } from "./tools/gogWrapper.js";
 import { configManager } from "./services/configManager.js";
-import { morningRadarService } from "./services/morningRadar.js";
+import {
+  buildMinimizedAdminAuthSummary,
+  buildOwnerMorningBriefing,
+  getPrimaryAdminUserId,
+} from "./services/morningBriefing.js";
 import { folderCacheService } from "./services/folderCache.js";
 import { skillLoader } from "./services/skillLoader.js";
 import { startMarketingAdminCron } from "./marketing/cron.js";
@@ -91,6 +94,7 @@ import {
 } from "./services/planCapabilities.js";
 import {
   dispatchProactiveBusinessEvent,
+  evaluateMorningBriefingEligibility,
   formatOwnerTasksSummary,
   handleOwnerBackgroundControlMessage,
   sanitizeBackgroundError,
@@ -3766,217 +3770,58 @@ if (!IS_HTTP_TEST_MODE) {
   });
 }
 
-// Función para el Cron del mensaje matutino diario
+// Función unificada de envío manual o directo del briefing matinal diario (reutiliza exactamente el motor aislado de morningBriefing)
 export async function sendMorningMessages(botInstance: Bot) {
-  console.log("🌞 [Cron] Iniciando generación de mensajes matutinos...");
+  console.log("🌞 [Cron] Iniciando generación de briefings matutinos...");
   try {
+    const candidateIds = new Set<number>([getPrimaryAdminUserId()]);
     const users = await dbService.getAllUsers();
-    const usersNeedingAuth: Array<{ userId: number; email?: string; reason: string }> = [];
-
     for (const u of users) {
-      const { userId, email } = u;
-      if (!isMetricsAdminUser(userId)) {
-        const caps = await resolveUserCapabilities(userId).catch(() => null);
-        if (!caps || !hasExecutiveToolsAccess(caps)) {
-          continue;
-        }
+      const uid = Number(u?.userId);
+      if (Number.isInteger(uid) && uid > 0) candidateIds.add(uid);
+    }
+    for (const uid of dbService.getAllKnownProactiveUserIds()) {
+      if (Number.isInteger(uid) && uid > 0) candidateIds.add(uid);
+    }
+
+    for (const userId of candidateIds) {
+      const elig = await evaluateMorningBriefingEligibility(userId);
+      if (!elig.eligible) {
+        continue;
       }
-      console.log(`🌞 [Cron] Procesando usuario ${userId} (${email})...`);
-      
+
       await userContextStore.run({ userId }, async () => {
         try {
-          // 0. Obtener configuración del usuario (idioma / locale)
-          let userLocale = "es";
-          try {
-            const userCfg = await configManager.loadConfig(userId);
-            if (userCfg?.language) userLocale = userCfg.language;
-            else if (userCfg?.locale) userLocale = userCfg.locale;
-          } catch (cfgErr: any) {
-            console.warn(`[Cron] No se pudo cargar config para ${userId}, usando 'es':`, cfgErr.message);
-          }
-
-          // 1. Obtener eventos de hoy verificando token previamente
-          let calendarSummary = userLocale === "en" ? "No events scheduled for today." : "No hay eventos programados para hoy.";
-          const userToken = await dbService.getUserToken(userId);
-
-          if (!userToken || !userToken.refresh_token) {
-            calendarSummary = userLocale === "en" 
-              ? "Could not access calendar. Reconnect with /auth to view your schedule." 
-              : "No pude acceder a tu agenda de hoy. Vincula de nuevo con /auth para ver tus eventos y citas.";
-            usersNeedingAuth.push({ userId, email, reason: "sin cuenta vinculada" });
-          } else {
-            try {
-              const eventsRes = await executeTool("calendar_list", { days_ahead: 1 }, userId);
-              const lowerRes = (eventsRes || "").toLowerCase();
-              if (
-                lowerRes.includes("invalid_grant") ||
-                lowerRes.includes("unauthorized_client") ||
-                lowerRes.includes("sesión de google expiró") ||
-                lowerRes.includes("no has vinculado") ||
-                lowerRes.includes("revocada")
-              ) {
-                console.warn(`⚠️ [Cron] Token expirado o revocado detectado para usuario ${userId}. Purgando...`);
-                try {
-                  await dbService.deleteUserToken(userId);
-                  await clearUserGogCredentials(userId, email);
-                } catch {}
-                calendarSummary = userLocale === "en"
-                  ? "Could not access calendar. Reconnect with /auth to view your schedule."
-                  : "No pude acceder a tu agenda de hoy. Vincula de nuevo con /auth para ver tus eventos y citas.";
-                usersNeedingAuth.push({ userId, email, reason: "sesión expirada/revocada" });
-              } else {
-                calendarSummary = eventsRes;
-              }
-            } catch (e: any) {
-              const errMsg = e.message || "";
-              const lowerErr = errMsg.toLowerCase();
-              if (
-                lowerErr.includes("invalid_grant") ||
-                lowerErr.includes("unauthorized_client") ||
-                lowerErr.includes("sesión de google expiró")
-              ) {
-                try {
-                  await dbService.deleteUserToken(userId);
-                  await clearUserGogCredentials(userId, email);
-                } catch {}
-                usersNeedingAuth.push({ userId, email, reason: "sesión expirada/revocada" });
-              }
-              calendarSummary = userLocale === "en" 
-                ? "Could not read calendar for today. Reconnect with /auth to view your schedule." 
-                : "No pude acceder a tu agenda de hoy. Vincula de nuevo con /auth para ver tus eventos y citas.";
-              console.warn(`[Cron] No se pudieron obtener eventos para ${userId}:`, errMsg);
-            }
-          }
-
-          // 2. Obtener Radar del día (Economía, IA, Mundo) con tolerancia a fallos
-          let radarMarkdown: string | null = null;
-          try {
-            radarMarkdown = await morningRadarService.getMorningRadarMarkdown(userLocale);
-          } catch (radarErr: any) {
-            console.warn(`[Cron] Error obteniendo radar matutino para ${userId}:`, radarErr.message);
-            radarMarkdown = null;
-          }
-
-          // 3. Generar briefing matutino con el LLM (100% sin Gmail / correos)
-          const now = new Date();
-          const madridTime = new Date(now.toLocaleString("en-US", { timeZone: "Europe/Madrid" }));
-          const start = new Date(madridTime.getFullYear(), 0, 0);
-          const diff = (madridTime.getTime() - start.getTime()) + ((start.getTimezoneOffset() - madridTime.getTimezoneOffset()) * 60 * 1000);
-          const oneDay = 1000 * 60 * 60 * 24;
-          const dayOfYear = Math.floor(diff / oneDay);
-          const quoteIndex = dayOfYear % MOTIVATIONAL_QUOTES.length;
-          const selectedQuote = MOTIVATIONAL_QUOTES[quoteIndex];
-
-          const languageName = userLocale === "en" ? "inglés" : userLocale === "pt" ? "portugués" : "español";
-          const prompt = `Actúa como Silvania CoreAgent, el asistente personal del usuario. Genera los bloques del briefing matutino para un ejecutivo de élite en ${languageName}.
-
-Aquí tienes sus eventos del calendario para hoy:
-${calendarSummary}
-
-Frase inspiradora del día:
-"${selectedQuote}"
-
-Estructura obligatoria de tu respuesta:
-[SALUDO_Y_AGENDA]
-Saluda con cordialidad y energía. Resume de forma clara los eventos/citas del día (usa emojis 🗓️, ⏰). Si no hay eventos o el usuario necesita vincular su cuenta, indícalo de forma amable y breve en una línea ("Vincula de nuevo con /auth para ver tu agenda") sin alarmismo.
-
-[MOTIVACION]
-Cierra el briefing de manera fluida y elegante incorporando y desarrollando la frase inspiradora del día para motivar su jornada laboral.
-
-IMPORTANTE: No inventes noticias ni añadas secciones adicionales. Respeta las etiquetas [SALUDO_Y_AGENDA] y [MOTIVACION].`;
-
-          let text = "";
-          try {
-            const response = await llmService.chat([
-              { role: "system", content: "Eres Silvania CoreAgent, un asistente ejecutivo de élite." },
-              { role: "user", content: prompt }
-            ]);
-
-            const responseText = response.content || "";
-            const agendaMatch = responseText.match(/\[SALUDO_Y_AGENDA\]([\s\S]*?)(\[MOTIVACION\]|$)/i);
-            const motivacionMatch = responseText.match(/\[MOTIVACION\]([\s\S]*)/i);
-
-            if (agendaMatch && motivacionMatch) {
-              const agendaPart = agendaMatch[1].trim();
-              const motivacionPart = motivacionMatch[1].trim();
-              if (radarMarkdown) {
-                text = `${agendaPart}\n\n${radarMarkdown}\n\n${motivacionPart}`;
-              } else {
-                text = `${agendaPart}\n\n${motivacionPart}`;
-              }
-            } else {
-              if (radarMarkdown) {
-                text = `${responseText.trim()}\n\n${radarMarkdown}`;
-              } else {
-                text = responseText.trim() || (userLocale === "en" ? "Good morning! Have a productive day." : "¡Buenos días! Que tengas un excelente día.");
-              }
-            }
-          } catch (llmErr: any) {
-            console.error(`[Cron] Error llamando a LLM para briefing matutino de ${userId}:`, llmErr.message);
-            const greeting = userLocale === "en" ? "Good morning! Here is your daily summary:" : "¡Buenos días! Aquí tienes tu resumen para hoy:";
-            if (radarMarkdown) {
-              text = `${greeting}\n\n${calendarSummary}\n\n${radarMarkdown}\n\n"${selectedQuote}"`;
-            } else {
-              text = `${greeting}\n\n${calendarSummary}\n\n"${selectedQuote}"`;
-            }
-          }
-
-          // 4. Enviar mensaje por Telegram
-          await safeSendMessage(botInstance, userId, text);
-          console.log(`🌞 [Cron] Mensaje matutino enviado con éxito a ${userId}`);
+          const built = await buildOwnerMorningBriefing(userId);
+          await safeSendMessage(botInstance, userId, built.text);
+          console.log(`🌞 [Cron] Briefing matinal enviado con éxito a cuenta ${userId} (cal=${built.calendar.state}, tier=${built.calendar.oauthTier})`);
         } catch (err: any) {
-          console.error(`❌ [Cron] Error enviando mensaje a ${userId}:`, err.message);
+          console.error(`❌ [Cron] Error enviando briefing matinal a ${userId}:`, formatSafeErrorForLog(err));
         }
       });
     }
 
-    // 5. Enviar como máximo 1 resumen diario al admin si hay usuarios que necesitan re-vincularse
-    if (usersNeedingAuth.length > 0) {
-      try {
-        const adminId = 1572946817; // ID de Jesús
-        const count = usersNeedingAuth.length;
-        const listStr = usersNeedingAuth.map(u => `• Usuario \`${u.userId}\`${u.email ? ` (${u.email})` : ''}: ${u.reason}`).join("\n");
-        const adminSummary = `ℹ️ **Resumen Matutino (Cuentas Google)**\n\n${count} usuario(s) necesitan /auth:\n${listStr}`;
+    // Enviar como máximo 1 resumen técnico agregado separado al administrador (sin PII ni emails)
+    const adminId = getPrimaryAdminUserId();
+    const adminPrefs = dbService.getBackgroundTaskPrefs(adminId);
+    if (!adminPrefs.noticesPaused) {
+      const adminSummary = await buildMinimizedAdminAuthSummary();
+      if (adminSummary) {
         try {
-          await botInstance.api.sendMessage(adminId, adminSummary, { parse_mode: "Markdown" });
-        } catch {
-          await botInstance.api.sendMessage(adminId, adminSummary.replace(/[*_`]/g, ""));
+          await safeSendMessage(botInstance, adminId, adminSummary);
+        } catch (adminErr: any) {
+          console.error("❌ [Cron] Error enviando resumen técnico agregado al admin:", formatSafeErrorForLog(adminErr));
         }
-      } catch (adminErr: any) {
-        console.error("❌ [Cron] Error enviando resumen matutino de cuentas al admin:", adminErr.message);
       }
     }
   } catch (err: any) {
-    console.error("❌ [Cron] Error general en sendMorningMessages:", err.message);
+    console.error("❌ [Cron] Error general en sendMorningMessages:", formatSafeErrorForLog(err));
   }
 }
 
-function startMorningCron(botInstance: Bot) {
-  console.log("⏰ Iniciando comprobador del Cron del mensaje matutino (06:30 AM Europe/Madrid)...");
-  let lastFiredDay = "";
-  
-  setInterval(async () => {
-    const now = new Date();
-    // Obtener hora local en zona de Madrid
-    const madridTime = new Date(now.toLocaleString("en-US", { timeZone: "Europe/Madrid" }));
-    const hours = madridTime.getHours();
-    const minutes = madridTime.getMinutes();
-    const dayStr = madridTime.toDateString();
-    
-    // Disparar a las 06:30
-    if (hours === 6 && minutes === 30 && lastFiredDay !== dayStr) {
-      lastFiredDay = dayStr;
-      console.log("⏰ [Cron] ¡Es hora del mensaje matutino!");
-      await sendMorningMessages(botInstance);
-    }
-  }, 30 * 1000); // Comprobar cada 30 segundos
-}
-
 if (!IS_HTTP_TEST_MODE) {
-  // Mantener intacto el cron matutino existente (reflexiones, frase inspiradora y radar)
-  startMorningCron(bot);
-
-  // Iniciar worker persistente de tareas en segundo plano + crons operativos silenciosos Fase A/B/C
+  // Iniciar worker persistente de tareas en segundo plano + briefing diario 06:30 idempotente + crons operativos/eventos Fase A/B/C
+  // (Se unifica aquí el briefing matinal para evitar duplicados ante reinicios o múltiples instancias)
   startBackgroundTaskSystem(buildBackgroundTaskDeps());
 
   // Iniciar cron de marketing rotativo exclusivo para administradores (HITL)

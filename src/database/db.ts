@@ -16,6 +16,12 @@ export interface UnipileAccountRow {
   updatedAt: string;
 }
 
+export function isFounderBriefingDefaultAccount(userId: number): boolean {
+  if (!Number.isInteger(userId) || userId <= 0) return false;
+  const primaryAdmin = Number(config.marketing?.adminIds?.[0] || 1572946817);
+  return userId === 1572946817 || (primaryAdmin > 0 && userId === primaryAdmin);
+}
+
 const dbDir = path.dirname(config.db.path);
 if (!fs.existsSync(dbDir)) {
   fs.mkdirSync(dbDir, { recursive: true });
@@ -426,6 +432,71 @@ const migrations: { [version: number]: () => void } = {
     addCol("retentionPurgedAt TEXT");
     try {
       db.exec("CREATE INDEX IF NOT EXISTS idx_bg_tasks_retention ON background_tasks(status, completedAt, updatedAt)");
+    } catch {}
+  },
+  17: () => {
+    const addPrefCol = (colDef: string) => {
+      try {
+        db.exec(`ALTER TABLE background_task_prefs ADD COLUMN ${colDef}`);
+      } catch (e: any) {
+        if (!String(e?.message || "").toLowerCase().includes("duplicate column")) {
+          console.warn("⚠️ Error añadiendo columna en background_task_prefs:", e?.message || e);
+        }
+      }
+    };
+    addPrefCol("briefingEnabled INTEGER NOT NULL DEFAULT 0");
+    addPrefCol("briefingHour INTEGER NOT NULL DEFAULT 6");
+    addPrefCol("briefingMinute INTEGER NOT NULL DEFAULT 30");
+    addPrefCol("briefingSource TEXT DEFAULT NULL");
+    addPrefCol("quietHoursCustom INTEGER NOT NULL DEFAULT 0");
+
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS morning_news_history (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          userId INTEGER NOT NULL,
+          canonicalUrl TEXT NOT NULL,
+          normalizedTitle TEXT NOT NULL,
+          section TEXT NOT NULL,
+          source TEXT,
+          publishedAt TEXT,
+          sentDateYmd TEXT NOT NULL,
+          createdAt TEXT NOT NULL
+        )
+      `);
+      db.exec("CREATE INDEX IF NOT EXISTS idx_mnh_user_url ON morning_news_history(userId, canonicalUrl)");
+      db.exec("CREATE INDEX IF NOT EXISTS idx_mnh_user_title ON morning_news_history(userId, normalizedTitle)");
+      db.exec("CREATE INDEX IF NOT EXISTS idx_mnh_user_date ON morning_news_history(userId, sentDateYmd)");
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS morning_reflection_history (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          userId INTEGER NOT NULL,
+          sentDateYmd TEXT NOT NULL,
+          themeKey TEXT NOT NULL,
+          quoteHash TEXT NOT NULL,
+          reflectionExcerpt TEXT,
+          createdAt TEXT NOT NULL
+        )
+      `);
+      db.exec("CREATE INDEX IF NOT EXISTS idx_mrh_user_date ON morning_reflection_history(userId, sentDateYmd)");
+    } catch (e: any) {
+      console.warn("⚠️ Error creando tablas morning_*_history:", e.message);
+    }
+  },
+  18: () => {
+    try {
+      db.exec("ALTER TABLE background_task_prefs ADD COLUMN briefingSource TEXT DEFAULT NULL");
+    } catch (e: any) {
+      if (!String(e?.message || "").toLowerCase().includes("duplicate column")) {
+        console.warn("⚠️ Error añadiendo columna briefingSource:", e?.message || e);
+      }
+    }
+    try {
+      // Un estado previo desconocido o migrado por defecto jamás otorga autorización automática de briefing.
+      db.exec(
+        "UPDATE background_task_prefs SET briefingEnabled = 0 WHERE briefingEnabled = 1 AND (briefingSource IS NULL OR briefingSource = '')"
+      );
     } catch {}
   }
 };
@@ -2510,6 +2581,10 @@ export const dbService = {
     noticesPaused: boolean;
     pausedAt: string | null;
     timezone: string;
+    briefingEnabled: boolean;
+    briefingHour: number;
+    briefingMinute: number;
+    briefingSource: string | null;
     morningEnabled: boolean;
     morningHour: number;
     morningMinute: number;
@@ -2518,18 +2593,26 @@ export const dbService = {
     eveningMinute: number;
     quietStartHour: number;
     quietEndHour: number;
+    quietHoursCustom: boolean;
     eventLeadNoReplyMinutes: number;
     eventBudgetFollowupDays: number;
     enabledEvents: Record<string, boolean>;
     lastNoticeAt: string | null;
     updatedAt: string;
   } => {
+    const isFounder = isFounderBriefingDefaultAccount(userId);
     const defaults = {
       userId,
       noticesPaused: false,
       pausedAt: null as string | null,
       timezone: "Europe/Madrid",
-      // Por defecto desactivados para evitar duplicar el briefing existente de las 06:30 con reflexión;
+      // Opt-in estricto: solo la cuenta fundadora hereda el briefing diario activo por defecto;
+      // cualquier cuenta nueva o preexistente sin consentimiento expreso arranca desactivada (false).
+      briefingEnabled: isFounder,
+      briefingHour: 6,
+      briefingMinute: 30,
+      briefingSource: (isFounder ? "founder_default" : null) as string | null,
+      // Resúmenes operativos adicionales desactivados por defecto para no duplicar el briefing de las 06:30;
       // el dueño puede activar cualquiera de los dos hablando o desde sus preferencias.
       morningEnabled: false,
       morningHour: 8,
@@ -2539,6 +2622,7 @@ export const dbService = {
       eveningMinute: 0,
       quietStartHour: 22,
       quietEndHour: 8,
+      quietHoursCustom: false,
       eventLeadNoReplyMinutes: 45,
       eventBudgetFollowupDays: 2,
       enabledEvents: {
@@ -2565,11 +2649,25 @@ export const dbService = {
           }
         } catch {}
       }
+      const rowSource = row.briefingSource ? String(row.briefingSource).trim() : null;
+      const effectiveBriefingEnabled =
+        rowSource === "user_disabled"
+          ? false
+          : isFounder
+          ? true
+          : rowSource === "user_enabled" && Boolean(row.briefingEnabled);
+      const effectiveBriefingSource =
+        rowSource || (isFounder ? "founder_default" : null);
+
       return {
         userId: Number(row.userId),
         noticesPaused: Boolean(row.noticesPaused),
         pausedAt: row.pausedAt ? String(row.pausedAt) : null,
         timezone: String(row.timezone || "Europe/Madrid"),
+        briefingEnabled: effectiveBriefingEnabled,
+        briefingHour: Number.isFinite(Number(row.briefingHour)) ? Number(row.briefingHour) : 6,
+        briefingMinute: Number.isFinite(Number(row.briefingMinute)) ? Number(row.briefingMinute) : 30,
+        briefingSource: effectiveBriefingSource,
         morningEnabled: Boolean(row.morningEnabled),
         morningHour: Number.isFinite(Number(row.morningHour)) ? Number(row.morningHour) : 8,
         morningMinute: Number.isFinite(Number(row.morningMinute)) ? Number(row.morningMinute) : 0,
@@ -2578,6 +2676,7 @@ export const dbService = {
         eveningMinute: Number.isFinite(Number(row.eveningMinute)) ? Number(row.eveningMinute) : 0,
         quietStartHour: Number.isFinite(Number(row.quietStartHour)) ? Number(row.quietStartHour) : 22,
         quietEndHour: Number.isFinite(Number(row.quietEndHour)) ? Number(row.quietEndHour) : 8,
+        quietHoursCustom: Boolean(row.quietHoursCustom),
         eventLeadNoReplyMinutes: Number.isFinite(Number(row.eventLeadNoReplyMinutes)) ? Number(row.eventLeadNoReplyMinutes) : 45,
         eventBudgetFollowupDays: Number.isFinite(Number(row.eventBudgetFollowupDays)) ? Number(row.eventBudgetFollowupDays) : 2,
         enabledEvents,
@@ -2595,6 +2694,10 @@ export const dbService = {
       noticesPaused: boolean;
       pausedAt: string | null;
       timezone: string;
+      briefingEnabled: boolean;
+      briefingHour: number;
+      briefingMinute: number;
+      briefingSource: string | null;
       morningEnabled: boolean;
       morningHour: number;
       morningMinute: number;
@@ -2603,6 +2706,7 @@ export const dbService = {
       eveningMinute: number;
       quietStartHour: number;
       quietEndHour: number;
+      quietHoursCustom: boolean;
       eventLeadNoReplyMinutes: number;
       eventBudgetFollowupDays: number;
       enabledEvents: Record<string, boolean>;
@@ -2610,25 +2714,39 @@ export const dbService = {
     }>
   ) => {
     const cur = dbService.getBackgroundTaskPrefs(userId);
+    const nextSource =
+      patch.briefingSource !== undefined
+        ? patch.briefingSource
+        : patch.briefingEnabled !== undefined
+        ? patch.briefingEnabled
+          ? "user_enabled"
+          : "user_disabled"
+        : cur.briefingSource;
     const merged = {
       ...cur,
       ...patch,
+      briefingSource: nextSource,
       enabledEvents: patch.enabledEvents ? { ...cur.enabledEvents, ...patch.enabledEvents } : cur.enabledEvents,
       updatedAt: new Date().toISOString(),
     };
     db.prepare(`
       INSERT INTO background_task_prefs (
         userId, noticesPaused, pausedAt, timezone,
+        briefingEnabled, briefingHour, briefingMinute, briefingSource,
         morningEnabled, morningHour, morningMinute,
         eveningEnabled, eveningHour, eveningMinute,
-        quietStartHour, quietEndHour,
+        quietStartHour, quietEndHour, quietHoursCustom,
         eventLeadNoReplyMinutes, eventBudgetFollowupDays,
         enabledEventsJson, lastNoticeAt, updatedAt
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(userId) DO UPDATE SET
         noticesPaused = excluded.noticesPaused,
         pausedAt = excluded.pausedAt,
         timezone = excluded.timezone,
+        briefingEnabled = excluded.briefingEnabled,
+        briefingHour = excluded.briefingHour,
+        briefingMinute = excluded.briefingMinute,
+        briefingSource = excluded.briefingSource,
         morningEnabled = excluded.morningEnabled,
         morningHour = excluded.morningHour,
         morningMinute = excluded.morningMinute,
@@ -2637,6 +2755,7 @@ export const dbService = {
         eveningMinute = excluded.eveningMinute,
         quietStartHour = excluded.quietStartHour,
         quietEndHour = excluded.quietEndHour,
+        quietHoursCustom = excluded.quietHoursCustom,
         eventLeadNoReplyMinutes = excluded.eventLeadNoReplyMinutes,
         eventBudgetFollowupDays = excluded.eventBudgetFollowupDays,
         enabledEventsJson = excluded.enabledEventsJson,
@@ -2647,6 +2766,10 @@ export const dbService = {
       merged.noticesPaused ? 1 : 0,
       merged.pausedAt,
       merged.timezone,
+      merged.briefingEnabled ? 1 : 0,
+      merged.briefingHour,
+      merged.briefingMinute,
+      merged.briefingSource,
       merged.morningEnabled ? 1 : 0,
       merged.morningHour,
       merged.morningMinute,
@@ -2655,6 +2778,7 @@ export const dbService = {
       merged.eveningMinute,
       merged.quietStartHour,
       merged.quietEndHour,
+      merged.quietHoursCustom ? 1 : 0,
       merged.eventLeadNoReplyMinutes,
       merged.eventBudgetFollowupDays,
       JSON.stringify(merged.enabledEvents),
@@ -2662,6 +2786,105 @@ export const dbService = {
       merged.updatedAt
     );
     return dbService.getBackgroundTaskPrefs(userId);
+  },
+
+  listRecentMorningNewsHistory: (
+    userId: number,
+    sinceIso: string
+  ): Array<{ canonicalUrl: string; normalizedTitle: string; section: string; sentDateYmd: string }> => {
+    if (!userId) return [];
+    try {
+      return db
+        .prepare(
+          "SELECT canonicalUrl, normalizedTitle, section, sentDateYmd FROM morning_news_history WHERE userId = ? AND createdAt >= ? ORDER BY id DESC LIMIT 200"
+        )
+        .all(userId, sinceIso) as any[];
+    } catch {
+      return [];
+    }
+  },
+
+  recordMorningNewsHistory: (
+    userId: number,
+    items: Array<{
+      canonicalUrl: string;
+      normalizedTitle: string;
+      section: string;
+      source?: string;
+      publishedAt?: string;
+      sentDateYmd: string;
+      createdAt: string;
+    }>
+  ): void => {
+    if (!userId || !Array.isArray(items) || items.length === 0) return;
+    const tx = db.transaction(() => {
+      const ins = db.prepare(
+        `INSERT INTO morning_news_history (userId, canonicalUrl, normalizedTitle, section, source, publishedAt, sentDateYmd, createdAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const it of items) {
+        ins.run(
+          userId,
+          it.canonicalUrl,
+          it.normalizedTitle,
+          it.section,
+          it.source || null,
+          it.publishedAt || null,
+          it.sentDateYmd,
+          it.createdAt
+        );
+      }
+      // Retención automática: mantener últimas 120 entradas por cuenta
+      db.prepare(
+        `DELETE FROM morning_news_history
+         WHERE userId = ? AND id NOT IN (
+           SELECT id FROM morning_news_history WHERE userId = ? ORDER BY id DESC LIMIT 120
+         )`
+      ).run(userId, userId);
+    });
+    tx();
+  },
+
+  listRecentMorningReflections: (
+    userId: number,
+    limit: number = 14
+  ): Array<{ sentDateYmd: string; themeKey: string; quoteHash: string; reflectionExcerpt: string | null }> => {
+    if (!userId) return [];
+    try {
+      return db
+        .prepare(
+          "SELECT sentDateYmd, themeKey, quoteHash, reflectionExcerpt FROM morning_reflection_history WHERE userId = ? ORDER BY id DESC LIMIT ?"
+        )
+        .all(userId, Math.min(Math.max(1, limit), 60)) as any[];
+    } catch {
+      return [];
+    }
+  },
+
+  recordMorningReflection: (
+    userId: number,
+    entry: { sentDateYmd: string; themeKey: string; quoteHash: string; reflectionExcerpt?: string; createdAt: string }
+  ): void => {
+    if (!userId) return;
+    try {
+      db.prepare(
+        `INSERT INTO morning_reflection_history (userId, sentDateYmd, themeKey, quoteHash, reflectionExcerpt, createdAt)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).run(
+        userId,
+        entry.sentDateYmd,
+        entry.themeKey,
+        entry.quoteHash,
+        entry.reflectionExcerpt || null,
+        entry.createdAt
+      );
+      db.prepare(
+        `DELETE FROM morning_reflection_history
+         WHERE userId = ? AND id NOT IN (
+           SELECT id FROM morning_reflection_history WHERE userId = ? ORDER BY id DESC LIMIT 60
+         )`
+      ).run(userId, userId);
+    } catch {}
   },
 
   getAllKnownProactiveUserIds: (): number[] => {
