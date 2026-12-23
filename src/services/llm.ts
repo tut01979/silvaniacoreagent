@@ -3,6 +3,7 @@ import OpenAI from "openai";
 import fs from "fs";
 import path from "path";
 import { config, resolveActiveModel } from "../config/config.js";
+import { userContextStore } from "./context.js";
 import { isBetaUser } from "./authHelper.js";
 import { resolveUserCapabilities, hasExternalChannelsAccess } from "./planCapabilities.js";
 import {
@@ -1830,6 +1831,8 @@ export const llmService = {
     let lastError: any = null;
     let creditExhausted = false;
 
+    const maxTokensCap = userContextStore.getStore()?.maxTokens;
+
     if (config.llm.openRouterKey) {
       for (const orModel of openRouterModels) {
         try {
@@ -1839,6 +1842,7 @@ export const llmService = {
             model: orModel,
             temperature: 0.5,
             tools,
+            ...(maxTokensCap ? { max_tokens: maxTokensCap } : {}),
           });
           return response.choices[0].message;
         } catch (error: any) {
@@ -1863,6 +1867,7 @@ export const llmService = {
             model: groqModel,
             temperature: 0.5,
             tools,
+            ...(maxTokensCap ? { max_tokens: maxTokensCap } : {}),
           });
           const msg = response.choices[0].message;
           delete (msg as any).refusal;
@@ -1894,6 +1899,8 @@ export const llmService = {
     let lastError: any = null;
     let creditExhausted = false;
 
+    const maxTokensCap = userContextStore.getStore()?.maxTokens;
+
     if (config.llm.openRouterKey) {
       for (const orModel of openRouterModels) {
         try {
@@ -1902,6 +1909,7 @@ export const llmService = {
             messages: openRouterMessages,
             model: orModel,
             temperature: 0.3,
+            ...(maxTokensCap ? { max_tokens: maxTokensCap } : {}),
           });
           return stripThinkingTags(response.choices[0].message.content || "");
         } catch (error: any) {
@@ -1925,6 +1933,7 @@ export const llmService = {
             messages: groqMessages as any,
             model: groqModel,
             temperature: 0.3,
+            ...(maxTokensCap ? { max_tokens: maxTokensCap } : {}),
           });
           return stripThinkingTags(groqRes.choices[0].message.content || "");
         } catch (groqErr: any) {

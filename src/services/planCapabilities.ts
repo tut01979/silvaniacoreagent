@@ -502,7 +502,8 @@ export function buildTelegramCommandsForCapabilities(
   if (execEnabled) {
     cmds.push(
       { command: "perfil", description: "[Config] Perfil personal, firma y objetivos" },
-      { command: "negocio", description: "[Config] Ficha de empresa, objetivos y rol activo" }
+      { command: "negocio", description: "[Config] Ficha de empresa, objetivos y rol activo" },
+      { command: "tareas", description: "[Proactivo] Ver, aprobar, cancelar o pausar tareas" }
     );
   }
 

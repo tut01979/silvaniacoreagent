@@ -18,6 +18,12 @@ import {
 } from "../services/planCapabilities.js";
 import { getLastGeneratedDocumentForUser } from "../tools/documents.js";
 import { isKnownProtectedSheetId, isProtectedCrmOrLeadsSheet } from "../tools/sheets.js";
+import {
+  APPROVAL_SENTINEL_PREFIX,
+  evaluateBackgroundToolPolicy,
+  formatApprovalSentinel,
+  interceptDeferredPromiseAndQueue,
+} from "../services/backgroundTasks.js";
 
 /**
  * Resuelve automáticamente el ID de Drive o último documento generado cuando el usuario o el propio correo
@@ -431,6 +437,16 @@ export async function executeToolWithSheetEditGuard(
 ): Promise<any> {
   const safeArgs = args && typeof args === "object" ? { ...args } : {};
 
+  // Guardia estricta de permisos en tareas en segundo plano:
+  // acciones externas o irreversibles nunca se ejecutan sin aprobación explícita del dueño.
+  const bgCtx = userContextStore.getStore();
+  if (bgCtx?.backgroundMode) {
+    const policy = evaluateBackgroundToolPolicy(toolName, safeArgs, { approvedBy: bgCtx.approvedBy });
+    if (!policy.allowed) {
+      return formatApprovalSentinel(toolName, policy.reason || "Esta acción requiere aprobación explícita del dueño.");
+    }
+  }
+
   // Guardia obligatoria: correo para invitaciones Calendar / envíos de voz debe ser escrito y confirmado
   const isCalendarWithAttendees =
     (toolName === "calendar_create" || toolName === "calendar_update") &&
@@ -658,14 +674,26 @@ export function classifyRequiresTools(
     );
     const lastAssistantMsg = [...userHistory].reverse().find((msg) => msg.role === "assistant");
     const lastContent = (lastAssistantMsg?.content || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const lastWasBgAck =
+      /me quedo revisandolo en segundo plano|tarea `#?tsk_|en espera de tu aprobacion|ya tenia esa misma revision en cola/.test(
+        lastContent
+      );
+    const isSimpleReadAck =
+      /^(?:ok|okay|vale|gracias|recibido|entendido|de acuerdo|perfecto|genial|visto)(?:[,\s.!]+(?:gracias|vale|ok|perfecto))*$/i.test(
+        cleanMsg
+      );
+    if (lastWasBgAck && isSimpleReadAck) {
+      return { requiresTools: false };
+    }
     const indicatesAction =
       Boolean(lastContent) &&
+      !lastWasBgAck &&
       (/voy a|procedo|guardar|crear|buscar|enviar|generar|continu|siguiente|un momento|espera|cual de ellos|alguno de ellos|quieres que|deseas que|prefieres que|te gustaria|confirma|confirmas|publica|marketing|program|borrador|hitl|mando|envio|preparo|limite de iteraciones|lo hago|lo paso/.test(
         lastContent
       ) ||
         /\?\s*$/.test(lastContent.trim()));
 
-    if (hadToolActivity || indicatesAction) {
+    if ((hadToolActivity && !(lastWasBgAck && isSimpleReadAck)) || indicatesAction) {
       return {
         requiresTools: true,
         forcedReason: `Reintento u orden continuada detectada ("${userMessage}")`,
@@ -686,9 +714,29 @@ export function classifyRequiresTools(
 export async function runAgent(
   userId: number,
   userMessage: string,
-  opts?: { inboundWasAudio?: boolean; channel?: string }
+  opts?: {
+    inboundWasAudio?: boolean;
+    channel?: string;
+    authorizedRecipient?: string;
+    isBackgroundTask?: boolean;
+    backgroundTaskId?: string;
+    maxIterationsOverride?: number;
+    maxTokensOverride?: number;
+    approvedBy?: number;
+    abortSignal?: AbortSignal;
+  }
 ) {
-  return userContextStore.run({ userId, channel: opts?.channel || "telegram" }, async () => {
+  return userContextStore.run(
+    {
+      userId,
+      channel: opts?.channel || "telegram",
+      backgroundTaskId: opts?.backgroundTaskId,
+      backgroundMode: Boolean(opts?.isBackgroundTask),
+      approvedBy: opts?.approvedBy,
+      maxTokens: opts?.maxTokensOverride,
+      abortSignal: opts?.abortSignal,
+    },
+    async () => {
     if (!opts?.inboundWasAudio) {
       recordTypedUserEmails(userId, userMessage);
     }
@@ -1075,6 +1123,7 @@ ${marketingContextBlock}${linkedinAutoContextBlock}${waOutreachContextBlock}${cr
 - Rol Principal: Asistente ejecutivo y operativo personal/corporativo para Google Workspace y ejecución de skills instaladas.
 - Actúas exclusivamente bajo instrucciones explícitas del usuario.
 - Nunca actúas de forma autónoma, nunca inventas datos ni enlaces falsos.
+- REGLA DE PROACTIVIDAD (NUNCA PROMETAS SIN ACTUAR): Ejecuta directamente con tus herramientas en este turno lo que pida el usuario. NUNCA respondas con evasivas como "espera un momento", "voy a revisarlo" ni pidas "ok" para empezar; si queda pendiente, debe convertirse en una tarea persistente en segundo plano antes de responder.
 - REGLA DE ONBOARDING Y DESCUBRIMIENTO PROGRESIVO (PROHIBIDO REPETIR PITCH NI BROCHURE):
   * Si el usuario saluda o se presenta (ej. "hola soy Eduardo"), respóndele por su nombre de forma cercana y, si aún no sabes a qué se dedica, explícale sutilmente en 1 frase que **para poder prestarte un mejor servicio harás un par de preguntas breves para conocer sus necesidades** (ej. a qué se dedica / cuál es su trabajo en sí) — mientras guardas sus datos con \`user_profile_update\`. NUNCA sueltes un listado largo de funciones en el saludo inicial.
   * Conforme el usuario vaya interactuando y pidiendo cosas, muéstrale **oportunidades y nuevas capacidades útiles con ejemplos prácticos concretos** de su plan activo (p. ej. generar PDFs maquetados / Word / Google Docs con \`create_document\`, presentaciones PowerPoint / Google Slides con \`create_presentation\`, vídeos resumen animados con \`create_motion_summary_video\`, lectura en voz alta con \`"lee esto"\` y cambio de voz con \`/voz\`, o el menú completo pulsando \`/\`).
@@ -1565,7 +1614,7 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
         console.log(`ℹ️ [Agent] ${toolDecision.forcedReason}. Forzando requiresTools = true.`);
       }
 
-      if (!requiresTools) {
+      if (!requiresTools && !opts?.isBackgroundTask) {
         console.log(`⚡ [Agent] Optimizando latencia: consulta conversacional simple detectada. Ejecutando sin herramientas.`);
         const chatOnlyMessages = [
           ...history,
@@ -1576,7 +1625,18 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
           },
         ];
         const responseText = await llmService.chatWithoutTools(chatOnlyMessages, targetModel);
-        const finalContent = filterFinalOutput(enforceHardLimit(sanitizeAlucinatedLinks(responseText || "No tengo una respuesta en este momento.", history)), history);
+        let finalContent = filterFinalOutput(enforceHardLimit(sanitizeAlucinatedLinks(responseText || "No tengo una respuesta en este momento.", history)), history);
+        const fastIntercept = await interceptDeferredPromiseAndQueue({
+          userId,
+          userMessage,
+          draftReply: finalContent,
+          channel: opts?.channel === "whatsapp" ? "whatsapp" : opts?.channel === "widget" ? "widget" : "telegram",
+          authorizedRecipient: opts?.authorizedRecipient,
+          context: { sourcePath: "chat_without_tools" },
+        });
+        if (fastIntercept.intercepted) {
+          finalContent = fastIntercept.replyText;
+        }
         await dbService.addMessage(userId, "assistant", finalContent);
         
         // Guardar memoria actualizada en Google Drive en segundo plano (no bloqueante)
@@ -1589,8 +1649,19 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
       }
 
       let iterations = 0;
+      const effectiveMaxIterations =
+        opts?.isBackgroundTask && opts?.maxIterationsOverride
+          ? Math.min(Math.max(1, opts.maxIterationsOverride), MAX_ITERATIONS)
+          : MAX_ITERATIONS;
       const seenProgressMsgs = new Set<string>();
-      while (iterations < MAX_ITERATIONS) {
+      while (iterations < effectiveMaxIterations) {
+        if (
+          opts?.isBackgroundTask &&
+          (opts?.abortSignal?.aborted ||
+            (opts?.backgroundTaskId && dbService.isBackgroundTaskCancelled(opts.backgroundTaskId, userId)))
+        ) {
+          return "[[TASK_CANCELLED]]";
+        }
         const response = await llmService.chat(history, targetModel, userId);
         
         if (response.content) {
@@ -1914,7 +1985,20 @@ No afirmes que el correo se ha enviado sin haber ejecutado gmail_send en este tu
             }
           }
 
-          const finalContent = filterFinalOutput(enforceHardLimit(sanitizeAlucinatedLinks(rawContent, history)), history);
+          let finalContent = filterFinalOutput(enforceHardLimit(sanitizeAlucinatedLinks(rawContent, history)), history);
+          if (!opts?.isBackgroundTask) {
+            const turnIntercept = await interceptDeferredPromiseAndQueue({
+              userId,
+              userMessage,
+              draftReply: finalContent,
+              channel: opts?.channel === "whatsapp" ? "whatsapp" : opts?.channel === "widget" ? "widget" : "telegram",
+              authorizedRecipient: opts?.authorizedRecipient,
+              context: { sourcePath: "agent_single_loop" },
+            });
+            if (turnIntercept.intercepted) {
+              finalContent = turnIntercept.replyText;
+            }
+          }
           await dbService.addMessage(userId, "assistant", finalContent);
 
           // Guardar memoria actualizada en Google Drive en segundo plano (no bloqueante)
@@ -1992,6 +2076,17 @@ No afirmes que el correo se ha enviado sin haber ejecutado gmail_send en este tu
               console.error(`❌ Error ejecutando herramienta ${toolCall.function.name}:`, err.message);
               resultStr = `❌ Error en herramienta ${toolCall.function.name}: ${err.message}`;
             }
+
+            if (opts?.isBackgroundTask && resultStr.startsWith(APPROVAL_SENTINEL_PREFIX)) {
+              return resultStr;
+            }
+            if (
+              opts?.isBackgroundTask &&
+              (opts?.abortSignal?.aborted ||
+                (opts?.backgroundTaskId && dbService.isBackgroundTaskCancelled(opts.backgroundTaskId, userId)))
+            ) {
+              return "[[TASK_CANCELLED]]";
+            }
           }
 
           // Añadimos el resultado de la herramienta al historial manteniendo el orden exacto
@@ -2023,6 +2118,21 @@ No afirmes que el correo se ha enviado sin haber ejecutado gmail_send en este tu
       }
 
       const limitMsg = "Error interno: se ha superado el límite de iteraciones de herramientas para esta tarea.";
+      if (!opts?.isBackgroundTask) {
+        const limitIntercept = await interceptDeferredPromiseAndQueue({
+          userId,
+          userMessage,
+          draftReply: limitMsg,
+          channel: opts?.channel === "whatsapp" ? "whatsapp" : opts?.channel === "widget" ? "widget" : "telegram",
+          authorizedRecipient: opts?.authorizedRecipient,
+          hitIterationLimit: true,
+          context: { sourcePath: "iteration_limit" },
+        });
+        if (limitIntercept.intercepted) {
+          await dbService.addMessage(userId, "assistant", limitIntercept.replyText);
+          return limitIntercept.replyText;
+        }
+      }
       await dbService.addMessage(userId, "assistant", limitMsg);
       return limitMsg;
     } else {
@@ -2074,6 +2184,13 @@ No afirmes que el correo se ha enviado sin haber ejecutado gmail_send en este tu
         const seenProgressMsgs = new Set<string>();
 
         while (iterations < MAX_ITERATIONS) {
+          if (
+            opts?.isBackgroundTask &&
+            (opts?.abortSignal?.aborted ||
+              (opts?.backgroundTaskId && dbService.isBackgroundTaskCancelled(opts.backgroundTaskId, userId)))
+          ) {
+            return "[[TASK_CANCELLED]]";
+          }
           const response = await llmService.chat(taskHistory, targetModel, userId);
 
           if (response.content) {
@@ -2132,6 +2249,10 @@ No afirmes que el correo se ha enviado sin haber ejecutado gmail_send en este tu
               result = `❌ Error en herramienta ${toolCall.function.name}: ${err.message}`;
             }
 
+            if (opts?.isBackgroundTask && String(result).startsWith(APPROVAL_SENTINEL_PREFIX)) {
+              return String(result);
+            }
+
             taskHistory.push({
               role: "tool" as const,
               tool_call_id: toolCall.id,
@@ -2162,6 +2283,19 @@ No afirmes que el correo se ha enviado sin haber ejecutado gmail_send en este tu
 
       // Sanitizar todo el reporte multitarea final para evitar enlaces alucinados
       finalAgentResponse = filterFinalOutput(enforceHardLimit(sanitizeAlucinatedLinks(finalAgentResponse, history)), history);
+      if (!opts?.isBackgroundTask) {
+        const multiIntercept = await interceptDeferredPromiseAndQueue({
+          userId,
+          userMessage,
+          draftReply: finalAgentResponse,
+          channel: opts?.channel === "whatsapp" ? "whatsapp" : opts?.channel === "widget" ? "widget" : "telegram",
+          authorizedRecipient: opts?.authorizedRecipient,
+          context: { sourcePath: "multitask" },
+        });
+        if (multiIntercept.intercepted) {
+          finalAgentResponse = multiIntercept.replyText;
+        }
+      }
 
       // Guardar la respuesta final compilada en la DB del usuario
       await dbService.addMessage(userId, "assistant", finalAgentResponse);

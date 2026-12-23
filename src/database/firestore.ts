@@ -221,5 +221,51 @@ export const firestoreService = {
       console.error("Error obteniendo suscripción de Firestore:", error);
       return null;
     }
+  },
+
+  async saveBackgroundTask(task: any): Promise<void> {
+    if (process.env.USE_FIREBASE === "false" || !admin.apps.length || !task?.id) return;
+    try {
+      const db = getDb();
+      await db
+        .collection("background_tasks")
+        .doc(String(task.userId))
+        .collection("tasks")
+        .doc(String(task.id))
+        .set(
+          {
+            id: String(task.id),
+            userId: Number(task.userId),
+            origin: String(task.origin || ""),
+            replyChannel: String(task.replyChannel || "telegram"),
+            taskType: String(task.taskType || "general"),
+            status: String(task.status || "pending"),
+            priority: Number(task.priority ?? 5),
+            requiresApproval: Boolean(task.requiresApproval),
+            attempts: Number(task.attempts ?? 0),
+            nextRunAt: task.nextRunAt || null,
+            lastError: task.lastError || null,
+            completedAt: task.completedAt || null,
+            deliveredAt: task.deliveredAt || null,
+            updatedAt: task.updatedAt || new Date().toISOString(),
+          },
+          { merge: true }
+        );
+    } catch {
+      // Espejo cloud opcional: nunca bloquear ni abortar SQLite en fallos de red/Firebase.
+    }
+  },
+
+  async saveBackgroundTaskPrefs(prefs: any): Promise<void> {
+    if (process.env.USE_FIREBASE === "false" || !admin.apps.length || !prefs?.userId) return;
+    try {
+      const db = getDb();
+      await db
+        .collection("background_tasks")
+        .doc(String(prefs.userId))
+        .set({ prefs, updatedAt: new Date().toISOString() }, { merge: true });
+    } catch {
+      // Espejo cloud opcional
+    }
   }
 };

@@ -327,6 +327,106 @@ const migrations: { [version: number]: () => void } = {
     } catch (e: any) {
       console.warn("⚠️ Error creando tablas whatsapp_outreach_*:", e.message);
     }
+  },
+  15: () => {
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS background_tasks (
+          id TEXT PRIMARY KEY,
+          userId INTEGER NOT NULL,
+          origin TEXT NOT NULL,
+          replyChannel TEXT NOT NULL,
+          authorizedRecipient TEXT NOT NULL,
+          taskType TEXT NOT NULL,
+          instruction TEXT NOT NULL,
+          contextJson TEXT,
+          status TEXT NOT NULL,
+          priority INTEGER NOT NULL DEFAULT 5,
+          idempotencyKey TEXT NOT NULL,
+          dedupeKey TEXT,
+          requiresApproval INTEGER NOT NULL DEFAULT 0,
+          approvalReason TEXT,
+          approvedAt TEXT,
+          approvedBy INTEGER,
+          leaseOwner TEXT,
+          leaseExpiresAt TEXT,
+          attempts INTEGER NOT NULL DEFAULT 0,
+          maxAttempts INTEGER NOT NULL DEFAULT 3,
+          maxTokens INTEGER NOT NULL DEFAULT 1800,
+          maxTurns INTEGER NOT NULL DEFAULT 6,
+          timeoutMs INTEGER NOT NULL DEFAULT 45000,
+          nextRunAt TEXT NOT NULL,
+          lastError TEXT,
+          resultText TEXT,
+          deliveryError TEXT,
+          deliveryAttempts INTEGER NOT NULL DEFAULT 0,
+          startedAt TEXT,
+          completedAt TEXT,
+          deliveredAt TEXT,
+          dueAt TEXT,
+          createdAt TEXT NOT NULL,
+          updatedAt TEXT NOT NULL
+        )
+      `);
+      db.exec("CREATE INDEX IF NOT EXISTS idx_bg_tasks_due ON background_tasks(status, nextRunAt, priority, createdAt)");
+      db.exec("CREATE INDEX IF NOT EXISTS idx_bg_tasks_user ON background_tasks(userId, status, createdAt)");
+      db.exec("CREATE INDEX IF NOT EXISTS idx_bg_tasks_dedupe ON background_tasks(userId, dedupeKey, status)");
+      db.exec("CREATE INDEX IF NOT EXISTS idx_bg_tasks_idem ON background_tasks(idempotencyKey)");
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS background_task_prefs (
+          userId INTEGER PRIMARY KEY,
+          noticesPaused INTEGER NOT NULL DEFAULT 0,
+          pausedAt TEXT,
+          timezone TEXT NOT NULL DEFAULT 'Europe/Madrid',
+          morningEnabled INTEGER NOT NULL DEFAULT 0,
+          morningHour INTEGER NOT NULL DEFAULT 8,
+          morningMinute INTEGER NOT NULL DEFAULT 0,
+          eveningEnabled INTEGER NOT NULL DEFAULT 0,
+          eveningHour INTEGER NOT NULL DEFAULT 20,
+          eveningMinute INTEGER NOT NULL DEFAULT 0,
+          quietStartHour INTEGER NOT NULL DEFAULT 22,
+          quietEndHour INTEGER NOT NULL DEFAULT 8,
+          eventLeadNoReplyMinutes INTEGER NOT NULL DEFAULT 45,
+          eventBudgetFollowupDays INTEGER NOT NULL DEFAULT 2,
+          enabledEventsJson TEXT,
+          lastNoticeAt TEXT,
+          updatedAt TEXT NOT NULL
+        )
+      `);
+
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS background_task_idempotency (
+          idempotencyKey TEXT PRIMARY KEY,
+          taskId TEXT NOT NULL,
+          userId INTEGER NOT NULL,
+          kind TEXT NOT NULL,
+          outcomeJson TEXT,
+          createdAt TEXT NOT NULL
+        )
+      `);
+      db.exec("CREATE INDEX IF NOT EXISTS idx_bg_idem_user ON background_task_idempotency(userId, taskId)");
+    } catch (e: any) {
+      console.warn("⚠️ Error creando tablas background_tasks*:", e.message);
+    }
+  },
+  16: () => {
+    const addCol = (colDef: string) => {
+      try {
+        db.exec(`ALTER TABLE background_tasks ADD COLUMN ${colDef}`);
+      } catch (e: any) {
+        if (!String(e?.message || "").toLowerCase().includes("duplicate column")) {
+          console.warn("⚠️ Error añadiendo columna en background_tasks:", e?.message || e);
+        }
+      }
+    };
+    addCol("approvalExpiresAt TEXT");
+    addCol("cancelRequested INTEGER NOT NULL DEFAULT 0");
+    addCol("deliveryStartedAt TEXT");
+    addCol("retentionPurgedAt TEXT");
+    try {
+      db.exec("CREATE INDEX IF NOT EXISTS idx_bg_tasks_retention ON background_tasks(status, completedAt, updatedAt)");
+    } catch {}
   }
 };
 
@@ -1845,6 +1945,743 @@ export const dbService = {
     } catch {}
   },
 
+  // ─── TAREAS PROACTIVAS EN SEGUNDO PLANO, CRONS Y EVENTOS ───
+  createBackgroundTaskRecord: (row: {
+    id: string;
+    userId: number;
+    origin: string;
+    replyChannel: "telegram" | "whatsapp" | "widget";
+    authorizedRecipient: string;
+    taskType: string;
+    instruction: string;
+    contextJson?: string | null;
+    status: "pending" | "running" | "waiting_approval" | "completed" | "failed" | "cancelled" | "delivered";
+    priority: number;
+    idempotencyKey: string;
+    dedupeKey?: string | null;
+    requiresApproval: boolean;
+    approvalReason?: string | null;
+    approvalExpiresAt?: string | null;
+    maxAttempts: number;
+    maxTokens: number;
+    maxTurns: number;
+    timeoutMs: number;
+    nextRunAt: string;
+    dueAt?: string | null;
+    createdAt: string;
+  }) => {
+    db.prepare(`
+      INSERT INTO background_tasks (
+        id, userId, origin, replyChannel, authorizedRecipient, taskType, instruction, contextJson,
+        status, priority, idempotencyKey, dedupeKey, requiresApproval, approvalReason, approvalExpiresAt,
+        attempts, maxAttempts, maxTokens, maxTurns, timeoutMs, nextRunAt, dueAt, createdAt, updatedAt
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      row.id,
+      row.userId,
+      row.origin,
+      row.replyChannel,
+      row.authorizedRecipient,
+      row.taskType,
+      row.instruction,
+      row.contextJson || null,
+      row.status,
+      row.priority,
+      row.idempotencyKey,
+      row.dedupeKey || null,
+      row.requiresApproval ? 1 : 0,
+      row.approvalReason || null,
+      row.approvalExpiresAt || null,
+      row.maxAttempts,
+      row.maxTokens,
+      row.maxTurns,
+      row.timeoutMs,
+      row.nextRunAt,
+      row.dueAt || null,
+      row.createdAt,
+      row.createdAt
+    );
+    return dbService.getBackgroundTaskById(row.id, row.userId);
+  },
+
+  getBackgroundTaskById: (taskId: string, scopedUserId?: number): any | null => {
+    if (!taskId) return null;
+    try {
+      const row =
+        typeof scopedUserId === "number"
+          ? db.prepare("SELECT * FROM background_tasks WHERE id = ? AND userId = ? LIMIT 1").get(taskId, scopedUserId)
+          : db.prepare("SELECT * FROM background_tasks WHERE id = ? LIMIT 1").get(taskId);
+      return row ? mapBackgroundTaskRow(row) : null;
+    } catch {
+      return null;
+    }
+  },
+
+  findBackgroundTaskByIdempotencyKey: (userId: number, idempotencyKey: string): any | null => {
+    if (!userId || !idempotencyKey) return null;
+    try {
+      const row = db
+        .prepare("SELECT * FROM background_tasks WHERE userId = ? AND idempotencyKey = ? ORDER BY createdAt DESC LIMIT 1")
+        .get(userId, idempotencyKey);
+      return row ? mapBackgroundTaskRow(row) : null;
+    } catch {
+      return null;
+    }
+  },
+
+  findDuplicateBackgroundTask: (userId: number, dedupeKey: string, sinceIso: string): any | null => {
+    if (!userId || !dedupeKey) return null;
+    try {
+      const row = db
+        .prepare(
+          `SELECT * FROM background_tasks
+           WHERE userId = ? AND dedupeKey = ? AND status IN ('pending', 'running', 'waiting_approval', 'completed', 'delivered')
+           AND createdAt >= ?
+           ORDER BY createdAt DESC LIMIT 1`
+        )
+        .get(userId, dedupeKey, sinceIso);
+      return row ? mapBackgroundTaskRow(row) : null;
+    } catch {
+      return null;
+    }
+  },
+
+  listBackgroundTasksForUser: (
+    userId: number,
+    opts?: { statuses?: string[]; limit?: number }
+  ): any[] => {
+    try {
+      const limit = Math.min(Math.max(Number(opts?.limit || 20), 1), 100);
+      const statuses = Array.isArray(opts?.statuses) && opts!.statuses.length > 0 ? opts!.statuses : null;
+      const rows = statuses
+        ? db
+            .prepare(
+              `SELECT * FROM background_tasks WHERE userId = ? AND status IN (${statuses.map(() => "?").join(",")}) ORDER BY createdAt DESC LIMIT ?`
+            )
+            .all(userId, ...statuses, limit)
+        : db
+            .prepare("SELECT * FROM background_tasks WHERE userId = ? ORDER BY createdAt DESC LIMIT ?")
+            .all(userId, limit);
+      return rows.map(mapBackgroundTaskRow);
+    } catch {
+      return [];
+    }
+  },
+
+  countActiveBackgroundTasksForUser: (userId: number): number => {
+    try {
+      const row: any = db
+        .prepare("SELECT COUNT(*) as c FROM background_tasks WHERE userId = ? AND status IN ('pending', 'running', 'waiting_approval')")
+        .get(userId);
+      return Number(row?.c || 0);
+    } catch {
+      return 0;
+    }
+  },
+
+  countBackgroundTasksForUserSince: (userId: number, sinceIso: string): number => {
+    try {
+      const row: any = db
+        .prepare("SELECT COUNT(*) as c FROM background_tasks WHERE userId = ? AND createdAt >= ?")
+        .get(userId, sinceIso);
+      return Number(row?.c || 0);
+    } catch {
+      return 0;
+    }
+  },
+
+  claimDueBackgroundTasks: (params: {
+    workerId: string;
+    nowIso: string;
+    leaseMs: number;
+    limit: number;
+    maxGlobalRunning: number;
+    maxPerUserRunning: number;
+  }): any[] => {
+    const claimTx = db.transaction(() => {
+      const globalRunningRow: any = db
+        .prepare(
+          "SELECT COUNT(*) as c FROM background_tasks WHERE status = 'running' AND (leaseExpiresAt IS NULL OR leaseExpiresAt >= ?)"
+        )
+        .get(params.nowIso);
+      const globalRunning = Number(globalRunningRow?.c || 0);
+      const remainingGlobal = Math.max(0, params.maxGlobalRunning - globalRunning);
+      if (remainingGlobal === 0 || params.limit <= 0) return [];
+
+      const candidates = db
+        .prepare(
+          `SELECT * FROM background_tasks
+           WHERE status = 'pending' AND nextRunAt <= ?
+           ORDER BY priority ASC, createdAt ASC
+           LIMIT ?`
+        )
+        .all(params.nowIso, Math.max(params.limit * 4, 20)) as any[];
+
+      const claimed: any[] = [];
+      const runningPerUserCache = new Map<number, number>();
+      const leaseExpiresAt = new Date(Date.parse(params.nowIso) + params.leaseMs).toISOString();
+
+      for (const cand of candidates) {
+        if (claimed.length >= Math.min(params.limit, remainingGlobal)) break;
+        const uId = Number(cand.userId);
+        let uRunning = runningPerUserCache.get(uId);
+        if (uRunning === undefined) {
+          const r: any = db
+            .prepare(
+              "SELECT COUNT(*) as c FROM background_tasks WHERE userId = ? AND status = 'running' AND (leaseExpiresAt IS NULL OR leaseExpiresAt >= ?)"
+            )
+            .get(uId, params.nowIso);
+          uRunning = Number(r?.c || 0);
+          runningPerUserCache.set(uId, uRunning);
+        }
+        if (uRunning >= params.maxPerUserRunning) continue;
+
+        const upd = db
+          .prepare(
+            `UPDATE background_tasks
+             SET status = 'running',
+                 leaseOwner = ?,
+                 leaseExpiresAt = ?,
+                 attempts = attempts + 1,
+                 startedAt = COALESCE(startedAt, ?),
+                 updatedAt = ?
+             WHERE id = ? AND status = 'pending'`
+          )
+          .run(params.workerId, leaseExpiresAt, params.nowIso, params.nowIso, cand.id);
+
+        if (upd.changes > 0) {
+          runningPerUserCache.set(uId, uRunning + 1);
+          const fresh = dbService.getBackgroundTaskById(cand.id, uId);
+          if (fresh) claimed.push(fresh);
+        }
+      }
+      return claimed;
+    });
+    return claimTx();
+  },
+
+  findExpiredRunningBackgroundTasks: (nowIso: string): any[] => {
+    try {
+      const rows = db
+        .prepare("SELECT * FROM background_tasks WHERE status = 'running' AND leaseExpiresAt IS NOT NULL AND leaseExpiresAt < ?")
+        .all(nowIso);
+      return rows.map(mapBackgroundTaskRow);
+    } catch {
+      return [];
+    }
+  },
+
+  updateBackgroundTaskState: (
+    taskId: string,
+    userId: number,
+    patch: {
+      status?: "pending" | "running" | "waiting_approval" | "completed" | "failed" | "cancelled" | "delivered";
+      approvalReason?: string | null;
+      requiresApproval?: boolean;
+      approvalExpiresAt?: string | null;
+      cancelRequested?: boolean;
+      approvedAt?: string | null;
+      approvedBy?: number | null;
+      leaseOwner?: string | null;
+      leaseExpiresAt?: string | null;
+      nextRunAt?: string;
+      lastError?: string | null;
+      resultText?: string | null;
+      deliveryError?: string | null;
+      deliveryStartedAt?: string | null;
+      incrementDeliveryAttempts?: boolean;
+      completedAt?: string | null;
+      deliveredAt?: string | null;
+      retentionPurgedAt?: string | null;
+      expectedCurrentStatuses?: string[];
+      updatedAt: string;
+    }
+  ): boolean => {
+    const sets: string[] = ["updatedAt = ?"];
+    const args: any[] = [patch.updatedAt];
+
+    if (patch.status !== undefined) {
+      sets.push("status = ?");
+      args.push(patch.status);
+    }
+    if (patch.approvalReason !== undefined) {
+      sets.push("approvalReason = ?");
+      args.push(patch.approvalReason);
+    }
+    if (patch.requiresApproval !== undefined) {
+      sets.push("requiresApproval = ?");
+      args.push(patch.requiresApproval ? 1 : 0);
+    }
+    if (patch.approvalExpiresAt !== undefined) {
+      sets.push("approvalExpiresAt = ?");
+      args.push(patch.approvalExpiresAt);
+    }
+    if (patch.cancelRequested !== undefined) {
+      sets.push("cancelRequested = ?");
+      args.push(patch.cancelRequested ? 1 : 0);
+    }
+    if (patch.approvedAt !== undefined) {
+      sets.push("approvedAt = ?");
+      args.push(patch.approvedAt);
+    }
+    if (patch.approvedBy !== undefined) {
+      sets.push("approvedBy = ?");
+      args.push(patch.approvedBy);
+    }
+    if (patch.leaseOwner !== undefined) {
+      sets.push("leaseOwner = ?");
+      args.push(patch.leaseOwner);
+    }
+    if (patch.leaseExpiresAt !== undefined) {
+      sets.push("leaseExpiresAt = ?");
+      args.push(patch.leaseExpiresAt);
+    }
+    if (patch.nextRunAt !== undefined) {
+      sets.push("nextRunAt = ?");
+      args.push(patch.nextRunAt);
+    }
+    if (patch.lastError !== undefined) {
+      sets.push("lastError = ?");
+      args.push(patch.lastError);
+    }
+    if (patch.resultText !== undefined) {
+      sets.push("resultText = ?");
+      args.push(patch.resultText);
+    }
+    if (patch.deliveryError !== undefined) {
+      sets.push("deliveryError = ?");
+      args.push(patch.deliveryError);
+    }
+    if (patch.deliveryStartedAt !== undefined) {
+      sets.push("deliveryStartedAt = ?");
+      args.push(patch.deliveryStartedAt);
+    }
+    if (patch.incrementDeliveryAttempts) {
+      sets.push("deliveryAttempts = deliveryAttempts + 1");
+    }
+    if (patch.completedAt !== undefined) {
+      sets.push("completedAt = ?");
+      args.push(patch.completedAt);
+    }
+    if (patch.deliveredAt !== undefined) {
+      sets.push("deliveredAt = ?");
+      args.push(patch.deliveredAt);
+    }
+    if (patch.retentionPurgedAt !== undefined) {
+      sets.push("retentionPurgedAt = ?");
+      args.push(patch.retentionPurgedAt);
+    }
+
+    let where = "id = ? AND userId = ?";
+    args.push(taskId, userId);
+    if (patch.expectedCurrentStatuses && patch.expectedCurrentStatuses.length > 0) {
+      where += ` AND status IN (${patch.expectedCurrentStatuses.map(() => "?").join(",")})`;
+      args.push(...patch.expectedCurrentStatuses);
+    }
+
+    const res = db.prepare(`UPDATE background_tasks SET ${sets.join(", ")} WHERE ${where}`).run(...args);
+    return res.changes > 0;
+  },
+
+  isBackgroundTaskCancelled: (taskId: string, userId: number): boolean => {
+    if (!taskId || !userId) return false;
+    try {
+      const row: any = db
+        .prepare("SELECT status, cancelRequested FROM background_tasks WHERE id = ? AND userId = ? LIMIT 1")
+        .get(taskId, userId);
+      if (!row) return false;
+      return row.status === "cancelled" || Boolean(row.cancelRequested);
+    } catch {
+      return false;
+    }
+  },
+
+  requestCancelBackgroundTask: (
+    taskId: string,
+    userId: number,
+    nowIso: string
+  ): { cancelled: boolean; previousStatus?: string } => {
+    try {
+      const row: any = db
+        .prepare("SELECT status FROM background_tasks WHERE id = ? AND userId = ? LIMIT 1")
+        .get(taskId, userId);
+      if (!row) return { cancelled: false };
+      if (!["pending", "running", "waiting_approval"].includes(String(row.status))) {
+        return { cancelled: false, previousStatus: String(row.status) };
+      }
+      const res = db
+        .prepare(
+          `UPDATE background_tasks
+           SET status = 'cancelled',
+               cancelRequested = 1,
+               leaseOwner = NULL,
+               leaseExpiresAt = NULL,
+               updatedAt = ?
+           WHERE id = ? AND userId = ? AND status IN ('pending', 'running', 'waiting_approval')`
+        )
+        .run(nowIso, taskId, userId);
+      return { cancelled: res.changes > 0, previousStatus: String(row.status) };
+    } catch {
+      return { cancelled: false };
+    }
+  },
+
+  expireWaitingApprovals: (nowIso: string): any[] => {
+    const tx = db.transaction(() => {
+      const candidates = db
+        .prepare(
+          "SELECT * FROM background_tasks WHERE status = 'waiting_approval' AND approvalExpiresAt IS NOT NULL AND approvalExpiresAt <= ?"
+        )
+        .all(nowIso) as any[];
+      if (candidates.length === 0) return [];
+      const expired: any[] = [];
+      for (const c of candidates) {
+        const reason = c.approvalReason
+          ? `${String(c.approvalReason)} (Caducada por falta de aprobación en plazo)`
+          : "Caducada por falta de aprobación en plazo";
+        const upd = db
+          .prepare(
+            `UPDATE background_tasks
+             SET status = 'cancelled',
+                 approvalReason = ?,
+                 updatedAt = ?
+             WHERE id = ? AND userId = ? AND status = 'waiting_approval'`
+          )
+          .run(reason.slice(0, 320), nowIso, c.id, c.userId);
+        if (upd.changes > 0) {
+          const fresh = dbService.getBackgroundTaskById(String(c.id), Number(c.userId));
+          if (fresh) expired.push(fresh);
+        }
+      }
+      return expired;
+    });
+    return tx();
+  },
+
+  purgeExpiredBackgroundTasks: (params: {
+    redactBeforeIso: string;
+    deleteBeforeIso: string;
+    nowIso: string;
+  }): { redacted: number; deleted: number; idemDeleted: number } => {
+    const tx = db.transaction(() => {
+      // 1. Borrar primero filas terminadas vencidas (usa fecha real de cierre/entrega para que una purga previa no reinicie el reloj)
+      const deletedRes = db
+        .prepare(
+          `DELETE FROM background_tasks
+           WHERE status IN ('delivered', 'cancelled', 'failed')
+             AND COALESCE(deliveredAt, completedAt, updatedAt, createdAt) < ?`
+        )
+        .run(params.deleteBeforeIso);
+
+      // 2. Redactar PII de filas terminadas dentro de ventana intermedia sin alterar su marca original de cierre
+      const redactedRes = db
+        .prepare(
+          `UPDATE background_tasks
+           SET instruction = '[purgado por retención]',
+               contextJson = NULL,
+               resultText = CASE WHEN resultText IS NOT NULL THEN '[purgado por retención]' ELSE NULL END,
+               lastError = CASE WHEN lastError IS NOT NULL THEN '[purgado por retención]' ELSE NULL END,
+               retentionPurgedAt = ?
+           WHERE status IN ('delivered', 'cancelled', 'failed')
+             AND COALESCE(deliveredAt, completedAt, updatedAt, createdAt) < ?
+             AND retentionPurgedAt IS NULL`
+        )
+        .run(params.nowIso, params.redactBeforeIso);
+
+      const idemRes = db
+        .prepare("DELETE FROM background_task_idempotency WHERE createdAt < ?")
+        .run(params.deleteBeforeIso);
+
+      return {
+        redacted: Number(redactedRes.changes || 0),
+        deleted: Number(deletedRes.changes || 0),
+        idemDeleted: Number(idemRes.changes || 0),
+      };
+    });
+    return tx();
+  },
+
+  purgeTerminalBackgroundTasksForUser: (userId: number): number => {
+    if (!userId) return 0;
+    const tx = db.transaction(() => {
+      const rows = db
+        .prepare(
+          "SELECT id FROM background_tasks WHERE userId = ? AND status IN ('delivered', 'cancelled', 'failed', 'completed')"
+        )
+        .all(userId) as Array<{ id: string }>;
+      for (const r of rows) {
+        db.prepare("DELETE FROM background_task_idempotency WHERE taskId = ? AND userId = ?").run(r.id, userId);
+      }
+      const del = db
+        .prepare(
+          "DELETE FROM background_tasks WHERE userId = ? AND status IN ('delivered', 'cancelled', 'failed', 'completed')"
+        )
+        .run(userId);
+      return Number(del.changes || 0);
+    });
+    return tx();
+  },
+
+  listUndeliveredCompletedBackgroundTasks: (userId?: number, limit: number = 20): any[] => {
+    try {
+      const rows =
+        typeof userId === "number"
+          ? db
+              .prepare(
+                `SELECT * FROM background_tasks
+                 WHERE userId = ? AND status = 'completed'
+                   AND retentionPurgedAt IS NULL
+                   AND COALESCE(deliveryError, '') NOT IN ('ambiguous_after_restart_skipped_resend', 'ambiguous_after_restart_limit')
+                 ORDER BY completedAt ASC, createdAt ASC LIMIT ?`
+              )
+              .all(userId, limit)
+          : db
+              .prepare(
+                `SELECT * FROM background_tasks
+                 WHERE status = 'completed'
+                   AND retentionPurgedAt IS NULL
+                   AND COALESCE(deliveryError, '') NOT IN ('ambiguous_after_restart_skipped_resend', 'ambiguous_after_restart_limit')
+                 ORDER BY completedAt ASC, createdAt ASC LIMIT ?`
+              )
+              .all(limit);
+      return rows.map(mapBackgroundTaskRow);
+    } catch {
+      return [];
+    }
+  },
+
+  listOverduePendingBackgroundTasks: (nowIso: string): any[] => {
+    try {
+      const rows = db
+        .prepare(
+          "SELECT * FROM background_tasks WHERE dueAt IS NOT NULL AND dueAt < ? AND status IN ('pending', 'running', 'waiting_approval') ORDER BY dueAt ASC"
+        )
+        .all(nowIso);
+      return rows.map(mapBackgroundTaskRow);
+    } catch {
+      return [];
+    }
+  },
+
+  getBackgroundTaskIdempotency: (key: string): { key: string; taskId: string; userId: number; kind: string; outcomeJson: string | null } | null => {
+    if (!key) return null;
+    try {
+      const row: any = db
+        .prepare("SELECT * FROM background_task_idempotency WHERE idempotencyKey = ? LIMIT 1")
+        .get(key);
+      if (!row) return null;
+      return {
+        key: String(row.idempotencyKey),
+        taskId: String(row.taskId),
+        userId: Number(row.userId),
+        kind: String(row.kind),
+        outcomeJson: row.outcomeJson ? String(row.outcomeJson) : null,
+      };
+    } catch {
+      return null;
+    }
+  },
+
+  recordBackgroundTaskIdempotency: (
+    key: string,
+    taskId: string,
+    userId: number,
+    kind: string,
+    outcomeJson: string | null,
+    createdAt: string = new Date().toISOString()
+  ): boolean => {
+    if (!key) return false;
+    try {
+      const res = db
+        .prepare(
+          `INSERT INTO background_task_idempotency (idempotencyKey, taskId, userId, kind, outcomeJson, createdAt)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(idempotencyKey) DO NOTHING`
+        )
+        .run(key, taskId, userId, kind, outcomeJson, createdAt);
+      return res.changes > 0;
+    } catch {
+      return false;
+    }
+  },
+
+  getBackgroundTaskPrefs: (userId: number): {
+    userId: number;
+    noticesPaused: boolean;
+    pausedAt: string | null;
+    timezone: string;
+    morningEnabled: boolean;
+    morningHour: number;
+    morningMinute: number;
+    eveningEnabled: boolean;
+    eveningHour: number;
+    eveningMinute: number;
+    quietStartHour: number;
+    quietEndHour: number;
+    eventLeadNoReplyMinutes: number;
+    eventBudgetFollowupDays: number;
+    enabledEvents: Record<string, boolean>;
+    lastNoticeAt: string | null;
+    updatedAt: string;
+  } => {
+    const defaults = {
+      userId,
+      noticesPaused: false,
+      pausedAt: null as string | null,
+      timezone: "Europe/Madrid",
+      // Por defecto desactivados para evitar duplicar el briefing existente de las 06:30 con reflexión;
+      // el dueño puede activar cualquiera de los dos hablando o desde sus preferencias.
+      morningEnabled: false,
+      morningHour: 8,
+      morningMinute: 0,
+      eveningEnabled: false,
+      eveningHour: 20,
+      eveningMinute: 0,
+      quietStartHour: 22,
+      quietEndHour: 8,
+      eventLeadNoReplyMinutes: 45,
+      eventBudgetFollowupDays: 2,
+      enabledEvents: {
+        lead_unreplied: true,
+        booking_event: true,
+        budget_followup: true,
+        document_received: true,
+        task_overdue: true,
+        channel_error: true,
+      } as Record<string, boolean>,
+      lastNoticeAt: null as string | null,
+      updatedAt: new Date().toISOString(),
+    };
+    if (!userId) return defaults;
+    try {
+      const row: any = db.prepare("SELECT * FROM background_task_prefs WHERE userId = ? LIMIT 1").get(userId);
+      if (!row) return defaults;
+      let enabledEvents = { ...defaults.enabledEvents };
+      if (row.enabledEventsJson) {
+        try {
+          const parsed = JSON.parse(row.enabledEventsJson);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            enabledEvents = { ...enabledEvents, ...parsed };
+          }
+        } catch {}
+      }
+      return {
+        userId: Number(row.userId),
+        noticesPaused: Boolean(row.noticesPaused),
+        pausedAt: row.pausedAt ? String(row.pausedAt) : null,
+        timezone: String(row.timezone || "Europe/Madrid"),
+        morningEnabled: Boolean(row.morningEnabled),
+        morningHour: Number.isFinite(Number(row.morningHour)) ? Number(row.morningHour) : 8,
+        morningMinute: Number.isFinite(Number(row.morningMinute)) ? Number(row.morningMinute) : 0,
+        eveningEnabled: Boolean(row.eveningEnabled),
+        eveningHour: Number.isFinite(Number(row.eveningHour)) ? Number(row.eveningHour) : 20,
+        eveningMinute: Number.isFinite(Number(row.eveningMinute)) ? Number(row.eveningMinute) : 0,
+        quietStartHour: Number.isFinite(Number(row.quietStartHour)) ? Number(row.quietStartHour) : 22,
+        quietEndHour: Number.isFinite(Number(row.quietEndHour)) ? Number(row.quietEndHour) : 8,
+        eventLeadNoReplyMinutes: Number.isFinite(Number(row.eventLeadNoReplyMinutes)) ? Number(row.eventLeadNoReplyMinutes) : 45,
+        eventBudgetFollowupDays: Number.isFinite(Number(row.eventBudgetFollowupDays)) ? Number(row.eventBudgetFollowupDays) : 2,
+        enabledEvents,
+        lastNoticeAt: row.lastNoticeAt ? String(row.lastNoticeAt) : null,
+        updatedAt: String(row.updatedAt || defaults.updatedAt),
+      };
+    } catch {
+      return defaults;
+    }
+  },
+
+  upsertBackgroundTaskPrefs: (
+    userId: number,
+    patch: Partial<{
+      noticesPaused: boolean;
+      pausedAt: string | null;
+      timezone: string;
+      morningEnabled: boolean;
+      morningHour: number;
+      morningMinute: number;
+      eveningEnabled: boolean;
+      eveningHour: number;
+      eveningMinute: number;
+      quietStartHour: number;
+      quietEndHour: number;
+      eventLeadNoReplyMinutes: number;
+      eventBudgetFollowupDays: number;
+      enabledEvents: Record<string, boolean>;
+      lastNoticeAt: string | null;
+    }>
+  ) => {
+    const cur = dbService.getBackgroundTaskPrefs(userId);
+    const merged = {
+      ...cur,
+      ...patch,
+      enabledEvents: patch.enabledEvents ? { ...cur.enabledEvents, ...patch.enabledEvents } : cur.enabledEvents,
+      updatedAt: new Date().toISOString(),
+    };
+    db.prepare(`
+      INSERT INTO background_task_prefs (
+        userId, noticesPaused, pausedAt, timezone,
+        morningEnabled, morningHour, morningMinute,
+        eveningEnabled, eveningHour, eveningMinute,
+        quietStartHour, quietEndHour,
+        eventLeadNoReplyMinutes, eventBudgetFollowupDays,
+        enabledEventsJson, lastNoticeAt, updatedAt
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(userId) DO UPDATE SET
+        noticesPaused = excluded.noticesPaused,
+        pausedAt = excluded.pausedAt,
+        timezone = excluded.timezone,
+        morningEnabled = excluded.morningEnabled,
+        morningHour = excluded.morningHour,
+        morningMinute = excluded.morningMinute,
+        eveningEnabled = excluded.eveningEnabled,
+        eveningHour = excluded.eveningHour,
+        eveningMinute = excluded.eveningMinute,
+        quietStartHour = excluded.quietStartHour,
+        quietEndHour = excluded.quietEndHour,
+        eventLeadNoReplyMinutes = excluded.eventLeadNoReplyMinutes,
+        eventBudgetFollowupDays = excluded.eventBudgetFollowupDays,
+        enabledEventsJson = excluded.enabledEventsJson,
+        lastNoticeAt = excluded.lastNoticeAt,
+        updatedAt = excluded.updatedAt
+    `).run(
+      userId,
+      merged.noticesPaused ? 1 : 0,
+      merged.pausedAt,
+      merged.timezone,
+      merged.morningEnabled ? 1 : 0,
+      merged.morningHour,
+      merged.morningMinute,
+      merged.eveningEnabled ? 1 : 0,
+      merged.eveningHour,
+      merged.eveningMinute,
+      merged.quietStartHour,
+      merged.quietEndHour,
+      merged.eventLeadNoReplyMinutes,
+      merged.eventBudgetFollowupDays,
+      JSON.stringify(merged.enabledEvents),
+      merged.lastNoticeAt,
+      merged.updatedAt
+    );
+    return dbService.getBackgroundTaskPrefs(userId);
+  },
+
+  getAllKnownProactiveUserIds: (): number[] => {
+    try {
+      const ids = new Set<number>();
+      for (const table of ["user_accounts", "user_tokens", "background_task_prefs"]) {
+        try {
+          const rows = db.prepare(`SELECT DISTINCT userId FROM ${table}`).all() as any[];
+          for (const r of rows) {
+            const n = Number(r?.userId);
+            if (Number.isFinite(n) && n > 0) ids.add(n);
+          }
+        } catch {}
+      }
+      return Array.from(ids);
+    } catch {
+      return [];
+    }
+  },
+
   close: (): void => {
     stmtCache.clear();
     try {
@@ -1852,3 +2689,53 @@ export const dbService = {
     } catch {}
   }
 };
+
+function mapBackgroundTaskRow(row: any) {
+  return {
+    id: String(row.id),
+    userId: Number(row.userId),
+    origin: String(row.origin || ""),
+    replyChannel: String(row.replyChannel || "telegram") as "telegram" | "whatsapp" | "widget",
+    authorizedRecipient: String(row.authorizedRecipient || ""),
+    taskType: String(row.taskType || "general"),
+    instruction: String(row.instruction || ""),
+    contextJson: row.contextJson ? String(row.contextJson) : null,
+    status: String(row.status || "pending") as
+      | "pending"
+      | "running"
+      | "waiting_approval"
+      | "completed"
+      | "failed"
+      | "cancelled"
+      | "delivered",
+    priority: Number(row.priority ?? 5),
+    idempotencyKey: String(row.idempotencyKey || ""),
+    dedupeKey: row.dedupeKey ? String(row.dedupeKey) : null,
+    requiresApproval: Boolean(row.requiresApproval),
+    approvalReason: row.approvalReason ? String(row.approvalReason) : null,
+    approvalExpiresAt: row.approvalExpiresAt ? String(row.approvalExpiresAt) : null,
+    cancelRequested: Boolean(row.cancelRequested),
+    approvedAt: row.approvedAt ? String(row.approvedAt) : null,
+    approvedBy: row.approvedBy !== null && row.approvedBy !== undefined ? Number(row.approvedBy) : null,
+    leaseOwner: row.leaseOwner ? String(row.leaseOwner) : null,
+    leaseExpiresAt: row.leaseExpiresAt ? String(row.leaseExpiresAt) : null,
+    attempts: Number(row.attempts ?? 0),
+    maxAttempts: Number(row.maxAttempts ?? 3),
+    maxTokens: Number(row.maxTokens ?? 1800),
+    maxTurns: Number(row.maxTurns ?? 6),
+    timeoutMs: Number(row.timeoutMs ?? 45000),
+    nextRunAt: String(row.nextRunAt || ""),
+    lastError: row.lastError ? String(row.lastError) : null,
+    resultText: row.resultText ? String(row.resultText) : null,
+    deliveryError: row.deliveryError ? String(row.deliveryError) : null,
+    deliveryStartedAt: row.deliveryStartedAt ? String(row.deliveryStartedAt) : null,
+    deliveryAttempts: Number(row.deliveryAttempts ?? 0),
+    startedAt: row.startedAt ? String(row.startedAt) : null,
+    completedAt: row.completedAt ? String(row.completedAt) : null,
+    deliveredAt: row.deliveredAt ? String(row.deliveredAt) : null,
+    retentionPurgedAt: row.retentionPurgedAt ? String(row.retentionPurgedAt) : null,
+    dueAt: row.dueAt ? String(row.dueAt) : null,
+    createdAt: String(row.createdAt || ""),
+    updatedAt: String(row.updatedAt || ""),
+  };
+}

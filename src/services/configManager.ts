@@ -11,6 +11,23 @@ const CURRENT_VERSION = 3;
 export type UserRoleMode = "ejecutivo" | "marketing" | "soporte" | "investigador" | "custom";
 export type OnboardingStage = "new" | "partial" | "ready";
 
+export interface ProactivePreferencesConfig {
+  noticesPaused?: boolean;
+  timezone?: string;
+  morningEnabled?: boolean;
+  morningHour?: number;
+  morningMinute?: number;
+  eveningEnabled?: boolean;
+  eveningHour?: number;
+  eveningMinute?: number;
+  quietStartHour?: number;
+  quietEndHour?: number;
+  eventLeadNoReplyMinutes?: number;
+  eventBudgetFollowupDays?: number;
+  enabledEvents?: Record<string, boolean>;
+  rulesSummary?: string;
+}
+
 export interface UserConfig {
   version: number;
   customPrompt: string;
@@ -32,6 +49,7 @@ export interface UserConfig {
   timezone?: string;
   profile_dismissed_count?: number;
   last_profile_prompt_at?: string;
+  proactive?: ProactivePreferencesConfig;
 }
 
 const VALID_ROLES = new Set<UserRoleMode>(["ejecutivo", "marketing", "soporte", "investigador", "custom"]);
@@ -84,7 +102,8 @@ export function hasMeaningfulConfigData(cfg?: Partial<UserConfig> | null): boole
     Boolean(String(cfg.custom_role_label || "").trim()) ||
     (cfg.language && cfg.language !== "es") ||
     (cfg.profile_dismissed_count || 0) > 0 ||
-    Boolean(cfg.last_profile_prompt_at)
+    Boolean(cfg.last_profile_prompt_at) ||
+    Boolean(cfg.proactive && Object.keys(cfg.proactive).length > 0)
   );
 }
 
@@ -657,6 +676,49 @@ export const configManager = {
         ? Math.max(0, Number(raw.profile_dismissed_count))
         : 0,
       ...(raw.last_profile_prompt_at ? { last_profile_prompt_at: String(raw.last_profile_prompt_at) } : {}),
+      ...(raw.proactive && typeof raw.proactive === "object" && !Array.isArray(raw.proactive)
+        ? { proactive: sanitizeProactiveConfig(raw.proactive) }
+        : {}),
     };
   }
 };
+
+function sanitizeProactiveConfig(raw: any): ProactivePreferencesConfig {
+  const clampInt = (val: any, min: number, max: number): number | undefined => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return undefined;
+    return Math.min(max, Math.max(min, Math.trunc(n)));
+  };
+  const out: ProactivePreferencesConfig = {};
+  if (typeof raw.noticesPaused === "boolean") out.noticesPaused = raw.noticesPaused;
+  if (typeof raw.timezone === "string" && raw.timezone.trim()) out.timezone = raw.timezone.trim().slice(0, 64);
+  if (typeof raw.morningEnabled === "boolean") out.morningEnabled = raw.morningEnabled;
+  const mh = clampInt(raw.morningHour, 0, 23);
+  if (mh !== undefined) out.morningHour = mh;
+  const mm = clampInt(raw.morningMinute, 0, 59);
+  if (mm !== undefined) out.morningMinute = mm;
+  if (typeof raw.eveningEnabled === "boolean") out.eveningEnabled = raw.eveningEnabled;
+  const eh = clampInt(raw.eveningHour, 0, 23);
+  if (eh !== undefined) out.eveningHour = eh;
+  const em = clampInt(raw.eveningMinute, 0, 59);
+  if (em !== undefined) out.eveningMinute = em;
+  const qs = clampInt(raw.quietStartHour, 0, 23);
+  if (qs !== undefined) out.quietStartHour = qs;
+  const qe = clampInt(raw.quietEndHour, 0, 23);
+  if (qe !== undefined) out.quietEndHour = qe;
+  const lm = clampInt(raw.eventLeadNoReplyMinutes, 5, 1440);
+  if (lm !== undefined) out.eventLeadNoReplyMinutes = lm;
+  const bd = clampInt(raw.eventBudgetFollowupDays, 1, 30);
+  if (bd !== undefined) out.eventBudgetFollowupDays = bd;
+  if (raw.enabledEvents && typeof raw.enabledEvents === "object" && !Array.isArray(raw.enabledEvents)) {
+    const cleaned: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(raw.enabledEvents)) {
+      if (typeof v === "boolean" && /^[a-z0-9_]{2,40}$/.test(k)) cleaned[k] = v;
+    }
+    if (Object.keys(cleaned).length > 0) out.enabledEvents = cleaned;
+  }
+  if (typeof raw.rulesSummary === "string" && raw.rulesSummary.trim()) {
+    out.rulesSummary = raw.rulesSummary.trim().slice(0, 600);
+  }
+  return out;
+}

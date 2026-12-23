@@ -89,6 +89,15 @@ import {
   type PaidPlanKey,
   type UserPlanCapabilities,
 } from "./services/planCapabilities.js";
+import {
+  dispatchProactiveBusinessEvent,
+  formatOwnerTasksSummary,
+  handleOwnerBackgroundControlMessage,
+  sanitizeBackgroundError,
+  startBackgroundTaskSystem,
+  stopBackgroundTaskSystem,
+  type BackgroundTaskDeps,
+} from "./services/backgroundTasks.js";
 
 async function syncTelegramCommandMenuForUser(
   userId: number,
@@ -1271,6 +1280,18 @@ app.post("/api/unipile/webhook", rateLimiter(120, 60000), express.json(), async 
       );
       console.warn(`⚠️ [Unipile Webhook] Cuenta desconectada: ${disconnectEv.accountId} (${disconnectEv.provider}) status=${disconnectEv.status}`);
 
+      // Evento proactivo deduplicado (Fase C): recordatorio en cola si la desconexión persiste
+      dispatchProactiveBusinessEvent(
+        {
+          userId: ownerId,
+          eventType: "channel_error",
+          entityId: disconnectEv.accountId,
+          title: `Error o desconexión en canal ${disconnectEv.provider}`,
+          details: `Tu sesión ${disconnectEv.provider} quedó en estado ${disconnectEv.status || "desconectado"}. Reconéctala con /whatsapp para no perder mensajes.`,
+        },
+        buildBackgroundTaskDeps()
+      ).catch(() => {});
+
       const reconnectKb = new InlineKeyboard().text("🔄 Reconectar WhatsApp (QR)", "quick_connect_whatsapp");
       const alertText =
         `⚠️ Tu sesión de ${disconnectEv.provider} (${disconnectEv.accountId}) se ha desconectado [${disconnectEv.status}].\n\n` +
@@ -1422,7 +1443,21 @@ app.post("/api/unipile/webhook", rateLimiter(120, 60000), express.json(), async 
       );
 
       let agentReply: string;
-      if (isWaSlashCmd) {
+      const waBgCtrl = !isWaSlashCmd && !waMktMatch
+        ? await handleOwnerBackgroundControlMessage(
+            {
+              userId: targetUserId,
+              text: trimmedOwnerMsg,
+              channel: "whatsapp",
+              chatId: parsed.chatId,
+            },
+            buildBackgroundTaskDeps()
+          )
+        : { handled: false };
+
+      if (waBgCtrl.handled && waBgCtrl.replyText) {
+        agentReply = waBgCtrl.replyText;
+      } else if (isWaSlashCmd) {
         agentReply =
           "👑 Tu WhatsApp personal ya está vinculado y autorizado como Dueño de CoreAgent (no necesitas escanear QR ni ejecutar /whatsapp aquí).\n\n" +
           "Los comandos con barra (/) se configuran en Telegram (@Silvania_Core_Agent_Bot). Aquí en WhatsApp háblame directamente en lenguaje natural (texto o nota de voz).\n\n" +
@@ -1441,6 +1476,7 @@ app.post("/api/unipile/webhook", rateLimiter(120, 60000), express.json(), async 
         agentReply = await runAgent(targetUserId, effectiveText, {
           inboundWasAudio,
           channel: "whatsapp",
+          authorizedRecipient: parsed.chatId,
         });
       }
 
@@ -2058,6 +2094,19 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json({ limit: "32kb
       }
     }
 
+    if (!pilot.isPublicDemo && ownerUserId > 0) {
+      dispatchProactiveBusinessEvent(
+        {
+          userId: ownerUserId,
+          eventType: "booking_created",
+          entityId: calRes.eventId,
+          title: `Nueva cita agendada: ${leadName}`,
+          details: `${displaySlot} · Origen: ${pilot.leadChannelLabel}`,
+        },
+        buildBackgroundTaskDeps()
+      ).catch(() => {});
+    }
+
     return res.json({
       success: true,
       simulated: false,
@@ -2068,6 +2117,51 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json({ limit: "32kb
   } catch (err: any) {
     console.error("❌ Error en /api/widget/book:", err);
     return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Estado de tareas exclusivas de sesión activa en widget real (nunca demos públicas ni tareas privadas del dueño)
+app.get("/api/widget/tasks/status", rateLimiter(30, 60000), async (req: any, res: any) => {
+  try {
+    const rawAgentId = sanitizeControlChars(req.query?.agentId || "", 40);
+    const safeSession = sanitizeControlChars(req.query?.sessionId || "", 64);
+    const cleanToken = sanitizeControlChars(
+      req.query?.widgetToken || req.headers?.["x-widget-token"] || "",
+      300
+    );
+    if (!rawAgentId || !/^[a-zA-Z0-9_-]{6,64}$/.test(safeSession)) {
+      return res.status(400).json({ success: false, error: "Parámetros de sesión inválidos." });
+    }
+    const {
+      isExplicitWidgetAgentIdKnown,
+      resolvePilotWidgetProfile,
+      authorizeWidgetProfileAccess,
+    } = await import("./config/pilotWidgets.js");
+    if (!isExplicitWidgetAgentIdKnown(rawAgentId)) {
+      return res.status(404).json({ success: false, error: "Asistente no encontrado." });
+    }
+    const defaultAdminId = config.marketing?.adminIds?.[0] || 1572946817;
+    const pilot = resolvePilotWidgetProfile(rawAgentId, defaultAdminId);
+    if (pilot.isPublicDemo || !pilot.isPilotClient) {
+      return res.status(403).json({ success: false, error: "Consulta no disponible en este asistente." });
+    }
+    const authz = await authorizeWidgetProfileAccess(pilot, cleanToken);
+    if (!authz.allowed) {
+      return res.status(authz.statusCode).json({ success: false, error: authz.error || "Asistente no autorizado." });
+    }
+    const expectedRecipient = `${pilot.agentId}:${safeSession}`;
+    const tasks = dbService
+      .listBackgroundTasksForUser(pilot.calendarOwnerUserId, { limit: 15 })
+      .filter((t) => t.origin === "widget_session" && t.replyChannel === "widget" && t.authorizedRecipient === expectedRecipient)
+      .map((t) => ({
+        id: t.id,
+        status: t.status,
+        resultText: t.status === "completed" || t.status === "delivered" ? t.resultText : null,
+        updatedAt: t.updatedAt,
+      }));
+    return res.json({ success: true, tasks });
+  } catch {
+    return res.status(500).json({ success: false, error: "Error consultando estado de sesión." });
   }
 });
 
@@ -2974,17 +3068,30 @@ function convertMarkdownToHtml(text: string): string {
   return processed;
 }
 
-// Envío seguro: URLs bare son auto-enlazadas por Telegram sin necesitar parse_mode
-async function safeSendMessage(botInstance: Bot, userId: number, text: string) {
+// Envío seguro con confirmación booleana real de entrega para no marcar tareas entregadas en falso
+async function safeSendMessageWithResult(
+  botInstance: Bot,
+  userId: number,
+  text: string,
+  opts?: { inlineKeyboard?: Array<Array<{ text: string; callback_data: string }>> }
+): Promise<{ ok: boolean; error?: string }> {
   const htmlText = convertMarkdownToHtml(text);
   const chunks = splitTextIntoSafeChunks(htmlText, 3900);
+  const replyMarkup =
+    opts?.inlineKeyboard && opts.inlineKeyboard.length > 0
+      ? { inline_keyboard: opts.inlineKeyboard }
+      : undefined;
 
-  for (const chunk of chunks) {
+  for (let idx = 0; idx < chunks.length; idx++) {
+    const chunk = chunks[idx];
+    const isLast = idx === chunks.length - 1;
+    const extra: any = {
+      parse_mode: "HTML",
+      link_preview_options: { is_disabled: true },
+      ...(isLast && replyMarkup ? { reply_markup: replyMarkup } : {}),
+    };
     try {
-      await botInstance.api.sendMessage(userId, chunk, {
-        parse_mode: "HTML",
-        link_preview_options: { is_disabled: true },
-      });
+      await botInstance.api.sendMessage(userId, chunk, extra);
     } catch (err: any) {
       const msg = String(err?.message || err || "");
       if (msg.includes("can't parse entities") || msg.includes("entities") || msg.includes("parse") || msg.includes("400")) {
@@ -2995,17 +3102,46 @@ async function safeSendMessage(botInstance: Bot, userId: number, text: string) {
           .replace(/&amp;/g, "&")
           .replace(/&lt;/g, "<")
           .replace(/&gt;/g, ">");
-        await botInstance.api.sendMessage(userId, plainText, {
-          link_preview_options: { is_disabled: true },
-        });
-      } else {
-        console.error("Error enviando mensaje por Telegram:", err);
         try {
-          await botInstance.api.sendMessage(userId, "❌ Error enviando parte de la respuesta.");
-        } catch {}
+          await botInstance.api.sendMessage(userId, plainText, {
+            link_preview_options: { is_disabled: true },
+            ...(isLast && replyMarkup ? { reply_markup: replyMarkup } : {}),
+          });
+        } catch (plainErr: any) {
+          return { ok: false, error: sanitizeBackgroundError(plainErr) };
+        }
+      } else {
+        console.error("Error enviando mensaje por Telegram:", sanitizeBackgroundError(err));
+        return { ok: false, error: sanitizeBackgroundError(err) };
       }
     }
   }
+  return { ok: true };
+}
+
+async function safeSendMessage(botInstance: Bot, userId: number, text: string) {
+  const res = await safeSendMessageWithResult(botInstance, userId, text);
+  if (!res.ok) {
+    try {
+      await botInstance.api.sendMessage(userId, "❌ Error enviando parte de la respuesta.");
+    } catch {}
+  }
+}
+
+function buildBackgroundTaskDeps(): BackgroundTaskDeps {
+  return {
+    telegramSender: async (targetUserId, text, opts) =>
+      await safeSendMessageWithResult(bot, targetUserId, text, opts),
+    whatsappSender: async (_ownerUserId, chatId, text, accountId) => {
+      const [{ unipileService }, { formatWhatsAppReplyText }] = await Promise.all([
+        import("./services/unipileService.js"),
+        import("./services/whatsappVoice.js"),
+      ]);
+      const formatted = formatWhatsAppReplyText(text);
+      const sendRes = await unipileService.sendWhatsAppText(chatId, formatted, accountId);
+      return { ok: sendRes.ok, error: sendRes.error };
+    },
+  };
 }
 
 async function safeReply(ctx: any, text: string) {
@@ -3837,8 +3973,11 @@ function startMorningCron(botInstance: Bot) {
 }
 
 if (!IS_HTTP_TEST_MODE) {
-  // Iniciar cron matutino
+  // Mantener intacto el cron matutino existente (reflexiones, frase inspiradora y radar)
   startMorningCron(bot);
+
+  // Iniciar worker persistente de tareas en segundo plano + crons operativos silenciosos Fase A/B/C
+  startBackgroundTaskSystem(buildBackgroundTaskDeps());
 
   // Iniciar cron de marketing rotativo exclusivo para administradores (HITL)
   startMarketingAdminCron(bot);
@@ -3997,6 +4136,7 @@ async function handleHelpCommand(ctx: any) {
   lines.push(
     ``,
     `🛠️ **Ayuda y Sistema**`,
+    `• \`/tareas\` — Ver, aprobar, cancelar o pausar avisos proactivos`,
     `• \`/eva\` — Información sobre Eva (logopedia en la web)`,
     `• \`/canal\` — Canal oficial de novedades y demos`,
     `• \`/clear\` — Reiniciar memoria de conversación`,
@@ -4390,6 +4530,26 @@ bot.command("yt_auth", async (ctx) => {
   await sendYouTubeOAuthPrompt(bot, userId);
 });
 
+async function handleTareasCommand(ctx: any, rawArgsInput: string = "") {
+  const userId = ctx.from?.id || 0;
+  if (!userId) return;
+  const arg = String(rawArgsInput || "").trim().toLowerCase();
+  if (arg === "limpiar" || arg === "borrar" || arg === "purge") {
+    const res = await handleOwnerBackgroundControlMessage(
+      { userId, text: "borra mi historial de tareas", channel: "telegram" },
+      buildBackgroundTaskDeps()
+    );
+    await safeReply(ctx, res.replyText || "🧹 Historial limpiado.");
+    return;
+  }
+  const view = formatOwnerTasksSummary(userId);
+  await safeSendMessageWithResult(bot, userId, view.text, { inlineKeyboard: view.inlineKeyboard });
+}
+
+bot.command(["tareas", "tasks"], async (ctx) => {
+  await handleTareasCommand(ctx, ctx.match ? ctx.match.toString() : "");
+});
+
 // Comando /eva con explicación honesta de 0 scopes, privacidad y estado en laboratorio
 bot.command("eva", async (ctx) => {
   if (ctx.from?.id) {
@@ -4565,6 +4725,50 @@ bot.on("callback_query:data", async (ctx, next) => {
       await ctx.reply("✅ *Preset Silvania AI cargado en `silvania/marketing/marca_y_reglas.md`.*", { parse_mode: "Markdown" });
       return;
     }
+  }
+
+  if (data === "bg_pause" || data === "bg_resume" || data.startsWith("bg_app_") || data.startsWith("bg_cancel_") || data.startsWith("bg_reject_")) {
+    const cbUserId = ctx.from?.id || 0;
+    await ctx.answerCallbackQuery().catch(() => {});
+    if (!cbUserId) return;
+
+    if (data === "bg_pause") {
+      const r = await handleOwnerBackgroundControlMessage(
+        { userId: cbUserId, text: "pausa avisos", channel: "telegram" },
+        buildBackgroundTaskDeps()
+      );
+      await ctx.reply(r.replyText || "⏸️ Avisos pausados.").catch(() => {});
+      return;
+    }
+    if (data === "bg_resume") {
+      const r = await handleOwnerBackgroundControlMessage(
+        { userId: cbUserId, text: "reanuda avisos", channel: "telegram" },
+        buildBackgroundTaskDeps()
+      );
+      await ctx.reply(r.replyText || "▶️ Avisos reanudados.").catch(() => {});
+      return;
+    }
+
+    const actionMatch = data.match(/^bg_(app|cancel|reject)_(tsk_[a-z0-9_]+)$/i);
+    if (actionMatch) {
+      const op = actionMatch[1].toLowerCase();
+      const tId = actionMatch[2];
+      const existing = dbService.getBackgroundTaskById(tId, cbUserId);
+      if (!existing || existing.userId !== cbUserId) {
+        await ctx.reply("⛔ Tarea no encontrada para tu cuenta.").catch(() => {});
+        return;
+      }
+      const cmdText = op === "app" ? `aprueba ${tId}` : op === "reject" ? `rechaza ${tId}` : `cancela ${tId}`;
+      const r = await handleOwnerBackgroundControlMessage(
+        { userId: cbUserId, text: cmdText, channel: "telegram" },
+        buildBackgroundTaskDeps()
+      );
+      await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+      if (r.replyText) {
+        await safeReply(ctx, r.replyText);
+      }
+    }
+    return;
   }
 
   if (data.startsWith("mkt_")) {
@@ -6171,6 +6375,11 @@ bot.on("message:text", async (ctx) => {
     await handleHelpCommand(ctx);
     return;
   }
+  const tareasFallback = trimmedCmd.match(/^\/(?:tareas|tasks)(?:@[a-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
+  if (tareasFallback) {
+    await handleTareasCommand(ctx, tareasFallback[1] || "");
+    return;
+  }
   const whatsappFallback = trimmedCmd.match(/^\/(?:whatsap{1,2}|conectar_whatsapp)(?:@[a-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
   if (whatsappFallback) {
     await handleWhatsAppCommand(ctx, whatsappFallback[1] || "");
@@ -6277,6 +6486,26 @@ bot.on("message:text", async (ctx) => {
 
   // ─── CAMBIO RÁPIDO DE VOZ EN LENGUAJE NATURAL (Álvaro / Lucía) ───
   if (await handleVoiceChangeIntent(userId, text, ctx)) {
+    return;
+  }
+
+  // ─── CONTROL EN LENGUAJE NATURAL DE TAREAS PROACTIVAS Y "OK" DE LECTURA ───
+  const isAwaitingBg = await dbService.isAwaitingSearchResponse(userId).catch(() => false);
+  const bgCtrlRes = await handleOwnerBackgroundControlMessage(
+    {
+      userId,
+      text,
+      channel: "telegram",
+      hasOpenPendingQuestion: Boolean(isAwaitingBg),
+    },
+    buildBackgroundTaskDeps()
+  );
+  if (bgCtrlRes.handled && bgCtrlRes.replyText) {
+    if (bgCtrlRes.inlineKeyboard && bgCtrlRes.inlineKeyboard.length > 0) {
+      await safeSendMessageWithResult(bot, userId, bgCtrlRes.replyText, { inlineKeyboard: bgCtrlRes.inlineKeyboard });
+    } else {
+      await safeReply(ctx, bgCtrlRes.replyText);
+    }
     return;
   }
 
@@ -6636,6 +6865,16 @@ bot.on("message:document", async (ctx) => {
     if (capacityAssessment && !capacityAssessment.allowVisionOrLlm && !docCaption) {
       const fileLink = fileId ? `\n🔗 [Abrir archivo en Drive](${generateDriveLink(fileId, false)})` : "";
       await safeReply(ctx, `⚠️ ${capacityAssessment.userMessage || description}${fileLink}`);
+      dispatchProactiveBusinessEvent(
+        {
+          userId,
+          eventType: "document_received",
+          entityId: String(fileId || originalName),
+          title: `Documento grande guardado pendiente de revisión: ${descriptiveName}`,
+          details: `Subido a tu Drive (${fileId ? generateDriveLink(fileId, false) : descriptiveName}). Dime qué secciones quieres extraer cuando quieras revisarlo.`,
+        },
+        buildBackgroundTaskDeps()
+      ).catch(() => {});
       return;
     }
     
@@ -7054,6 +7293,7 @@ if (!IS_HTTP_TEST_MODE) {
 // Manejo de apagado gracioso para evitar errores 409 (Conflict)
 const stopBot = async () => {
     console.log("🛑 Apagando SilvaniaCoreAgent...");
+    stopBackgroundTaskSystem();
     if (!PUBLIC_URL) {
       await bot.stop();
     }

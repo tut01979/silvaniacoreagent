@@ -2986,6 +2986,7 @@ export const sheetsCreateBudget = async (opts: BudgetOptions) => {
 
     await dbService.saveDriveFolder(uId, "sheet:LAST_ACTIVE", `${spreadsheetId}|${title}`);
     await dbService.saveDriveFolder(uId, "sheet:LAST_BUDGET", `${spreadsheetId}|${title}`);
+    await dbService.saveDriveFolder(uId, "sheet:LAST_BUDGET_AT", new Date().toISOString());
 
     const editLink = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
     const actionLabel = target.isInPlaceUpdate ? "Presupuesto/Proforma actualizado in-place" : "Presupuesto/Proforma creado";

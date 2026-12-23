@@ -3089,5 +3089,25 @@ export const leadSetter = {
         link_preview_options: { is_disabled: true },
       });
     }
+  },
+
+  listPendingForUser(userId: number): PendingLeadReply[] {
+    const out: PendingLeadReply[] = [];
+    for (const item of pendingReplies.values()) {
+      if (item.status === "pending" && item.chatId === userId) {
+        out.push(item);
+      }
+    }
+    return out;
+  },
+
+  listAllStalePending(olderThanMs: number, nowMs: number = Date.now()): PendingLeadReply[] {
+    const out: PendingLeadReply[] = [];
+    for (const item of pendingReplies.values()) {
+      if (item.status === "pending" && nowMs - item.createdAt >= olderThanMs) {
+        out.push(item);
+      }
+    }
+    return out;
   }
 };
