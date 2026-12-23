@@ -48,10 +48,12 @@
         renderSlots(d && d.success ? d.slots : []);
         if (d && d.success && slotsGrid.parentNode) {
           var badge = document.createElement("div");
-          badge.style.cssText = "font-size:0.78rem;margin:0.45rem 0 0.25rem 0;color:" + (d.verifiedWithCalendar ? "#34d399" : "#94a3b8") + ";";
-          badge.textContent = d.verifiedWithCalendar
-            ? "✅ Disponibilidad verificada en Google Calendar en tiempo real"
-            : "🕒 Horarios orientativos de demostración";
+          badge.style.cssText = "font-size:0.78rem;margin:0.45rem 0 0.25rem 0;color:" + (d.simulated ? "#7dd3fc" : (d.verifiedWithCalendar ? "#34d399" : "#94a3b8")) + ";";
+          badge.textContent = d.simulated
+            ? "🧪 Simulación activa: horarios ficticios de ejemplo (sin citas ni registros reales)"
+            : (d.verifiedWithCalendar
+              ? "✅ Disponibilidad verificada en Google Calendar"
+              : "🕒 Horarios orientativos de ejemplo");
           slotsGrid.parentNode.insertBefore(badge, slotsGrid.nextSibling);
         }
       })
@@ -67,12 +69,12 @@
       var slotStart = slotStartIn ? slotStartIn.value.trim() : "";
       var slotLabel = slotLabelIn ? slotLabelIn.value.trim() : "";
 
-      if (!slotStart) return setStatus("err", "Elige un horario libre antes de confirmar.");
+      if (!slotStart) return setStatus("err", "Elige un horario de ejemplo antes de probar la simulación.");
       if (!name.trim() || email.indexOf("@") === -1) {
-        return setStatus("err", "Introduce nombre y un email válido para enviar la invitación de prueba.");
+        return setStatus("err", "Introduce un nombre y un email de ejemplo válidos para probar la simulación.");
       }
 
-      if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "Registrando en Calendar y Sheets..."; }
+      if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = "Simulando reserva demo..."; }
       fetch("/api/widget/book", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -89,17 +91,17 @@
         .then(function (r) { return r.json(); })
         .then(function (d) {
           if (d && d.success) {
-            setStatus("ok", d.replyText || "¡Cita registrada correctamente en Google Calendar y Google Sheets!");
+            setStatus("ok", d.replyText || "[Simulación Demo] Prueba completada sin escrituras ni citas reales.");
             formEl.reset();
           } else {
-            setStatus("err", (d && d.error) || "No se pudo confirmar la cita ahora.");
+            setStatus("err", (d && d.error) || "No se pudo completar la simulación ahora.");
           }
         })
         .catch(function () {
           setStatus("err", "Error de conexión con el servidor demo.");
         })
         .finally(function () {
-          if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = "Confirmar Cita Demo"; }
+          if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = "Probar Cita Simulada"; }
         });
     });
   }

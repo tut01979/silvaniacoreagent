@@ -13,7 +13,7 @@
         <div class="demo-logo">SE</div>
         <div>
           <span class="demo-brand-title">Silvania Estética</span>
-          <span class="demo-brand-sub">Demo Oficial · Medicina Estética y Láser</span>
+          <span class="demo-brand-sub">Demo Simulada · Medicina Estética y Láser</span>
         </div>
       </a>
       <nav class="demo-nav">
@@ -27,39 +27,52 @@
 
   <main id="inicio" class="container">
     <section class="hero">
-      <span class="hero-badge">✨ Demo Silvania · Centros de Estética y Belleza</span>
-      <h1>Convierte cada pregunta de Instagram o WhatsApp en cita confirmada</h1>
-      <p class="lead">Asesoramiento cercano 24/7 con voz femenina natural, agenda automática para diagnósticos faciales o láser sin doble reserva y registro directo de leads en Google Sheets.</p>
+      <span class="hero-badge">🧪 Demo Simulada · Centros de Estética y Belleza</span>
+      <h1>Convierte cada pregunta en una valoración bien atendida con tus reglas</h1>
+      <p class="lead">Así atiende Silvania cuando le explicas tus tratamientos, horarios y tono cercano: orienta sobre sesiones faciales o láser y simula la cita sin crear reservas ni registros reales.</p>
       <div class="hero-actions">
-        <a href="#reservar" class="btn btn-primary">📅 Reservar Valoración Gratuita</a>
-        <button type="button" class="btn btn-outline" data-open-silvania-widget>🎙️ Hablar con Asesora IA</button>
+        <a href="#reservar" class="btn btn-primary">🧪 Probar Reserva Simulada</a>
+        <button type="button" class="btn btn-outline" data-open-silvania-widget>🎙️ Hablar con Asesora Demo</button>
+      </div>
+    </section>
+
+    <section class="sv-30s-strip" aria-label="Cómo aprende tu agente en Silvania">
+      <div class="sv-30s-head">
+        <strong>Cómo aprende este agente para tu centro en 30 s</strong>
+        <span>Sin diagnósticos · Entorno simulado</span>
+      </div>
+      <div class="sv-30s-grid">
+        <div class="sv-30s-step"><span>1</span><div><strong>Enseñas hablando</strong><p>Le cuentas tus tratamientos, bonos orientativos, horarios y tono en el chat.</p></div></div>
+        <div class="sv-30s-step"><span>2</span><div><strong>Carpeta <code>silvania/</code></strong><p>Guarda esa configuración en tu Google Drive y carga herramientas permitidas al conectar.</p></div></div>
+        <div class="sv-30s-step"><span>3</span><div><strong>No se inventa tarifas</strong><p>Si no le enseñaste un precio, cualifica al cliente y te pregunta.</p></div></div>
       </div>
     </section>
 
     <section id="servicios" class="section">
       <h2>Tratamientos de ejemplo incluidos</h2>
-      <p class="sec-sub">Adaptado al tono elegante y cercano que esperan los clientes de estética y bienestar.</p>
+      <p class="sec-sub">Adaptado al tono cercano que esperan tus clientas; aquí toda la prueba funciona en modo simulación aislada.</p>
       <div class="cards-grid">
         <div class="card"><div class="card-icon">💆‍♀️</div><h3>Diagnóstico y Cuidado Facial</h3><p>Higiene facial avanzada, hidratación profunda, luminosidad y cuidado antiedad.</p></div>
-        <div class="card"><div class="card-icon">⚡</div><h3>Depilación Láser Médica</h3><p>Agenda automática de bonos y sesiones recordatorias sin colapsar recepción.</p></div>
-        <div class="card"><div class="card-icon">📣</div><h3>Captación y Campañas</h3><p>Integrado con Silvania Marketing Studio para lanzar ofertas mensuales y responder leads en el acto.</p></div>
+        <div class="card"><div class="card-icon">⚡</div><h3>Depilación Láser Médica</h3><p>Orientación de zonas, sesiones recordatorias y agenda ordenada sin colapsar recepción.</p></div>
+        <div class="card"><div class="card-icon">📣</div><h3>Contenidos con Control Humano</h3><p>Combinado con Silvania Marketing Studio (acceso anticipado guiado) para campañas con tu visto bueno.</p></div>
       </div>
     </section>
 
     <section id="reservar" class="section">
       <div class="booking-panel">
-        <h2>Reserva tu sesión de valoración estética</h2>
-        <p class="sec-sub" style="margin-bottom:0.6rem;">Huecos reales sincronizados con calendario:</p>
+        <h2>Prueba la reserva simulada de valoración estética</h2>
+        <p class="sec-sub" style="margin-bottom:0.6rem;">Horarios ficticios de ejemplo (no se agenda ninguna cita real ni se envían correos):</p>
         <div id="demo-slots-grid" class="slots-grid"></div>
         <form id="demo-booking-form">
           <input type="hidden" id="demo-slot-start" />
           <input type="hidden" id="demo-slot-label" />
           <div class="form-row">
-            <input id="demo-name" class="demo-input" type="text" placeholder="Tu nombre" required />
-            <input id="demo-email" class="demo-input" type="email" placeholder="Tu email (para confirmación)" required />
-            <input id="demo-notes" class="demo-input" type="text" placeholder="Observaciones: ej. Diagnóstico facial / Láser" />
+            <input id="demo-name" class="demo-input" type="text" placeholder="Nombre de ejemplo" required />
+            <input id="demo-email" class="demo-input" type="email" placeholder="Email de ejemplo (simulación)" required />
+            <input id="demo-notes" class="demo-input" type="text" placeholder="Ej. Láser o facial" />
           </div>
-          <button id="demo-submit-btn" type="submit" class="btn btn-primary">Confirmar Cita Demo</button>
+          <p class="demo-privacy-note">🧪 <strong>Simulación aislada:</strong> no crea citas ni guarda datos de contacto reales; tu consulta solo se procesa para generar la respuesta de prueba. <a href="/privacy">Política de Privacidad</a></p>
+          <button id="demo-submit-btn" type="submit" class="btn btn-primary">Probar Cita Simulada</button>
         </form>
         <div id="demo-booking-status" class="demo-status"></div>
       </div>
@@ -67,15 +80,15 @@
       <div class="silvania-banner">
         <div>
           <strong>¿Diriges un centro de estética o clínica de belleza?</strong>
-          <p style="font-size:0.86rem;color:#94a3b8;">Pon en marcha tu web + asistente de citas + seguimiento en WhatsApp sin perder clientas fuera de horario.</p>
+          <p style="font-size:0.86rem;color:#94a3b8;">Pon en marcha tu web, agenda y atención por WhatsApp con las reglas y precios de tu centro.</p>
         </div>
         <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm">Probar en Telegram</a>
       </div>
     </section>
 
     <footer class="demo-footer">
-      <span><strong>Silvania Estética Demo</strong> · Potenciado por Silvania AI</span>
-      <span><a href="/demos">Ver todas las demos</a> · <a href="/privacy">Privacidad</a></span>
+      <span><strong>Silvania Estética Demo</strong> · Simulación interactiva de Silvania AI</span>
+      <span><a href="/demos">Ver todas las demos</a> · <a href="/privacy">Privacidad</a> · <a href="/terms">Términos</a></span>
     </footer>
   </main>
 
@@ -84,13 +97,15 @@
   <script
     src="/widget.js"
     data-agent-id="demo-estetica"
+    data-simulated="true"
     data-voice="Lucia"
     data-title="Asesora Estética IA"
     data-brand="Silvania Estética"
-    data-subtitle="✨ Valoraciones y citas · Demo"
+    data-subtitle="🧪 Demo simulada · Voz: Lucía"
     data-avatar="✨"
-    data-welcome="¡Hola! Soy la asesora de Silvania Estética. ¿Cómo te llamas y qué te gustaría mejorar en tu rostro, piel o cuerpo?"
-    data-placeholder="Pregúntanos sobre tratamientos o citas..."
+    data-welcome="¡Hola! Soy la asesora de Silvania Estética en modo demo simulado. ¿Cómo te llamas y qué te gustaría cuidar o mejorar?"
+    data-placeholder="Pregunta sobre tratamientos..."
+    data-email-placeholder="Email de ejemplo (simulación)"
     data-notes-placeholder="Tratamiento de interés"
   ></script>
 </body>

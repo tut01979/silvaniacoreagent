@@ -20,6 +20,7 @@
   if (!baseUrl) baseUrl = window.location.origin;
 
   var agentId = (currentScript && currentScript.getAttribute("data-agent-id")) || "silvania";
+  var isDemoMode = (currentScript && currentScript.getAttribute("data-simulated") === "true") || /^demo-/.test(agentId);
   var widgetToken = (currentScript && currentScript.getAttribute("data-widget-token")) || "";
   var defaultVoice = (currentScript && currentScript.getAttribute("data-voice")) || "Lucia";
   var widgetTitle = (currentScript && currentScript.getAttribute("data-title")) || "Habla con Silvania";
@@ -27,12 +28,15 @@
   var widgetSubtitle = (currentScript && currentScript.getAttribute("data-subtitle")) || "👩 Voz: Lucía · En línea";
   var widgetAvatar = (currentScript && currentScript.getAttribute("data-avatar")) || "S";
   var widgetWelcome = (currentScript && currentScript.getAttribute("data-welcome")) || "¡Hola! Soy Silvania. ¿Con quién tengo el gusto?";
-  var widgetPlaceholder = (currentScript && currentScript.getAttribute("data-placeholder")) || "Escribe o habla con Silvania...";
+  var widgetPlaceholder = (currentScript && currentScript.getAttribute("data-placeholder")) || "Escribe o habla aquí...";
   var widgetVoiceLabel = (currentScript && currentScript.getAttribute("data-voice-label")) || "Escuchar a Lucía";
-  var widgetEmailPlaceholder = (currentScript && currentScript.getAttribute("data-email-placeholder")) || "Tu email (para enviar Google Meet)";
+  var widgetEmailPlaceholder =
+    (currentScript && currentScript.getAttribute("data-email-placeholder")) ||
+    (isDemoMode ? "Email de ejemplo (simulación)" : "Tu email (para confirmar cita)");
   var widgetNotesPlaceholder =
     (currentScript && currentScript.getAttribute("data-notes-placeholder")) ||
-    "Observaciones / necesidad (sector, servicio, consulta...)";
+    "Motivo o consulta breve";
+  var privacyUrl = baseUrl + "/privacy";
 
   function getOrCreateSessionId() {
     var key = "sv_widget_sid";
@@ -105,8 +109,17 @@
     ".sv-mic-btn.sv-recording { background: #ef4444; border-color: #f87171; color: #fff; animation: sv-pulse-anim 1.2s infinite; }",
     ".sv-send-btn { background: linear-gradient(135deg, #06b6d4, #2563eb); border: none; color: #fff; border-radius: 12px; width: 38px; height: 38px; display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 16px; font-weight: 700; }",
     ".sv-send-btn:disabled { opacity: 0.5; cursor: not-allowed; }",
-    ".sv-powered { text-align: center; font-size: 10px; color: #6b7280; padding: 4px 0 6px 0; background: rgba(13,18,30,0.98); }",
+    ".sv-privacy-note { text-align: center; font-size: 10.5px; line-height: 1.35; color: #94a3b8; padding: 5px 10px 3px 10px; background: rgba(13,18,30,0.98); }",
+    ".sv-privacy-note a { color: #38bdf8; text-decoration: underline; }",
+    ".sv-book-privacy { font-size: 10.5px; line-height: 1.35; color: #cbd5e1; margin: 2px 0 0 0; }",
+    ".sv-book-privacy a { color: #67e8f9; text-decoration: underline; }",
+    ".sv-powered { text-align: center; font-size: 10px; color: #6b7280; padding: 2px 0 6px 0; background: rgba(13,18,30,0.98); }",
     ".sv-powered a { color: #38bdf8; text-decoration: none; }",
+    "@media (max-width: 540px) {",
+    "  #silvania-widget-root { bottom: 14px; right: 12px; }",
+    "  #silvania-launcher { padding: 10px 14px; font-size: 13px; gap: 7px; }",
+    "  #silvania-panel { width: calc(100vw - 24px); max-width: 380px; height: min(530px, calc(100vh - 32px)); border-radius: 16px; }",
+    "}",
   ].join("\n");
   document.head.appendChild(style);
 
@@ -138,6 +151,11 @@
     '    <button id="sv-mic-btn" class="sv-mic-btn" title="Hablar por micrófono">🎙️</button>',
     '    <button id="sv-send-btn" class="sv-send-btn" title="Enviar">➤</button>',
     '  </div>',
+    '  <div class="sv-privacy-note">' +
+      (isDemoMode
+        ? '🧪 Demo simulada · Sin citas reales · <a href="' + escapeHtml(privacyUrl) + '" target="_blank" rel="noopener noreferrer">Privacidad</a>'
+        : 'Usamos tu mensaje para responderte y gestionar citas · <a href="' + escapeHtml(privacyUrl) + '" target="_blank" rel="noopener noreferrer">Privacidad</a>') +
+    '</div>',
     '  <div class="sv-powered">Impulsado por <a href="https://silvania.ai" target="_blank" rel="noopener noreferrer">Silvania AI</a></div>',
     '</div>',
   ].join("");
@@ -240,7 +258,9 @@
 
     var title = document.createElement("p");
     title.className = "sv-slots-title";
-    title.textContent = "📅 Huecos disponibles en Google Calendar (clic para agendar):";
+    title.textContent = isDemoMode
+      ? "🧪 Horarios simulados de ejemplo (clic para probar):"
+      : "📅 Huecos disponibles (clic para confirmar cita):";
     box.appendChild(title);
 
     slots.forEach(function (slot) {
@@ -301,7 +321,14 @@
 
     var submitBtn = document.createElement("button");
     submitBtn.className = "sv-book-submit";
-    submitBtn.textContent = "📅 Confirmar y Agendar Ahora";
+    submitBtn.textContent = isDemoMode ? "🧪 Probar Confirmación Simulada" : "📅 Confirmar y Agendar Ahora";
+
+    var bookPrivacy = document.createElement("p");
+    bookPrivacy.className = "sv-book-privacy";
+    bookPrivacy.innerHTML = (isDemoMode
+      ? "Simulación sin citas ni guardados reales. "
+      : "Solo usamos tus datos para esta cita. ") +
+      '<a href="' + escapeHtml(privacyUrl) + '" target="_blank" rel="noopener noreferrer">Política de Privacidad</a>';
 
     submitBtn.onclick = function () {
       var name = nameInput.value.trim();
@@ -312,7 +339,7 @@
         return;
       }
       submitBtn.disabled = true;
-      submitBtn.textContent = "Agendando en Calendar...";
+      submitBtn.textContent = isDemoMode ? "Simulando reserva..." : "Confirmando cita...";
 
       fetch(baseUrl + "/api/widget/book", {
         method: "POST",
@@ -346,13 +373,14 @@
         })
         .catch(function () {
           submitBtn.disabled = false;
-          submitBtn.textContent = "📅 Confirmar y Agendar Ahora";
+          submitBtn.textContent = isDemoMode ? "🧪 Probar Confirmación Simulada" : "📅 Confirmar y Agendar Ahora";
         });
     };
 
     form.appendChild(nameInput);
     form.appendChild(emailInput);
     if (notesInput) form.appendChild(notesInput);
+    form.appendChild(bookPrivacy);
     form.appendChild(submitBtn);
     container.appendChild(form);
     messagesEl.scrollTop = messagesEl.scrollHeight;

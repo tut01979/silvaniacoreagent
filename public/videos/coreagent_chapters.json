@@ -42,7 +42,7 @@
     "title": "Permisos acotados",
     "badge": "Privacidad Oficial",
     "icon": "fa-shield-halved",
-    "desc": "Scopes mínimos: Calendar, Sheets, Drive y Gmail acotado."
+    "desc": "Permisos mínimos: Calendar, Sheets, Drive y Gmail confirmado."
   },
   {
     "id": "06_cuenta_vinculada",
@@ -126,10 +126,10 @@
     "desc": "Extracción de transcripciones completas y puntos clave."
   },
   {
-    "id": "15_vision_ocr",
+    "id": "15_vision_lectura",
     "seconds": 663,
     "timeLabel": "11:03",
-    "title": "Visión OCR y análisis de imágenes",
+    "title": "Lectura visual de facturas e imágenes",
     "badge": "Visión IA",
     "icon": "fa-eye",
     "desc": "Inspección inteligente de fotografías y capturas."

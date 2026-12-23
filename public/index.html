@@ -328,17 +328,17 @@
 
     .mobile-wa-float {
       position: fixed;
-      left: 22px;
-      bottom: 24px;
+      left: 12px;
+      bottom: 14px;
       z-index: 2147482000;
-      display: inline-flex;
+      display: none;
       align-items: center;
-      gap: 8px;
-      padding: 12px 18px;
+      gap: 6px;
+      padding: 10px 13px;
       border-radius: 999px;
       background: linear-gradient(135deg, #25D366, #128C7E);
       color: #ffffff;
-      font-size: 14.5px;
+      font-size: 13px;
       font-weight: 700;
       text-decoration: none;
       border: 1px solid rgba(255, 255, 255, 0.24);
@@ -350,6 +350,85 @@
       transform: translateY(-2px);
       box-shadow: 0 14px 32px rgba(37, 211, 102, 0.48);
       color: #ffffff;
+    }
+
+    /* Bloque compacto 30 segundos */
+    .sv-30s-section {
+      max-width: 1240px;
+      margin: 0 auto 2.5rem;
+      padding: 0 2rem;
+      position: relative;
+      z-index: 2;
+    }
+    .sv-30s-card {
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      border-radius: 26px;
+      padding: 2rem;
+      backdrop-filter: blur(18px);
+    }
+    .sv-30s-header {
+      text-align: center;
+      max-width: 760px;
+      margin: 0 auto 1.6rem;
+    }
+    .sv-30s-header h2 {
+      font-family: var(--font-title);
+      font-size: clamp(1.6rem, 2.8vw, 2.2rem);
+      font-weight: 800;
+      margin: 0.7rem 0 0.55rem;
+    }
+    .sv-30s-header h2 span {
+      background: linear-gradient(135deg, #38bdf8, #34d399);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .sv-30s-header p {
+      color: var(--text-muted);
+      font-size: 0.96rem;
+      line-height: 1.55;
+    }
+    .sv-30s-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 1rem;
+    }
+    .sv-30s-item {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 16px;
+      padding: 1.1rem;
+    }
+    .sv-30s-item strong {
+      display: block;
+      font-size: 0.98rem;
+      color: #f8fafc;
+      margin-bottom: 0.35rem;
+    }
+    .sv-30s-item p {
+      color: var(--text-muted);
+      font-size: 0.86rem;
+      line-height: 1.5;
+      margin: 0;
+    }
+    .sv-30s-item code {
+      background: rgba(56, 189, 248, 0.12);
+      color: #7dd3fc;
+      padding: 0.08rem 0.35rem;
+      border-radius: 5px;
+      font-size: 0.88em;
+    }
+    .sv-30s-foot {
+      text-align: center;
+      margin-top: 1.15rem;
+      font-size: 0.88rem;
+      color: var(--text-muted);
+    }
+    .sv-30s-foot a {
+      color: #38bdf8;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+      font-weight: 600;
     }
 
     .btn-hero-secondary:hover {
@@ -1089,10 +1168,20 @@
         box-sizing: border-box;
       }
       .mobile-wa-float {
-        left: 16px;
-        bottom: 20px;
-        padding: 10px 15px;
-        font-size: 13.5px;
+        display: inline-flex;
+        left: 12px;
+        bottom: 14px;
+        padding: 10px 13px;
+        font-size: 13px;
+        gap: 6px;
+      }
+      .sv-30s-section {
+        padding: 0 1rem;
+        margin-bottom: 1.75rem;
+      }
+      .sv-30s-card {
+        padding: 1.35rem 1.05rem;
+        border-radius: 20px;
       }
       .section-agents {
         padding: 0 1rem;
@@ -1173,7 +1262,7 @@
         line-height: 1.6;
       }
       footer {
-        padding: 3rem 1rem 2rem;
+        padding: 3rem 1rem 5.5rem;
       }
       .footer-social-section {
         padding: 0;
@@ -1234,7 +1323,7 @@
             <button type="button" class="lang-btn" data-lang="de" aria-pressed="false">DE</button>
           </div>
           <a href="https://t.me/silvania_ai" target="_blank" rel="noopener noreferrer" class="nav-channel-btn" data-i18n="hub.nav.channel">Canal Silvania</a>
-          <a href="https://t.me/Silvania_Core_Agent_Bot" target="_blank" rel="noopener noreferrer" class="nav-bot-btn" data-i18n-html="hub.nav.tryBot"><i class="fa-brands fa-telegram"></i> Probar Bot</a>
+          <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" rel="noopener noreferrer" class="nav-bot-btn" data-i18n-html="hub.nav.tryBot"><i class="fa-brands fa-telegram"></i> Probar Bot</a>
         </div>
       </nav>
     </div>
@@ -1262,7 +1351,7 @@
       <a href="/coreagent" class="btn-hero-primary" data-i18n-html="hub.hero.ctaCore">
         <i class="fa-solid fa-bolt"></i> Ver CoreAgent
       </a>
-      <a href="https://t.me/Silvania_Core_Agent_Bot" target="_blank" rel="noopener noreferrer" class="btn-hero-secondary" data-i18n-html="hub.hero.ctaTg" style="border-color: rgba(16, 185, 129, 0.4); color: #34d399; background: rgba(16, 185, 129, 0.08);">
+      <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" rel="noopener noreferrer" class="btn-hero-secondary" data-i18n-html="hub.hero.ctaTg" style="border-color: rgba(16, 185, 129, 0.4); color: #34d399; background: rgba(16, 185, 129, 0.08);">
         <i class="fa-brands fa-telegram"></i> Probar en Telegram
       </a>
       <a href="https://wa.me/34617524809?text=Hola%2C%20vengo%20de%20silvania.ai%20y%20quiero%20informaci%C3%B3n%20sobre%20CoreAgent" data-wa-kind="hub" target="_blank" rel="noopener noreferrer" class="btn-hero-whatsapp" data-i18n-html="hub.hero.ctaWa" aria-label="Escribir a Silvania por WhatsApp">
@@ -1271,6 +1360,36 @@
       <a href="#agentes" class="btn-hero-secondary" data-i18n-html="hub.hero.ctaAgents">
         <i class="fa-solid fa-compass"></i> Agentes
       </a>
+    </div>
+  </section>
+
+  <!-- Silvania en 30 segundos -->
+  <section class="sv-30s-section" id="como-se-personaliza">
+    <div class="sv-30s-card">
+      <div class="sv-30s-header">
+        <span class="agent-tag tag-core" data-i18n-html="hub.how30.badge" style="margin-bottom: 0;"><i class="fa-solid fa-comments"></i> En 30 segundos</span>
+        <h2 data-i18n-html="hub.how30.title">Cómo funciona Silvania en <span>30 segundos</span></h2>
+        <p data-i18n="hub.how30.sub">Sin paneles técnicos ni configuradores: enseñas a tu agente hablando, guarda tus reglas en tu Drive y las aplica cada vez que atiende.</p>
+      </div>
+      <div class="sv-30s-grid">
+        <div class="sv-30s-item">
+          <strong data-i18n="hub.how30.s1.t">1. Enseñas hablando</strong>
+          <p data-i18n="hub.how30.s1.d">Explicas servicios, horario, tono y precios u horquillas orientativas en tu chat.</p>
+        </div>
+        <div class="sv-30s-item">
+          <strong data-i18n="hub.how30.s2.t">2. Se guarda en Drive</strong>
+          <p data-i18n-html="hub.how30.s2.d">Crea y actualiza sus instrucciones en la carpeta <code>silvania/</code> de tu Google Drive.</p>
+        </div>
+        <div class="sv-30s-item">
+          <strong data-i18n="hub.how30.s3.t">3. Carga al conectar</strong>
+          <p data-i18n="hub.how30.s3.d">Cada vez que se conecta carga su configuración, herramientas y habilidades permitidas.</p>
+        </div>
+        <div class="sv-30s-item">
+          <strong data-i18n="hub.how30.s4.t">4. No se inventa tarifas</strong>
+          <p data-i18n="hub.how30.s4.d">Si no le enseñaste un precio, cualifica al cliente y te pregunta.</p>
+        </div>
+      </div>
+      <p class="sv-30s-foot" data-i18n-html="hub.how30.note">¿Quieres verlo en vivo? Prueba las <a href="/demos">demos simuladas por sector</a> (sin citas ni registros reales).</p>
     </div>
   </section>
 
@@ -1291,12 +1410,12 @@
           </div>
           <h3>CoreAgent &amp; Pro</h3>
           <p class="agent-headline" data-i18n="hub.card.core.head">Oficina en Telegram + Google Workspace (y Pro WhatsApp &amp; Web).</p>
-          <p class="agent-desc" data-i18n="hub.card.core.desc">Empieza gratis en modo conversacional, conecta tu Google 7 días con <code>/auth</code> (Workspace completo en Drive acotado y Gmail confirmado) y escala a Pro para activar WhatsApp QR/Jefe, Setter IA y Widget Web 24/7.</p>
+          <p class="agent-desc" data-i18n="hub.card.core.desc">Empieza gratis en modo conversacional, conecta tu Google 7 días con <code>/auth</code> (Workspace en Drive acotado y Gmail confirmado) y escala a Pro para activar WhatsApp de empresa, atención comercial 24/7 y Widget Web.</p>
           <ul class="agent-features-mini">
-            <li data-i18n-html="hub.card.core.li1"><i class="fa-solid fa-check"></i> <strong>CoreAgent Office (Google Workspace):</strong> Calendar, Sheets (CRM, presupuestos y facturas con fórmulas) y <code>gmail.send</code> confirmado</li>
-            <li data-i18n-html="hub.card.core.li2"><i class="fa-solid fa-check"></i> <strong>Creación documental en Drive (<code>drive.file</code>):</strong> PDFs ejecutivos, Word (<code>.docx</code>), Docs, PPTX/Slides y vídeos motion</li>
-            <li data-i18n-html="hub.card.core.li3"><i class="fa-solid fa-check"></i> <strong>OCR, YouTube y Web Research:</strong> lectura de fotos/PDFs, búsqueda y transcripción de YouTube e investigación web</li>
-            <li data-i18n-html="hub.card.core.li4"><i class="fa-solid fa-check"></i> <strong>Voz Álvaro/Lucía y Canales Pro:</strong> notas de voz, memoria en Drive y —en Pro— WhatsApp QR/Jefe + Widget Web 24/7</li>
+            <li data-i18n-html="hub.card.core.li1"><i class="fa-solid fa-check"></i> <strong>CoreAgent Office (Google Workspace):</strong> Calendar, Sheets (CRM, presupuestos y facturas con fórmulas) y envío Gmail confirmado</li>
+            <li data-i18n-html="hub.card.core.li2"><i class="fa-solid fa-check"></i> <strong>Creación documental en Drive:</strong> PDFs ejecutivos, Word (<code>.docx</code>), Docs, PPTX/Slides y vídeos motion (solo archivos de la app)</li>
+            <li data-i18n-html="hub.card.core.li3"><i class="fa-solid fa-check"></i> <strong>Facturas, YouTube y Web Research:</strong> lectura de fotos/PDFs, búsqueda y transcripción de YouTube e investigación web</li>
+            <li data-i18n-html="hub.card.core.li4"><i class="fa-solid fa-check"></i> <strong>Voz Álvaro/Lucía y Canales Pro:</strong> notas de voz, memoria en Drive y —en Pro— WhatsApp de empresa, modo dueño móvil y Widget Web 24/7</li>
           </ul>
         </div>
         <div class="card-buttons">
@@ -1320,11 +1439,11 @@
             <span class="agent-tag tag-marketing" data-i18n-html="hub.card.mkt.tag2" style="margin-bottom: 0; background: rgba(245, 158, 11, 0.22); border-color: rgba(245, 158, 11, 0.55);"><i class="fa-solid fa-sparkles"></i> Acceso anticipado</span>
           </div>
           <h3>Marketing Studio</h3>
-          <p class="agent-headline" data-i18n="hub.card.mkt.head">Contenido y presencia digital con aprobación humana (HITL).</p>
+          <p class="agent-headline" data-i18n="hub.card.mkt.head">Contenido y presencia digital con aprobación humana en 1 clic.</p>
           <p class="agent-desc" data-i18n="hub.card.mkt.desc">Prepara borradores, guiones y publicaciones para tu negocio y te los envía para revisar. Nada sale publicado sin tu visto bueno en un clic.</p>
           <ul class="agent-features-mini">
             <li data-i18n-html="hub.card.mkt.li1"><i class="fa-solid fa-check"></i> Copys, guiones y piezas adaptadas a tu marca</li>
-            <li data-i18n-html="hub.card.mkt.li2"><i class="fa-solid fa-check"></i> Supervisión Human-in-the-Loop (HITL) antes de publicar</li>
+            <li data-i18n-html="hub.card.mkt.li2"><i class="fa-solid fa-check"></i> Revisión y visto bueno humano antes de publicar</li>
             <li data-i18n-html="hub.card.mkt.li3"><i class="fa-solid fa-check"></i> Disponible por acceso anticipado guiado</li>
           </ul>
         </div>
@@ -1344,7 +1463,7 @@
           </div>
           <h3>Eva Agent</h3>
           <p class="agent-headline" data-i18n="hub.card.eva.head">Entrenamiento de voz y pronunciación con IA.</p>
-          <p class="agent-desc" data-i18n="hub.card.eva.desc">Acompañante interactivo enfocado en logopedia y juego fonético en navegador para familias y niños, con audio efímero y 0 scopes de Google. En el laboratorio (sin apertura general).</p>
+          <p class="agent-desc" data-i18n="hub.card.eva.desc">Acompañante interactivo enfocado en logopedia y juego fonético en navegador para familias y niños, con audio efímero y sin permisos de Google. En el laboratorio (sin apertura general).</p>
           <ul class="agent-features-mini">
             <li data-i18n-html="hub.card.eva.li1"><i class="fa-solid fa-flask"></i> Reconocimiento fonético en tiempo real en navegador</li>
             <li data-i18n-html="hub.card.eva.li2"><i class="fa-solid fa-flask"></i> Mundos lúdicos con foco en privacidad familiar</li>
@@ -1378,7 +1497,7 @@
           </div>
           <div>
             <strong style="display: block; font-size: 1.5rem; color: #c084fc;">Local-First</strong>
-            <span style="font-size: 0.85rem; color: var(--text-muted);" data-i18n="hub.eco.m3">Eva · 0 Scopes Infantiles</span>
+            <span style="font-size: 0.85rem; color: var(--text-muted);" data-i18n="hub.eco.m3">Eva · Sin acceso Google</span>
           </div>
         </div>
       </div>
@@ -1407,10 +1526,11 @@
         <a href="https://wa.me/34617524809?text=Hola%2C%20quiero%20una%20asesor%C3%ADa%20de%20implementaci%C3%B3n%20IA" data-wa-kind="asesoria" target="_blank" rel="noopener noreferrer" class="btn-hero-whatsapp" data-i18n-html="hub.adv.ctaWa" aria-label="Solicitar asesoría de implementación IA por WhatsApp">
           <i class="fa-brands fa-whatsapp"></i> Pedir diagnóstico por WhatsApp
         </a>
-        <a href="https://t.me/Silvania_Core_Agent_Bot" target="_blank" rel="noopener noreferrer" class="btn-hero-secondary" data-i18n-html="hub.adv.ctaTg" style="padding: 0.9rem 1.6rem;">
+        <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" rel="noopener noreferrer" class="btn-hero-secondary" data-i18n-html="hub.adv.ctaTg" style="padding: 0.9rem 1.6rem;">
           <i class="fa-brands fa-telegram"></i> Probar CoreAgent primero
         </a>
       </div>
+      <p data-i18n-html="hub.adv.privacy" style="margin-top: 1rem; margin-bottom: 0; font-size: 0.8rem; color: var(--text-muted);">Al abrir el chat o solicitar diagnóstico tratamos tu consulta solo para atenderte. Ver <a href="/privacy" style="color: #7dd3fc; text-decoration: underline;">Política de Privacidad</a>.</p>
     </div>
   </section>
 

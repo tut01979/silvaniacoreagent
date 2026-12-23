@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Política de Privacidad | Silvania.ai</title>
-  <meta name="description" content="Política de Privacidad oficial de Silvania.ai, Silvania CoreAgent y Eva Agent. Información transparente sobre tratamiento de datos y permisos OAuth de Google.">
+  <meta name="description" content="Política de Privacidad oficial de Silvania.ai y Silvania CoreAgent. Información transparente sobre datos tratados en demos simuladas, widget web, bot de Telegram y Google Workspace.">
   
   <!-- Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -33,14 +33,15 @@
     }
 
     body {
+      background: radial-gradient(circle at 80% 10%, rgba(168, 85, 247, 0.08), transparent 40%),
+                  radial-gradient(circle at 20% 80%, rgba(56, 189, 248, 0.08), transparent 40%),
+                  var(--bg-dark);
       background-color: var(--bg-dark);
       color: var(--text-main);
       font-family: var(--font-body);
       line-height: 1.7;
       min-height: 100vh;
       overflow-x: hidden;
-      background: radial-gradient(circle at 80% 10%, rgba(168, 85, 247, 0.08), transparent 40%),
-                  radial-gradient(circle at 20% 80%, rgba(56, 189, 248, 0.08), transparent 40%);
     }
 
     /* Header */
@@ -277,11 +278,19 @@
     }
 
     @media (max-width: 768px) {
+      header { padding: 0.85rem 1rem; }
+      .header-container { flex-wrap: wrap; gap: 0.65rem; }
+      .legal-container { margin: 2rem auto 4rem; padding: 0 1rem; }
       .legal-card {
-        padding: 2.2rem 1.6rem;
+        padding: 1.85rem 1.25rem;
+        border-radius: 20px;
       }
-      h1 { font-size: 2rem; }
-      .nav-links { display: none; }
+      h1 { font-size: 1.85rem; }
+      .nav-links {
+        gap: 0.9rem;
+        flex-wrap: wrap;
+      }
+      .nav-links a { font-size: 0.82rem; }
     }
   </style>
 </head>
@@ -296,7 +305,7 @@
       <nav class="nav-links">
         <a href="/"><i class="fa-solid fa-house"></i> Hub</a>
         <a href="/coreagent">CoreAgent</a>
-        <a href="/eva-landing">Eva Logopedia</a>
+        <a href="/demos">Demos</a>
         <a href="/terms">Términos de Servicio</a>
       </nav>
     </div>
@@ -306,187 +315,142 @@
   <div class="legal-container">
     <div class="legal-card">
       <div class="badge-meta">
-        <i class="fa-solid fa-shield-halved"></i> Transparencia y Seguridad Oficial
+        <i class="fa-solid fa-shield-halved"></i> Transparencia y Seguridad
       </div>
       <h1>Política de Privacidad</h1>
       <div class="last-updated">
-        Última actualización: <strong>23 de octubre de 2026</strong> · Vigente para el ecosistema Silvania.ai
+        Última actualización: <strong>23 de diciembre de 2026</strong> · Aplicable al ecosistema Silvania.ai (fase de validación)
       </div>
 
       <p>
-        En <strong>Silvania.ai</strong> la protección de tu información personal y el control soberano sobre tus datos constituyen nuestro principio de diseño fundamental. Esta Política de Privacidad explica de forma clara, detallada y honesta cómo tratamos tus datos al interactuar con nuestro ecosistema de aplicaciones, qué permisos solicitamos y cuáles son tus derechos.
+        En <strong>Silvania.ai</strong> la protección de tu información personal y el control sobre tus datos son un principio de diseño. Esta política explica de forma honesta qué datos se tratan según lo que realmente ejecuta nuestra plataforma hoy en cada canal: web pública, demos simuladas, asistente web, bot en Telegram y herramientas de Google Workspace.
       </p>
 
       <!-- 1. Responsable -->
       <h2><i class="fa-solid fa-user-shield" style="color: var(--primary);"></i> 1. Responsable del Tratamiento</h2>
       <p>
-        El responsable del tratamiento de los datos recogidos en esta plataforma es Eduardo Quintero Martínez, titular de la iniciativa <strong>Silvania AI</strong>.
+        El proyecto <strong>Silvania AI</strong> está gestionado en fase de validación por Eduardo Quintero Martínez.
       </p>
       <ul>
         <li><strong>Sitio web principal:</strong> <a href="https://silvania.ai">https://silvania.ai</a></li>
         <li><strong>Correo electrónico de contacto y privacidad:</strong> <a href="mailto:soporte@silvania.ai">soporte@silvania.ai</a> / <a href="mailto:eduardoqm573@gmail.com">eduardoqm573@gmail.com</a></li>
       </ul>
 
-      <!-- 2. Ámbito -->
-      <h2><i class="fa-solid fa-layer-group" style="color: var(--secondary);"></i> 2. Ámbito de Aplicación</h2>
-      <p>Esta política cubre la totalidad de los productos y servicios bajo el dominio <strong>silvania.ai</strong>:</p>
+      <!-- 2. Ámbito y estado real -->
+      <h2><i class="fa-solid fa-layer-group" style="color: var(--secondary);"></i> 2. Ámbito y Estado Real de los Productos</h2>
       <ul>
-        <li><strong>Silvania CoreAgent:</strong> Asistente de productividad ejecutiva interactivo vía Telegram y conectado con herramientas autorizadas de Google Workspace.</li>
-        <li><strong>Eva:</strong> Aplicación web de estimulación vocal, práctica de dicción y apoyo en logopedia lúdica disponible en <code>https://silvania.ai/eva</code>.</li>
-        <li><strong>Sitio Web y Hub Silvania.ai:</strong> Portal principal, páginas informativas y landings oficiales.</li>
+        <li><strong>Silvania CoreAgent:</strong> Asistente operativo en Telegram (y canales empresariales conectados en planes habilitados) integrado con Google Workspace bajo autorización OAuth 2.0.</li>
+        <li><strong>Personalización en Drive (<code>silvania/</code>):</strong> El titular enseña su negocio hablando con su agente; esas instrucciones y ajustes se guardan en la carpeta <code>silvania/</code> de su Google Drive y en caché operativa del servidor para cargar sus reglas y herramientas permitidas al conectar.</li>
+        <li><strong>Demos Interactivas Web (`/demos` y `/demo/*`):</strong> Escaparate público <strong>100 % simulado</strong>. Usa horarios ficticios de ejemplo y no agenda citas reales ni escribe datos personales en Google Calendar, Google Sheets, CRM, Gmail ni Telegram.</li>
+        <li><strong>Asistente Web en silvania.ai y Widgets Autorizados:</strong> El chat flotante de <code>silvania.ai</code> atiende consultas y puede agendar citas reales para hablar con el equipo; si un negocio autorizado inserta el widget en su web, trata citas bajo la cuenta de ese negocio.</li>
+        <li><strong>Silvania Marketing Studio:</strong> Disponible únicamente por <strong>acceso anticipado guiado</strong> y siempre sujeto a revisión humana previa antes de publicar.</li>
+        <li><strong>Eva Agent (<a href="/#eva">/#eva</a>):</strong> Actualmente <strong>en fase de laboratorio y pruebas internas</strong>, sin apertura general ni acceso público comercial.</li>
       </ul>
 
-      <!-- 3. CoreAgent - Datos Tratados -->
-      <h2><i class="fa-brands fa-telegram" style="color: #229ed9;"></i> 3. Silvania CoreAgent — Datos que Tratamos</h2>
-      <p>Para proporcionar asistencia a través de Telegram, tratamos los siguientes datos:</p>
+      <!-- 3. Demos Simuladas vs Widget Oficial -->
+      <h2><i class="fa-solid fa-flask" style="color: #38bdf8;"></i> 3. Diferencia Entre Demos Simuladas y Uso Real en Web</h2>
+      <h3>A. En las Demos Simuladas (`/demo/reformas`, `/demo/taller`, `/demo/clinica-dental`, `/demo/estetica`)</h3>
       <ul>
-        <li><strong>Identificadores de Telegram:</strong> Telegram User ID numérico, nombre visible y nombre de usuario (@username) proporcionados cuando inicias una conversación con el bot oficial.</li>
-        <li><strong>Mensajes e instrucciones:</strong> El texto o comandos de voz que envías al bot para ejecutar las solicitudes de calendario, hojas de cálculo o correos.</li>
-        <li><strong>Credenciales OAuth de Google (Tokens):</strong> Tokens de acceso y actualización generados cuando el usuario autoriza la vinculación a través de la pantalla oficial de consentimiento de Google. Se almacenan de forma segura y cifrada.</li>
-        <li><strong>Datos de Google bajo demanda:</strong> Silvania CoreAgent interactúa con tus servicios de Google <strong>única y exclusivamente bajo tu instrucción explícita</strong>.</li>
+        <li><strong>Sin escrituras externas:</strong> Al elegir un horario o enviar el formulario de prueba, no se crean eventos en Google Calendar, no se envían invitaciones por email, no se anotan filas en hojas de cálculo ni se disparan alertas de citas.</li>
+        <li><strong>Procesamiento en sesión:</strong> El texto introducido en el chat de demostración (y tu audio si usas el micrófono) se procesa puntualmente para generar la respuesta simulada y la voz sintética de prueba.</li>
+        <li><strong>Métricas técnicas anonimizadas:</strong> Se registran eventos técnicos agregados (como apertura del widget, demo visitada o longitud de mensaje) asociados a un identificador de sesión aleatorio o hash unidireccional en servidor, <strong>sin almacenar tu nombre, correo, teléfono ni el texto o transcripción de tus mensajes</strong> en las analíticas.</li>
       </ul>
 
-      <!-- 4. CoreAgent - Permisos de Google -->
-      <h2><i class="fa-brands fa-google" style="color: #ea4335;"></i> 4. Permisos de Google OAuth en Producción (Versión Pública)</h2>
+      <h3>B. En el Widget Web Oficial (`silvania.ai`) y Widgets Autorizados de Negocios</h3>
+      <ul>
+        <li><strong>Consulta de disponibilidad:</strong> Al abrir o preguntar horarios, el servidor consulta la agenda autorizada del titular sin mostrar títulos ni detalles privados de eventos ya existentes.</li>
+        <li><strong>Confirmación de cita:</strong> Si rellenas voluntariamente tu nombre, correo y observaciones para reservar una cita real, esos datos se usan exclusivamente para crear la cita en Google Calendar (junto con el enlace de Google Meet e invitación de calendario), registrar tu solicitud en la hoja de seguimiento del titular y enviarle un aviso operativo por Telegram.</li>
+      </ul>
+
+      <h3>C. Audio y Voz en Web (Micrófono y Respuesta de Voz)</h3>
+      <ul>
+        <li><strong>Transcripción puntual:</strong> Si el navegador usa la subida de audio para transcripción (<code>/api/widget/stt</code>), el archivo de audio temporal se envía al proveedor de transcripción (Groq Whisper) y se borra del disco del servidor justo al terminar la transcripción.</li>
+        <li><strong>Voz sintética de respuesta:</strong> Los audios de respuesta generados para reproducir en el navegador (Edge-TTS o proveedor configurado) se almacenan brevemente en carpeta temporal del servidor y se purgan periódicamente (aproximadamente cada 45 minutos).</li>
+      </ul>
+
+      <!-- 4. CoreAgent - Datos Tratados -->
+      <h2><i class="fa-brands fa-telegram" style="color: #229ed9;"></i> 4. Silvania CoreAgent en Telegram y Canales Conectados</h2>
+      <ul>
+        <li><strong>Identificadores y mensajes:</strong> Tratamos tu identificador de usuario de Telegram y las instrucciones de texto, voz, documentos o imágenes que envíes para ejecutar las tareas solicitadas.</li>
+        <li><strong>Canales adicionales habilitados:</strong> Si vinculas un número de WhatsApp o cuenta de LinkedIn mediante Unipile en niveles habilitados, tratamos los mensajes entrantes de leads y tu chat autorizado de dueño para atender consultas o registrar citas conforme a las reglas que tú hayas configurado en <code>silvania/</code>.</li>
+        <li><strong>Tokens OAuth de Google:</strong> Cuando vinculas tu cuenta mediante <code>/auth</code>, guardamos tus credenciales OAuth asociadas a tu usuario para operar únicamente bajo tus órdenes.</li>
+      </ul>
+
+      <!-- 5. Permisos de Google -->
+      <h2><i class="fa-brands fa-google" style="color: #ea4335;"></i> 5. Permisos de Google OAuth en Producción (Versión Pública)</h2>
       <p>
-        En estricto cumplimiento con el principio de minimización de datos de Google, la versión pública y verificada de Silvania CoreAgent solicita <strong>únicamente</strong> los siguientes alcances (scopes) acotados:
+        En cumplimiento del principio de minimización de datos de Google, la versión pública verificada de Silvania CoreAgent solicita <strong>únicamente</strong> permisos acotados de Google Workspace:
       </p>
       <ul>
-        <li><code>.../auth/calendar.events</code>: Permite consultar tus próximos eventos y agendar nuevas citas en tu Google Calendar cuando lo solicitas en el chat.</li>
-        <li><code>.../auth/spreadsheets</code>: Permite crear y actualizar hojas de cálculo específicas (por ejemplo, registros de gastos, plantillas o emisión de facturas solicitadas).</li>
-        <li><code>.../auth/drive.file</code>: Permite ver, crear y modificar <strong>únicamente</strong> los archivos específicos que la aplicación genera o que tú decides subir y compartir con ella (no tiene acceso al resto de tus archivos preexistentes).</li>
-        <li><code>.../auth/gmail.send</code>: Permite redactar y enviar un correo electrónico en tu nombre <strong>únicamente cuando nos lo pides de forma expresa</strong>.</li>
-        <li><code>openid</code>, <code>.../auth/userinfo.email</code>, <code>.../auth/userinfo.profile</code>: Identificación básica de tu cuenta para asociar los tokens al usuario correcto.</li>
+        <li><code>calendar.events</code>: Consultar huecos y crear eventos en Google Calendar cuando lo solicitas.</li>
+        <li><code>spreadsheets</code>: Crear y actualizar hojas de cálculo concretas solicitadas (por ejemplo, presupuestos, gastos o seguimiento de leads).</li>
+        <li><code>drive.file</code>: Ver, crear y modificar <strong>únicamente</strong> los archivos que genera la app o que compartes expresamente con ella (incluida tu carpeta de configuración <code>silvania/</code>), sin acceso al resto de tu Google Drive.</li>
+        <li><code>gmail.send</code>: Enviar correos desde tu Gmail <strong>únicamente tras tu confirmación explícita</strong>, sin leer tu bandeja de entrada.</li>
+        <li><strong>Identificación básica (OpenID, nombre y correo):</strong> Asociar de forma segura los permisos autorizados a tu usuario.</li>
       </ul>
 
       <div class="callout-box callout-highlight">
         <i class="fa-solid fa-circle-check"></i>
         <div>
           <strong>Declaración Explícita de Producción:</strong><br>
-          En la versión pública, Silvania CoreAgent <strong>no solicita acceso de lectura completa a Gmail ni a todo tu Google Drive</strong>. No leemos tus correos entrantes, no indexamos tu bandeja de entrada ni exploramos tus carpetas privadas no vinculadas.
+          En la versión pública, Silvania CoreAgent <strong>no solicita permiso de lectura de correos ni acceso completo a todo tu Google Drive</strong>. No leemos tu bandeja de entrada ni indexamos tus archivos personales no vinculados.
         </div>
       </div>
 
       <p style="font-size: 0.88rem; color: var(--text-muted);">
-        <em>Nota técnica: Cuentas de prueba internas autorizadas pueden disponer de un entorno de desarrollo para pruebas técnicas; dicho uso interno está estrictamente restringido y no forma parte del producto público verificado.</em>
+        <em>Nota técnica: Las cuentas internas de desarrollo o pruebas autorizadas del estudio pueden utilizar permisos ampliados de prueba o publicación multimedia (como YouTube Studio bajo autorización expresa del titular); dichas configuraciones están restringidas al entorno interno autorizado.</em>
       </p>
 
-      <!-- 5. Finalidad y Uso Limitado -->
-      <h2><i class="fa-solid fa-bullseye" style="color: var(--accent);"></i> 5. Finalidad y Cumplimiento de Uso Limitado</h2>
+      <!-- 6. Finalidad y Destinatarios -->
+      <h2><i class="fa-solid fa-share-nodes" style="color: var(--secondary);"></i> 6. Finalidad, Uso Limitado y Destinatarios Técnicos</h2>
       <p>
-        El tratamiento de la información obtenida a través de las APIs de Google se destina exclusivamente a ejecutar las acciones de productividad solicitadas por el usuario.
+        El uso de datos personales y de la información obtenida mediante las APIs de Google se limita estrictamente a prestar la asistencia solicitada por el usuario y se adhiere a la <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener noreferrer">Google API Services User Data Policy</a>, incluidos los requisitos de Uso Limitado (<em>Limited Use</em>).
       </p>
       <ul>
-        <li><strong>No vendemos datos:</strong> Tus datos personales y de Google jamás se venden, ceden ni monetizan a terceros.</li>
-        <li><strong>Sin publicidad:</strong> No usamos información de Google Workspace para publicidad dirigida, retargeting ni creación de perfiles comerciales.</li>
-        <li><strong>Sin entrenamiento de modelos de IA con tus datos privados:</strong> Los datos obtenidos mediante las API de Google no se transfieren a proveedores externos para el entrenamiento de modelos de inteligencia artificial fundacionales de terceros.</li>
-        <li><strong>Cumplimiento con Google API Services User Data Policy:</strong> El uso y transferencia por parte de Silvania AI de la información recibida a través de las APIs de Google se adhiere a la <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank">Google API Services User Data Policy</a>, incluidos los requisitos de Uso Limitado (Limited Use).</li>
-      </ul>
-
-      <!-- 6. Compartición, Transferencia y Divulgación de Datos de Google -->
-      <h2><i class="fa-solid fa-share-nodes" style="color: var(--secondary);"></i> 6. Compartición, Transferencia y Divulgación de Datos de Google</h2>
-      <p>
-        Para dar cumplimiento riguroso a los requerimientos de verificación de Google OAuth (proyecto <code>silvania-coreagent-prod</code> / <code>760882162591</code>) y de conformidad con el RGPD, a continuación se especifica detalladamente con quién se comparten, transfieren o divulgan los datos de usuario de Google:
-      </p>
-
-      <h3>A. Ámbito y acceso condicionado a solicitud del usuario</h3>
-      <p>
-        Silvania CoreAgent accede a datos de Google (Calendar con alcance <code>calendar.events</code>, Sheets con <code>spreadsheets</code>, Drive con <code>drive.file</code>, y Gmail con <code>gmail.send</code>) <strong>única y exclusivamente tras la autorización OAuth del usuario</strong> y para ejecutar de forma reactiva las acciones concretas que el usuario solicita en el chat de Telegram. En ningún momento Silvania CoreAgent accede de manera autónoma, masiva o desvinculada de una orden expresa del usuario a dichos datos.
-      </p>
-
-      <h3>B. Destinatarios: Con quién se tratan o pueden tratarse los datos</h3>
-      <p>
-        Los datos de usuario obtenidos a través de las APIs de Google Workspace únicamente son tratados por o pueden comunicarse a las siguientes categorías de destinatarios:
-      </p>
-      <ul>
-        <li>
-          <strong>Google LLC (APIs oficiales de Workspace):</strong> La comunicación se realiza de forma directa y cifrada entre los servidores de Silvania CoreAgent y los endpoints oficiales de Google a través de OAuth 2.0 y HTTPS/TLS. El tratamiento por parte de Google se rige por sus políticas oficiales y por la <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank">Google API Services User Data Policy</a>, incluidos los estándares de Uso Limitado (<em>Limited Use</em>).
-        </li>
-        <li>
-          <strong>Proveedores técnicos de hosting e infraestructura (Encargados del Tratamiento):</strong> La aplicación, su backend y bases de datos se alojan en plataformas en la nube indispensables para la prestación técnica del servicio (como el proveedor de hosting donde se ejecuta silvania.ai —Railway— y los servicios de base de datos segura para almacenamiento de credenciales y tokens cifrados —Firebase / Google Cloud Firestore—). Estos proveedores actúan <strong>únicamente en calidad de encargados del tratamiento</strong> conforme al RGPD, con la sola finalidad de posibilitar la ejecución del software, sin facultad para utilizar dichos datos para fines propios ni para el entrenamiento de sistemas o modelos de inteligencia artificial.
-        </li>
-        <li>
-          <strong>Proveedores de modelos de lenguaje (LLMs):</strong> Para interpretar las peticiones del usuario y estructurar respuestas ejecutivas, el agente puede enviar al proveedor del modelo de lenguaje (como OpenAI o Groq) el texto puntual de la interacción en Telegram estrictamente indispensable para contestar la solicitud. <strong>En ningún caso se envía de forma masiva, automática ni sistemática el contenido completo de buzones de Gmail, carpetas de Google Drive, calendarios o tablas de Sheets</strong>. Además, los términos de servicio para API con dichos proveedores prohíben explícitamente el uso de las entradas de API para el entrenamiento de modelos de IA propios o de terceros.
-        </li>
-        <li>
-          <strong>Autoridades judiciales y legales:</strong> Silvania AI solo divulgará información a autoridades públicas competentes en caso de existir un mandato judicial formal, requerimiento imperativo o una obligación legal estrictamente aplicable.
-        </li>
+        <li><strong>Google LLC (APIs de Workspace):</strong> Comunicación directa por OAuth 2.0 y HTTPS/TLS para ejecutar tus órdenes en Calendar, Sheets, Drive y envío de Gmail.</li>
+        <li><strong>Proveedores de infraestructura y bases de datos:</strong> Alojamiento del backend en <strong>Railway</strong> (base de datos SQLite en servidor y caché operativa) y, cuando está habilitado en el entorno, sincronización en <strong>Google Cloud Firestore</strong> para cuentas, tokens, suscripciones e historial conversacional. Actúan únicamente como encargados del tratamiento.</li>
+        <li><strong>Proveedores de modelos de lenguaje y voz (LLM / STT / TTS):</strong> Para interpretar mensajes y generar respuestas o voz sintética se utilizan servicios como <strong>OpenRouter</strong> y <strong>Groq</strong> (incluyendo Whisper para audio), así como <strong>Edge-TTS</strong> (y opcionalmente ElevenLabs o Amazon Polly según configuración). Solo enviamos el contexto puntual necesario para responder; nunca volcamos masivamente tu Drive o Gmail ni autorizamos entrenar modelos de terceros con datos de Google Workspace.</li>
+        <li><strong>Integración de mensajería (Unipile):</strong> Utilizada únicamente si el usuario habilita voluntariamente la conexión con WhatsApp o LinkedIn empresarial.</li>
+        <li><strong>Autoridades públicas:</strong> Solo ante obligación legal o mandato judicial vinculante.</li>
       </ul>
 
       <div class="callout-box callout-info">
         <i class="fa-solid fa-hand-holding-hand"></i>
         <div>
-          <strong>Compromisos y Prohibiciones Absolutas sobre Datos de Google:</strong>
+          <strong>Compromisos de No Comercialización:</strong>
           <ul style="margin-top: 0.5rem; margin-bottom: 0;">
-            <li><strong>NO venta:</strong> No vendemos, no alquilamos ni comercializamos datos de usuarios de Google a ningún tercero bajo ninguna circunstancia.</li>
-            <li><strong>NO publicidad:</strong> No utilizamos ni transferimos datos de Google para publicidad dirigida, remarketing ni elaboración de perfiles comerciales.</li>
-            <li><strong>NO entrenamiento de IA con contenido privado:</strong> No utilizamos ni cedemos el contenido de correos, archivos, eventos de calendario ni hojas de cálculo del usuario para entrenar modelos de inteligencia artificial propios ni de terceros.</li>
-            <li><strong>NO cesión a terceros comerciales:</strong> No existe cesión, venta ni transferencia a intermediarios de datos (<em>data brokers</em>), redes publicitarias ni empresas de analítica comercial basada en datos de Google.</li>
+            <li><strong>No vendemos datos</strong> ni los cedemos a intermediarios comerciales.</li>
+            <li><strong>Sin publicidad:</strong> No usamos datos de consultas ni de Google Workspace para segmentación publicitaria ni elaboración de perfiles comerciales.</li>
           </ul>
         </div>
       </div>
 
-      <h3>C. Transferencias Internacionales de Datos</h3>
+      <h3>Transferencias Internacionales</h3>
       <p>
-        Si alguno de los encargados técnicos de infraestructura o proveedores de servicios descritos trata datos fuera del Espacio Económico Europeo (EEE), dichas transferencias se efectúan al amparo de las garantías adecuadas exigidas por el RGPD, tales como Decisiones de Adecuación de la Comisión Europea (incluido el marco <em>Data Privacy Framework</em> UE-EE.UU.) o mediante la suscripción de Cláusulas Contractuales Tipo (SCC), asegurando un nivel de protección equivalente y riguroso.
+        Cuando alguno de los proveedores técnicos descritos opere desde servidores situados fuera del Espacio Económico Europeo (EEE), el tratamiento se realiza bajo las garantías aplicables conforme al RGPD (como Decisiones de Adecuación o Cláusulas Contractuales Tipo aplicables al proveedor).
       </p>
 
-      <h3>D. Revocación en cualquier momento</h3>
-      <p>
-        El usuario puede revocar y anular los permisos concedidos a Silvania CoreAgent en cualquier momento desde la configuración de seguridad de su cuenta de Google en <a href="https://myaccount.google.com/permissions" target="_blank">https://myaccount.google.com/permissions</a>. Al revocar el acceso, los tokens quedan inmediatamente invalidados y la aplicación pierde al instante la capacidad técnica de acceder o interactuar con los servicios de Google del usuario.
-      </p>
-
-      <!-- 7. Conservación y Revocación -->
-      <h2><i class="fa-solid fa-clock-rotate-left" style="color: #f59e0b;"></i> 7. Conservación de Datos y Derecho de Revocación</h2>
-      <p>
-        Los tokens OAuth se conservan cifrados mientras mantengas vinculada tu cuenta para permitir la continuidad del servicio en Telegram.
-      </p>
+      <!-- 7. Conservación y Derechos -->
+      <h2><i class="fa-solid fa-clock-rotate-left" style="color: #f59e0b;"></i> 7. Conservación, Revocación y Derechos</h2>
       <ul>
-        <li><strong>Revocación directa desde Google:</strong> Puedes desconectar Silvania CoreAgent en cualquier momento y de forma inmediata desde la configuración de seguridad de tu cuenta Google en <a href="https://myaccount.google.com/permissions" target="_blank">https://myaccount.google.com/permissions</a>. Al revocar el permiso, la aplicación pierde al instante la capacidad de comunicarse con tus servicios de Google.</li>
-        <li><strong>Comando de borrado:</strong> Puedes escribir el comando <code>/clear</code> en el chat de Telegram para restablecer la memoria operativa del bot.</li>
+        <li><strong>Tokens OAuth de Google:</strong> Se conservan mientras mantengas vinculada tu cuenta. Puedes revocar el acceso al instante desde <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">https://myaccount.google.com/permissions</a> o desvinculando desde el bot.</li>
+        <li><strong>Historial conversacional y configuración:</strong> El historial operativo en base de datos se conserva para mantener la continuidad de tu asistente hasta que ejecutes <code>/clear</code> en Telegram o solicites la supresión; los archivos creados en tu carpeta <code>silvania/</code> de Google Drive permanecen bajo tu control directo en tu cuenta de Google.</li>
+        <li><strong>Audios temporales en web y analíticas:</strong> Los audios subidos para transcripción se borran al terminar de transcribirlos; los audios generados para respuesta web se purgan periódicamente (~45 minutos); las métricas técnicas agregadas no contienen nombre, correo ni texto conversacional.</li>
+        <li><strong>Citas reales en widgets:</strong> Cuando confirmas una cita real en el widget de <code>silvania.ai</code> o de un negocio autorizado, los datos de reserva permanecen en el calendario y hoja del titular para gestionar la cita hasta su cancelación o solicitud de borrado.</li>
+        <li><strong>Ejercicio de derechos:</strong> Puedes solicitar acceso, rectificación, supresión, limitación u oposición escribiendo a <a href="mailto:soporte@silvania.ai">soporte@silvania.ai</a> o <a href="mailto:eduardoqm573@gmail.com">eduardoqm573@gmail.com</a>.</li>
       </ul>
 
-      <!-- 8. Eva - Privacidad Infantil y de Voz -->
-      <h2><i class="fa-solid fa-face-smile" style="color: #c084fc;"></i> 8. Eva — Privacidad Infantil, Audio y Estimulación Vocal</h2>
+      <!-- 8. Eva en laboratorio -->
+      <h2><i class="fa-solid fa-flask" style="color: #c084fc;"></i> 8. Eva Agent — Estado en Laboratorio</h2>
       <p>
-        La aplicación <strong>Eva</strong> (disponible en <code>https://silvania.ai/eva</code>) está concebida bajo las directrices más rigurosas de privacidad familiar e infantil:
+        El proyecto <strong>Eva</strong> (<a href="/#eva">/#eva</a>) permanece actualmente en fase de pruebas internas en laboratorio y no se encuentra abierto al público general. En su entorno de pruebas, la captura vocal en navegador está diseñada para operar con audio efímero y sin vinculación de cuentas de Google de menores ni apertura comercial activa. No constituye un producto sanitario ni sustituye el diagnóstico o tratamiento de profesionales sanitarios.
       </p>
-      <ul>
-        <li><strong>Ejecución en el navegador del usuario:</strong> El procesamiento del habla, visualización de ondas sonoras y seguimiento labial con MediaPipe FaceMesh se ejecutan localmente en el navegador mediante las APIs web del dispositivo.</li>
-        <li><strong>Audio 100% Efímero:</strong> Las muestras de voz captadas por el micrófono no se almacenan permanentemente en nuestros servidores ni se guardan archivos de audio de menores. El análisis fonético se realiza en memoria y se descarta tras procesar la frase.</li>
-        <li><strong>Cámara opcional y local:</strong> El uso de la cámara web para analizar la gesticulación de los labios es estrictamente voluntario y opera en tiempo real en tu propio equipo sin transmitir vídeo grabado a ningún servidor.</li>
-        <li><strong>Sin cuentas de Google de menores:</strong> Eva no requiere vincular cuentas de Google, ni correos electrónicos ni información bancaria del menor para su uso.</li>
-        <li><strong>Progreso guardado localmente:</strong> Las estrellas conseguidas y los niveles desbloqueados se almacenan preferentemente en la memoria local de tu navegador (<code>localStorage</code>).</li>
-      </ul>
 
-      <div class="callout-box callout-warning">
-        <i class="fa-solid fa-triangle-exclamation"></i>
-        <div>
-          <strong>Aviso de Salud Importante (Disclaimer):</strong><br>
-          Eva es una herramienta tecnológica de estimulación del habla, entrenamiento de dicción y refuerzo lúdico. <strong>No constituye un dispositivo médico ni sustituye el diagnóstico, evaluación, intervención o tratamiento realizado por un logopeda colegiado o profesional sanitario.</strong>
-        </div>
-      </div>
-
-      <!-- 9. Infraestructura y Seguridad -->
-      <h2><i class="fa-solid fa-server" style="color: var(--secondary);"></i> 9. Infraestructura y Medidas Técnicas</h2>
+      <!-- 9. Contacto -->
+      <h2><i class="fa-solid fa-envelope" style="color: var(--primary);"></i> 9. Contacto</h2>
       <p>
-        Implementamos medidas técnicas y organizativas para salvaguardar la confidencialidad e integridad de la información:
-      </p>
-      <ul>
-        <li><strong>Alojamiento seguro:</strong> Infraestructura en servidores protegidos en la nube (Railway) y bases de datos aisladas (Firebase/Firestore) con reglas estrictas de acceso.</li>
-        <li><strong>Cifrado en tránsito:</strong> Todas las comunicaciones se realizan bajo protocolo HTTPS / TLS de alta seguridad.</li>
-        <li><strong>Límites de tasa (Rate Limiting):</strong> Protección perimetral contra ataques de fuerza bruta y abusos de API.</li>
-      </ul>
-
-      <!-- 10. Contacto -->
-      <h2><i class="fa-solid fa-envelope" style="color: var(--primary);"></i> 10. Contacto y Ejercicio de Derechos</h2>
-      <p>
-        Puedes ejercer tus derechos de acceso, rectificación, supresión, limitación y oposición, o remitir cualquier duda sobre este documento escribiendo a:
-      </p>
-      <p>
-        <strong>Email:</strong> <a href="mailto:soporte@silvania.ai">soporte@silvania.ai</a> o <a href="mailto:eduardoqm573@gmail.com">eduardoqm573@gmail.com</a><br>
-        <strong>Responsable:</strong> Eduardo Quintero Martínez · Silvania AI<br>
-        <strong>Ubicación:</strong> España (Unión Europea)
+        <strong>Email de privacidad y soporte:</strong> <a href="mailto:soporte@silvania.ai">soporte@silvania.ai</a> / <a href="mailto:eduardoqm573@gmail.com">eduardoqm573@gmail.com</a><br>
+        <strong>Responsable de proyecto en validación:</strong> Eduardo Quintero Martínez · Silvania AI (España, Unión Europea).
       </p>
     </div>
   </div>
@@ -496,11 +460,11 @@
     <div class="footer-links">
       <a href="/">Silvania.ai Hub</a>
       <a href="/coreagent">Silvania CoreAgent</a>
-      <a href="/eva-landing">Eva Logopedia</a>
-      <a href="/eva">Eva App</a>
+      <a href="/demos">Demos Simuladas</a>
+      <a href="/#eva">Eva (En laboratorio)</a>
       <a href="/terms">Términos de Servicio</a>
     </div>
-    <p>&copy; 2026 Silvania.ai. Todos los derechos reservados. Privacidad por diseño y utilidad honesta.</p>
+    <p>&copy; 2026 Silvania.ai. Todos los derechos reservados.</p>
   </footer>
 
 </body>

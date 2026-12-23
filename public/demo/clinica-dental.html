@@ -13,7 +13,7 @@
         <div class="demo-logo">SD</div>
         <div>
           <span class="demo-brand-title">Silvania Dental Studio</span>
-          <span class="demo-brand-sub">Demo Oficial · Odontología y Estética Dental</span>
+          <span class="demo-brand-sub">Demo Simulada · Odontología y Estética Dental</span>
         </div>
       </a>
       <nav class="demo-nav">
@@ -27,39 +27,52 @@
 
   <main id="inicio" class="container">
     <section class="hero">
-      <span class="hero-badge">🦷 Demo Silvania · Clínicas Dentales</span>
-      <h1>No pierdas ningún paciente por no atender el WhatsApp en consulta</h1>
-      <p class="lead">Atención inmediata con voz natural para primeras visitas, control de agenda sin huecos pisados en Google Calendar y presupuestos odontológicos por pieza exentos de IVA (Art. 20 LIVA).</p>
+      <span class="hero-badge">🧪 Demo Simulada · Clínicas Dentales</span>
+      <h1>No pierdas ningún paciente por no poder atender mensajes en consulta</h1>
+      <p class="lead">Así responde Silvania cuando le enseñas tus tratamientos, horarios y tono: orienta sin diagnosticar, recoge el motivo y simula la valoración sin crear citas ni datos reales.</p>
       <div class="hero-actions">
-        <a href="#reservar" class="btn btn-primary">📅 Pedir Primera Valoración</a>
-        <button type="button" class="btn btn-outline" data-open-silvania-widget>🎙️ Hablar con Coordinación IA</button>
+        <a href="#reservar" class="btn btn-primary">🧪 Probar Reserva Simulada</a>
+        <button type="button" class="btn btn-outline" data-open-silvania-widget>🎙️ Hablar con Coordinación Demo</button>
+      </div>
+    </section>
+
+    <section class="sv-30s-strip" aria-label="Cómo aprende tu agente en Silvania">
+      <div class="sv-30s-head">
+        <strong>Cómo aprende este agente para tu clínica en 30 s</strong>
+        <span>Sin diagnósticos · Entorno simulado</span>
+      </div>
+      <div class="sv-30s-grid">
+        <div class="sv-30s-step"><span>1</span><div><strong>Enseñas hablando</strong><p>Le indicas especialidades, horarios, normas de atención y rangos orientativos en chat.</p></div></div>
+        <div class="sv-30s-step"><span>2</span><div><strong>Carpeta <code>silvania/</code></strong><p>Guarda esa configuración en tu Google Drive y carga herramientas permitidas al conectar.</p></div></div>
+        <div class="sv-30s-step"><span>3</span><div><strong>No se inventa tarifas</strong><p>Si no le enseñaste un precio, cualifica al paciente y te pregunta.</p></div></div>
       </div>
     </section>
 
     <section id="servicios" class="section">
       <h2>Áreas de atención odontológica</h2>
-      <p class="sec-sub">El asistente orienta al paciente sin dar diagnósticos médicos y agenda su valoración presencial.</p>
+      <p class="sec-sub">El asistente orienta al paciente sin dar diagnósticos médicos; aquí toda reserva funciona en modo simulación.</p>
       <div class="cards-grid">
-        <div class="card"><div class="card-icon">🦷</div><h3>Implantología y Prótesis</h3><p>Primera valoración personalizada, estudio radiográfico y planificación por fases.</p></div>
+        <div class="card"><div class="card-icon">🦷</div><h3>Implantología y Prótesis</h3><p>Primera valoración personalizada, estudio radiográfico y planificación ordenada por fases.</p></div>
         <div class="card"><div class="card-icon">😁</div><h3>Ortodoncia Invisible y Estética</h3><p>Alineadores transparentes, blanqueamiento clínico e higiene dental ultrasónica.</p></div>
-        <div class="card"><div class="card-icon">🧾</div><h3>Presupuesto por Pieza Dental</h3><p>Generación en segundos desde el móvil con tratamientos, arcada/pieza y exención sanitaria de IVA.</p></div>
+        <div class="card"><div class="card-icon">🧾</div><h3>Presupuesto por Pieza Dental</h3><p>Preparación de presupuestos en hojas de Google por tratamientos, pieza y exención de IVA (Art. 20 LIVA).</p></div>
       </div>
     </section>
 
     <section id="reservar" class="section">
       <div class="booking-panel">
-        <h2>Reserva tu valoración dental online</h2>
-        <p class="sec-sub" style="margin-bottom:0.6rem;">Disponibilidad consultada en tiempo real desde Google Calendar:</p>
+        <h2>Prueba la reserva simulada de valoración dental</h2>
+        <p class="sec-sub" style="margin-bottom:0.6rem;">Horarios ficticios de ejemplo (no se agenda ninguna cita real ni se envían correos):</p>
         <div id="demo-slots-grid" class="slots-grid"></div>
         <form id="demo-booking-form">
           <input type="hidden" id="demo-slot-start" />
           <input type="hidden" id="demo-slot-label" />
           <div class="form-row">
-            <input id="demo-name" class="demo-input" type="text" placeholder="Nombre del paciente" required />
-            <input id="demo-email" class="demo-input" type="email" placeholder="Email para confirmación" required />
-            <input id="demo-notes" class="demo-input" type="text" placeholder="Observaciones: ej. Primera revisión / Ortodoncia" />
+            <input id="demo-name" class="demo-input" type="text" placeholder="Nombre de ejemplo" required />
+            <input id="demo-email" class="demo-input" type="email" placeholder="Email de ejemplo (simulación)" required />
+            <input id="demo-notes" class="demo-input" type="text" placeholder="Ej. Primera revisión" />
           </div>
-          <button id="demo-submit-btn" type="submit" class="btn btn-primary">Confirmar Cita Demo</button>
+          <p class="demo-privacy-note">🧪 <strong>Simulación aislada:</strong> no crea citas ni guarda datos de contacto reales; tu consulta solo se procesa para generar la respuesta de prueba. <a href="/privacy">Política de Privacidad</a></p>
+          <button id="demo-submit-btn" type="submit" class="btn btn-primary">Probar Cita Simulada</button>
         </form>
         <div id="demo-booking-status" class="demo-status"></div>
       </div>
@@ -74,8 +87,8 @@
     </section>
 
     <footer class="demo-footer">
-      <span><strong>Silvania Dental Studio Demo</strong> · Potenciado por Silvania AI</span>
-      <span><a href="/demos">Ver todas las demos</a> · <a href="/privacy">Privacidad</a></span>
+      <span><strong>Silvania Dental Studio Demo</strong> · Simulación interactiva de Silvania AI</span>
+      <span><a href="/demos">Ver todas las demos</a> · <a href="/privacy">Privacidad</a> · <a href="/terms">Términos</a></span>
     </footer>
   </main>
 
@@ -84,14 +97,16 @@
   <script
     src="/widget.js"
     data-agent-id="demo-clinica-dental"
+    data-simulated="true"
     data-voice="Lucia"
     data-title="Asistente Clínica Dental"
     data-brand="Silvania Dental Studio"
-    data-subtitle="🦷 Citas y consultas · Demo"
+    data-subtitle="🧪 Demo simulada · Voz: Lucía"
     data-avatar="🦷"
-    data-welcome="¡Hola! Soy la coordinadora de pacientes de Silvania Dental Studio. ¿Cómo te llamas y qué te ocurre en tu boca o sonrisa?"
-    data-placeholder="Consulta sobre citas o tratamientos..."
-    data-notes-placeholder="Tratamiento o consulta dental"
+    data-welcome="¡Hola! Soy la coordinadora de Silvania Dental Studio en modo demo simulado. ¿Cómo te llamas y en qué podemos orientarte?"
+    data-placeholder="Pregunta sobre citas o consulta..."
+    data-email-placeholder="Email de ejemplo (simulación)"
+    data-notes-placeholder="Motivo o consulta dental"
   ></script>
 </body>
 </html>

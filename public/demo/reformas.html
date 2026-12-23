@@ -13,7 +13,7 @@
         <div class="demo-logo">SR</div>
         <div>
           <span class="demo-brand-title">Silvania Reformas</span>
-          <span class="demo-brand-sub">Demo Oficial · Obras, Baños y Cocinas</span>
+          <span class="demo-brand-sub">Demo Simulada · Obras, Baños y Cocinas</span>
         </div>
       </a>
       <nav class="demo-nav">
@@ -27,39 +27,52 @@
 
   <main id="inicio" class="container">
     <section class="hero">
-      <span class="hero-badge">🏗️ Demo Silvania · Empresas de Reformas</span>
-      <h1>Reformas integrales sin retrasos ni presupuestos opacos</h1>
-      <p class="lead">Atendemos consultas de obra al instante, agendamos tu visita de medición en Google Calendar y preparamos presupuestos claros por capítulos (albañilería, fontanería, electricidad) en minutos.</p>
+      <span class="hero-badge">🧪 Demo Simulada · Empresas de Reformas</span>
+      <h1>Reformas integrales con atención al instante y agenda ordenada</h1>
+      <p class="lead">Así responde Silvania a tus clientes cuando le enseñas tus servicios, horarios y tono: orienta sobre obras, recoge metros y simula la cita sin crear reservas ni registros reales.</p>
       <div class="hero-actions">
-        <a href="#reservar" class="btn btn-primary">📅 Solicitar Visita Técnica</a>
+        <a href="#reservar" class="btn btn-primary">🧪 Probar Reserva Simulada</a>
         <button type="button" class="btn btn-outline" data-open-silvania-widget>🎙️ Hablar con el Asistente de Reformas</button>
+      </div>
+    </section>
+
+    <section class="sv-30s-strip" aria-label="Cómo aprende tu agente en Silvania">
+      <div class="sv-30s-head">
+        <strong>Cómo aprende este agente para tu negocio en 30 s</strong>
+        <span>Tarifas del negocio · Entorno simulado</span>
+      </div>
+      <div class="sv-30s-grid">
+        <div class="sv-30s-step"><span>1</span><div><strong>Enseñas hablando</strong><p>Le cuentas qué reformas haces, tu horario y tus horquillas, sin paneles técnicos.</p></div></div>
+        <div class="sv-30s-step"><span>2</span><div><strong>Carpeta <code>silvania/</code></strong><p>Guarda esa configuración en tu Google Drive y carga herramientas permitidas al conectar.</p></div></div>
+        <div class="sv-30s-step"><span>3</span><div><strong>No se inventa tarifas</strong><p>Si no le enseñaste un precio, cualifica al cliente y te pregunta.</p></div></div>
       </div>
     </section>
 
     <section id="servicios" class="section">
       <h2>Especialidades incluidas en la demo</h2>
-      <p class="sec-sub">Tu cliente elige lo que necesita y el sistema registra su solicitud directamente en tu agenda y Sheets.</p>
+      <p class="sec-sub">En tu cuenta real el cliente solicita obra y tu agente anota los datos en tu agenda y hojas de Google; aquí todo se ejecuta como simulación.</p>
       <div class="cards-grid">
-        <div class="card"><div class="card-icon">🛁</div><h3>Reforma de Baños y Cocinas</h3><p>Desescombro, fontanería, alicatado porcelánico, mobiliario e iluminación LED con plazos cerrados.</p></div>
+        <div class="card"><div class="card-icon">🛁</div><h3>Reforma de Baños y Cocinas</h3><p>Desescombro, fontanería, alicatado porcelánico, mobiliario e iluminación LED con plazos claros.</p></div>
         <div class="card"><div class="card-icon">🏠</div><h3>Reforma Integral de Vivienda</h3><p>Coordinación completa de gremios: pladur, carpintería, climatización y pintura profesional.</p></div>
-        <div class="card"><div class="card-icon">📄</div><h3>Presupuesto por Partidas (IVA 10%)</h3><p>Generación directa en Google Sheets por capítulos, mediciones en m² e hitos de pago transparentes.</p></div>
+        <div class="card"><div class="card-icon">📄</div><h3>Presupuesto por Partidas (IVA 10%)</h3><p>Estructura en Google Sheets por capítulos, mediciones en m² y horquillas enseñadas por el dueño.</p></div>
       </div>
     </section>
 
     <section id="reservar" class="section">
       <div class="booking-panel">
-        <h2>Prueba la reserva directa de visita técnica</h2>
-        <p class="sec-sub" style="margin-bottom:0.6rem;">Huecos libres reales leídos de Google Calendar (sin solapamientos):</p>
+        <h2>Prueba la reserva simulada de visita técnica</h2>
+        <p class="sec-sub" style="margin-bottom:0.6rem;">Horarios ficticios de ejemplo (no se agenda ninguna cita real ni se envían correos):</p>
         <div id="demo-slots-grid" class="slots-grid"></div>
         <form id="demo-booking-form">
           <input type="hidden" id="demo-slot-start" />
           <input type="hidden" id="demo-slot-label" />
           <div class="form-row">
-            <input id="demo-name" class="demo-input" type="text" placeholder="Tu nombre o empresa" required />
-            <input id="demo-email" class="demo-input" type="email" placeholder="Tu email (para confirmación)" required />
-            <input id="demo-notes" class="demo-input" type="text" placeholder="Observaciones: ej. Reforma baño 6 m² / Cocina" />
+            <input id="demo-name" class="demo-input" type="text" placeholder="Nombre de ejemplo" required />
+            <input id="demo-email" class="demo-input" type="email" placeholder="Email de ejemplo (simulación)" required />
+            <input id="demo-notes" class="demo-input" type="text" placeholder="Ej. Baño 6 m² o cocina" />
           </div>
-          <button id="demo-submit-btn" type="submit" class="btn btn-primary">Confirmar Cita Demo</button>
+          <p class="demo-privacy-note">🧪 <strong>Simulación aislada:</strong> no crea citas ni guarda datos de contacto reales; tu consulta solo se procesa para generar la respuesta de prueba. <a href="/privacy">Política de Privacidad</a></p>
+          <button id="demo-submit-btn" type="submit" class="btn btn-primary">Probar Cita Simulada</button>
         </form>
         <div id="demo-booking-status" class="demo-status"></div>
       </div>
@@ -67,15 +80,15 @@
       <div class="silvania-banner">
         <div>
           <strong>¿Tienes una empresa de reformas o interiorismo?</strong>
-          <p style="font-size:0.86rem;color:#94a3b8;">Implementamos esta web con tu marca, tu calendario, presupuestos por capítulos y WhatsApp en días.</p>
+          <p style="font-size:0.86rem;color:#94a3b8;">Implementamos esta web conectada con tu calendario, presupuestos por capítulos y WhatsApp.</p>
         </div>
         <a href="https://t.me/{{BOT_USERNAME}}" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm">Probar en Telegram</a>
       </div>
     </section>
 
     <footer class="demo-footer">
-      <span><strong>Silvania Reformas Demo</strong> · Potenciado por Silvania AI</span>
-      <span><a href="/demos">Ver todas las demos</a> · <a href="/privacy">Privacidad</a></span>
+      <span><strong>Silvania Reformas Demo</strong> · Simulación interactiva de Silvania AI</span>
+      <span><a href="/demos">Ver todas las demos</a> · <a href="/privacy">Privacidad</a> · <a href="/terms">Términos</a></span>
     </footer>
   </main>
 
@@ -84,14 +97,16 @@
   <script
     src="/widget.js"
     data-agent-id="demo-reformas"
+    data-simulated="true"
     data-voice="Lucia"
     data-title="Asistente de Reformas"
     data-brand="Silvania Reformas"
-    data-subtitle="🏗️ Visitas y presupuestos · Demo"
+    data-subtitle="🧪 Demo simulada · Voz: Lucía"
     data-avatar="🏗️"
-    data-welcome="¡Hola! Soy la asistente de Silvania Reformas. ¿Cómo te llamas y qué estancia quieres reformar (cocina, baño, vivienda...), metros aprox. o qué obra necesitas?"
-    data-placeholder="Cuéntanos qué quieres reformar..."
-    data-notes-placeholder="Tipo de reforma y m² aprox."
+    data-welcome="¡Hola! Soy la asistente de Silvania Reformas en modo demo simulado. ¿Cómo te llamas y qué estancia te gustaría reformar?"
+    data-placeholder="Pregunta sobre reformas..."
+    data-email-placeholder="Email de ejemplo (simulación)"
+    data-notes-placeholder="Tipo de reforma y m²"
   ></script>
 </body>
 </html>
