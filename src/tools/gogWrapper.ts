@@ -6,6 +6,7 @@ import { userContextStore } from "../services/context.js";
 import { dbService } from "../database/db.js";
 import { config } from "../config/config.js";
 import { getGoogleCredentials, getGoogleOAuthRedirectUri } from "../services/authHelper.js";
+import { formatSafeErrorForLog, formatSafeOpaqueRef, formatSafeUserAlias } from "../services/security.js";
 
 const execFilePromise = util.promisify(execFile);
 const GOG_PATH = process.platform === "win32" ? "bin\\gog.exe" : "./bin/gog";
@@ -318,7 +319,7 @@ export async function ensureAccountParam(command: string, userId?: number): Prom
       email = tokenObj.email.trim();
     }
   } catch (err: any) {
-    console.warn(`⚠️ [ensureAccountParam] Error consultando token para userId ${uId}:`, err.message);
+    console.warn(`⚠️ [ensureAccountParam] Error consultando token para actor=${formatSafeUserAlias(uId)}:`, formatSafeErrorForLog(err));
   }
 
   // 2. Si no hay email en el token, consultar user_accounts en DB
@@ -329,7 +330,7 @@ export async function ensureAccountParam(command: string, userId?: number): Prom
       dbEmail = foundDbEmail.trim();
     }
   } catch (err: any) {
-    console.warn(`⚠️ [ensureAccountParam] Error consultando email en DB para userId ${uId}:`, err.message);
+    console.warn(`⚠️ [ensureAccountParam] Error consultando email en DB para actor=${formatSafeUserAlias(uId)}:`, formatSafeErrorForLog(err));
   }
 
   if (email && dbEmail && email.toLowerCase() !== dbEmail.toLowerCase()) {
@@ -380,7 +381,7 @@ export async function clearUserGogCredentials(userId: number, email?: string): P
   if (email && typeof email === "string" && email.trim().length > 0) {
     try {
       execFileSync(executable, ["auth", "remove", email.trim(), "--force"], { env: customEnv, stdio: "ignore", shell: false, windowsHide: true });
-      console.log(`🧹 [GOG] gog auth remove ejecutado con éxito para ${email.trim()} (userId=${userId})`);
+      console.log(`🧹 [GOG] gog auth remove ejecutado con éxito (${formatSafeOpaqueRef(email.trim(), "mail")} actor=${formatSafeUserAlias(userId)})`);
     } catch {}
   }
 
@@ -391,7 +392,7 @@ export async function clearUserGogCredentials(userId: number, email?: string): P
       const keyringDir = path.join(gogcliDir, "keyring");
       if (fs.existsSync(keyringDir)) {
         fs.rmSync(keyringDir, { recursive: true, force: true });
-        console.log(`🧹 [GOG] Keyring de gogcli purgado para userId ${userId}`);
+        console.log(`🧹 [GOG] Keyring de gogcli purgado para actor=${formatSafeUserAlias(userId)}`);
       }
       const credsFiles = ["credentials.json", "credentials-prod.json", "credentials-beta.json"];
       for (const cf of credsFiles) {
@@ -412,7 +413,7 @@ export async function clearUserGogCredentials(userId: number, email?: string): P
       }
     }
   } catch (err: any) {
-    console.warn(`⚠️ Aviso al limpiar directorio gogcli de usuario ${userId}:`, err.message);
+    console.warn(`⚠️ Aviso al limpiar directorio gogcli de actor=${formatSafeUserAlias(userId)}:`, formatSafeErrorForLog(err));
   }
 }
 
@@ -429,7 +430,7 @@ export async function runGog(command: string, userId?: number): Promise<string> 
     const userCreds = getGoogleCredentials(uId);
     const currentTier = userCreds?.tier || "default";
 
-    console.log(`[GOG] Ejecutando con account: ${email} (tier: ${currentTier})`);
+    console.log(`[GOG] Ejecutando actor=${formatSafeUserAlias(uId)} account=${formatSafeOpaqueRef(email, "mail")} tier=${currentTier}`);
     
     // Directorio de almacenamiento aislado por usuario
     const userAppdataPath = path.join(process.cwd(), "data", `user_${uId}`);
@@ -471,7 +472,7 @@ export async function runGog(command: string, userId?: number): Promise<string> 
           } catch {}
         }
       } catch (err: any) {
-        console.error(`❌ Error registrando credenciales en gog para usuario ${uId}:`, err.message);
+        console.error(`❌ Error registrando credenciales en gog para actor=${formatSafeUserAlias(uId)}:`, formatSafeErrorForLog(err));
       }
     }
     
@@ -480,10 +481,10 @@ export async function runGog(command: string, userId?: number): Promise<string> 
       const tokenTier = tokenObj.authTier || tokenObj.client;
       if (tokenTier && userCreds && tokenTier !== userCreds.tier) {
         if (tokenTier === "beta" && (!config.oauth.betaClientId || !config.oauth.betaUserIds.includes(uId))) {
-          console.warn(`⚠️ [GOG] Token 'beta' para usuario ${uId} protegido: variables beta no activas en este entorno. No se borra de DB.`);
+          console.warn(`⚠️ [GOG] Token 'beta' para actor=${formatSafeUserAlias(uId)} protegido: variables beta no activas en este entorno. No se borra de DB.`);
           throw new Error("Entorno local sin credenciales beta configuradas; token beta preservado en nube.");
         }
-        console.warn(`⚠️ [GOG] Mismatch de tier para usuario ${uId}: token tiene '${tokenTier}', pero tier configurado es '${userCreds.tier}'. Purgando para solicitar /auth.`);
+        console.warn(`⚠️ [GOG] Mismatch de tier para actor=${formatSafeUserAlias(uId)}: token='${tokenTier}', config='${userCreds.tier}'. Purgando para solicitar /auth.`);
         try {
           await dbService.deleteUserToken(uId);
           await clearUserGogCredentials(uId, email);
@@ -504,7 +505,7 @@ export async function runGog(command: string, userId?: number): Promise<string> 
           try { fs.unlinkSync(tempTokenPath); } catch {}
         }
       } catch (importErr: any) {
-        console.error(`❌ Error importando token en caliente para usuario ${uId}:`, importErr.message);
+        console.error(`❌ Error importando token en caliente para actor=${formatSafeUserAlias(uId)}:`, formatSafeErrorForLog(importErr));
       }
     }
 
@@ -523,12 +524,12 @@ export async function runGog(command: string, userId?: number): Promise<string> 
         lowerMsg.includes("expired") ||
         lowerMsg.includes("revoked")
       ) {
-        console.error(`🚨 [GOG] Sesión revocada/expirada detectada para usuario ${uId}. Purgando tokens locales...`);
+        console.error(`🚨 [GOG] Sesión revocada/expirada detectada para actor=${formatSafeUserAlias(uId)}. Purgando tokens locales...`);
         try {
           await dbService.deleteUserToken(uId);
           await clearUserGogCredentials(uId, email);
         } catch (cleanErr: any) {
-          console.warn(`⚠️ Error durante limpieza de credenciales gog para ${uId}:`, cleanErr.message);
+          console.warn(`⚠️ Error durante limpieza de credenciales gog para actor=${formatSafeUserAlias(uId)}:`, formatSafeErrorForLog(cleanErr));
         }
         throw new Error("Tu sesión de Google expiró o fue revocada. Usa /auth una vez.");
       }

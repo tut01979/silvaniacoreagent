@@ -3,6 +3,7 @@ import { config } from "../config/config.js";
 import { buildMadridBoundaryDate } from "../tools/calendarDates.js";
 import { getGoogleAuthForUser } from "../tools/googleAuth.js";
 import { sheetsCreate, extractSpreadsheetIdFromCreateOutput } from "../tools/sheets.js";
+import { formatSafeErrorForLog, formatSafeOpaqueRef } from "../services/security.js";
 
 export type LeadChannelOrigin = "Widget Web" | "WhatsApp Silvania" | (string & {});
 
@@ -555,8 +556,8 @@ export async function appendLeadRow(
     await applyLeadsSheetVisualStyle(sheets, spreadsheetId, firstSheetId, targetRowNumber);
 
     console.log(
-      `📊 [LeadsSheet] Fila ${targetRowNumber} añadida en '${firstTabTitle}' (${spreadsheetId}) ` +
-      `para ${lead.nombre} (${lead.canalOrigen}) [eventId=${cleanEventId}${migratedHeaderColI ? ", +I1 Link Meet" : ""}${migratedHeaderColJ ? ", +J1 Observaciones" : ""}]`
+      `📊 [LeadsSheet] Fila ${targetRowNumber} añadida (${formatSafeOpaqueRef(spreadsheetId, "sheet")}) ` +
+      `canal="${lead.canalOrigen}" [event=${formatSafeOpaqueRef(cleanEventId, "evt")}${migratedHeaderColI ? ", +I1 Link Meet" : ""}${migratedHeaderColJ ? ", +J1 Observaciones" : ""}]`
     );
 
     return {
@@ -569,7 +570,7 @@ export async function appendLeadRow(
       rowNumber: targetRowNumber,
     };
   } catch (err: any) {
-    console.error(`❌ [LeadsSheet] Error registrando lead (${lead.eventId || lead.email}):`, err?.message || err);
+    console.error(`❌ [LeadsSheet] Error registrando lead (${formatSafeOpaqueRef(lead.eventId || lead.email, "lead")}):`, formatSafeErrorForLog(err));
     return {
       ok: false,
       spreadsheetId,

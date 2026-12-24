@@ -19,6 +19,12 @@ import {
 import { getLastGeneratedDocumentForUser } from "../tools/documents.js";
 import { isKnownProtectedSheetId, isProtectedCrmOrLeadsSheet } from "../tools/sheets.js";
 import {
+  formatSafeErrorForLog,
+  formatSafeOpaqueRef,
+  formatSafeUserAlias,
+  sanitizeMessageMetaForLog,
+} from "../services/security.js";
+import {
   APPROVAL_SENTINEL_PREFIX,
   evaluateBackgroundToolPolicy,
   formatApprovalSentinel,
@@ -483,7 +489,7 @@ export async function executeToolWithSheetEditGuard(
   if ((toolName === "sheets_create_budget" || toolName === "sheets_create_invoice") && safeArgs.spreadsheet_id) {
     const reqSid = String(safeArgs.spreadsheet_id).trim();
     if (await isKnownProtectedSheetId(reqSid, userId)) {
-      console.warn(`🛡️ [SheetEditGuard] Bloqueado overwrite de CRM/Leads/Partes (${reqSid}) en ${toolName}; creando hoja independiente.`);
+      console.warn(`🛡️ [SheetEditGuard] Bloqueado overwrite de CRM/Leads/Partes (${formatSafeOpaqueRef(reqSid, "sheet")}) en ${toolName}; creando hoja independiente.`);
       delete safeArgs.spreadsheet_id;
     } else {
       const explicitClientSwap = /\b(cambia\w*\s+(?:el\s+)?cliente|sustituye\w*\s+(?:el\s+)?cliente|renombra\w*)\b/i.test(userMessage);
@@ -500,7 +506,7 @@ export async function executeToolWithSheetEditGuard(
           })
           .find((e) => e.id === reqSid);
         if (matchEntry && shouldSkipSheetEditRedirect(toolName, safeArgs, userMessage, matchEntry)) {
-          console.warn(`🛡️ [SheetEditGuard] spreadsheet_id=${reqSid} ("${matchEntry.title}") corresponde a otro cliente/documento; creando hoja nueva.`);
+          console.warn(`🛡️ [SheetEditGuard] ${formatSafeOpaqueRef(reqSid, "sheet")} corresponde a otro cliente/documento; creando hoja nueva.`);
           delete safeArgs.spreadsheet_id;
         }
       }
@@ -519,17 +525,17 @@ export async function executeToolWithSheetEditGuard(
       if (toolName === "sheets_create_budget" || /\b(presupuesto|presupuestos|proforma|proformas|cotizaci[oó]n|budget)\b/i.test(titleStr)) {
         safeArgs.spreadsheet_id = active.id;
         if (!explicitRename) delete safeArgs.title;
-        console.log(`🛡️ [SheetEditGuard] Redirigiendo ${toolName} a actualización in-place de presupuesto ${active.id} ("${active.title}")`);
+        console.log(`🛡️ [SheetEditGuard] Redirigiendo ${toolName} a actualización in-place de presupuesto (${formatSafeOpaqueRef(active.id, "sheet")})`);
         return await executeTool("sheets_create_budget", safeArgs, userId);
       }
       if (toolName === "sheets_create_invoice" || /\b(factura|facturas|invoice)\b/i.test(titleStr)) {
         safeArgs.spreadsheet_id = active.id;
         if (!explicitRename) delete safeArgs.title;
-        console.log(`🛡️ [SheetEditGuard] Redirigiendo ${toolName} a actualización in-place de factura ${active.id} ("${active.title}")`);
+        console.log(`🛡️ [SheetEditGuard] Redirigiendo ${toolName} a actualización in-place de factura (${formatSafeOpaqueRef(active.id, "sheet")})`);
         return await executeTool("sheets_create_invoice", safeArgs, userId);
       }
 
-      console.log(`🛡️ [SheetEditGuard] Bloqueando duplicado sheets_create("${titleStr}") -> existe ${active.id} ("${active.title}")`);
+      console.log(`🛡️ [SheetEditGuard] Bloqueando duplicado sheets_create (${formatSafeOpaqueRef(active.id, "sheet")})`);
       return (
         `⚠️ ACCIÓN CORREGIDA: El usuario pidió modificar, rectificar o añadir datos sobre la hoja existente "${active.title}" ` +
         `(SPREADSHEET_ID=${active.id}). NO crees una hoja nueva duplicada. ` +
@@ -954,7 +960,7 @@ export async function runAgent(
       const asksGmailSend = /(?:envia|envía|mandar|manda|redacta|escribe)\s+(?:un\s+)?(?:correo|email|mail|mensaje)/i.test(userMessage);
 
       if (asksGmailRead && !asksGmailSend) {
-        console.log(`🔒 [Agent Guard] Petición de lectura de Gmail en Tier Producción detectada ("${userMessage}"). Devolviendo limitación oficial.`);
+        console.log(`🔒 [Agent Guard] Petición de lectura de Gmail en Tier Producción actor=${formatSafeUserAlias(userId)} (${sanitizeMessageMetaForLog(userMessage)}). Devolviendo limitación oficial.`);
         const prodNotice = "⚠️ **Permisos de Gmail limitados (Tier Producción):** En tu plan actual Silvania cuenta únicamente con permisos mínimos verificados de envío (`gmail.send`) para proteger la privacidad de tu correspondencia. No disponemos de permisos para listar, buscar o leer los correos de tu bandeja de entrada.\n\n" +
                            "✉️ Si lo deseas, puedes pedirme que **redacte y envíe un correo** nuevo en tu nombre, o bien acceder directamente a tu bandeja de entrada en [Gmail](https://mail.google.com/mail/u/0/#inbox).";
         await dbService.addMessage(userId, "assistant", prodNotice);
@@ -1287,6 +1293,14 @@ Tienes plena capacidad para hablar, leer textos y enviar audios o notas de voz a
    - Responde con el texto exacto de ese último mensaje. No añadas introducciones o explicaciones adicionales como "Aquí está la respuesta anterior:". Limítate a devolver la respuesta para que el motor la lea fluidamente.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+## ⏰ TAREAS PROGRAMADAS Y DIFERIDAS (COLA PERSISTENTE)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Silvania CoreAgent dispone de una cola persistente real en segundo plano (\`background_tasks\`) activa tanto en Telegram como en WhatsApp del dueño:
+- El dueño puede programar tareas con \`/tarea ...\` o en lenguaje natural ("en dos minutos...", "dentro de 10 minutos...", "mañana a las 9...", "hoy a las 17:00...", "el lunes a las 8...") con entrega en texto o en nota de audio.
+- ESTRICTAMENTE PROHIBIDO afirmar que "en Telegram las tareas diferidas no se ejecutan autónomamente", que "no puedes programar envíos diferidos" o que "no puedes generar audio".
+- Si una petición llega hasta ti sin haberse podido programar (por falta de plan/permisos, hora pasada, instrucción vacía o límite de cola), explica con claridad el motivo concreto y la alternativa segura (\`/auth\`, \`/plan\` o indicar una hora futura válida).
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ## 🔷 SISTEMA DE SKILLS (PLANTILLA GENÉRICA)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 Cuando el usuario pida crear una skill, usa esta plantilla:
@@ -1583,7 +1597,7 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
     // Ruteo de modelos: modelo activo por defecto (normalizado desde config), gpt-4o-mini en cortesías ultra-simples.
     const isCourtesy = isUltraSimpleCourtesy(userMessage);
     const targetModel = isCourtesy ? "openai/gpt-4o-mini" : config.llm.openRouterModel;
-    console.log(`🤖 [Agent] Ruteo de modelo para "${userMessage}": ${targetModel}`);
+    console.log(`🤖 [Agent] Ruteo de modelo actor=${formatSafeUserAlias(userId)} (${sanitizeMessageMetaForLog(userMessage)}): ${targetModel}`);
 
     let history: any[] = [
       { role: "system", content: systemPrompt + unifiedProfileStr + coreProfileStr + planCustomStr + subscriptionContextStr + customPromptStr + drivePromptsStr },
@@ -1594,7 +1608,7 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
     // MODO GRATUITO CONVERSACIONAL (Free / prueba expirada sin herramientas ni OCR):
     // Regla dura en código: nunca enviar herramientas ni ejecutar bucle de tool calls al LLM.
     if (!hasExecTools) {
-      console.log(`🆓 [Agent] Modo Free Conversacional (0 herramientas, 0 OCR) para usuario ${userId} (plan=${userCaps.planKey}).`);
+      console.log(`🆓 [Agent] Modo Free Conversacional (0 herramientas, 0 OCR) actor=${formatSafeUserAlias(userId)} (plan=${userCaps.planKey}).`);
       const responseText = await llmService.chatWithoutTools(history, targetModel);
       const finalContent = filterFinalOutput(
         enforceHardLimit(sanitizeAlucinatedLinks(responseText || "No tengo una respuesta en este momento.", history)),
@@ -1669,7 +1683,7 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
           if (isProgressMessage(contentStr)) {
             const normalized = contentStr.toLowerCase().replace(/[.,\/#!$%\^&\*;:{}=\-_`~()?¡¿]/g, "");
             if (seenProgressMsgs.has(normalized)) {
-              console.warn(`🚨 [Anti-Loop] Bucle de mensaje de progreso detectado: "${contentStr}". Finalizando.`);
+              console.warn(`🚨 [Anti-Loop] Bucle de mensaje de progreso detectado actor=${formatSafeUserAlias(userId)} (${sanitizeMessageMetaForLog(contentStr)}). Finalizando.`);
               const exitMsg = "❌ Se detectó un bucle repetitivo de progreso. Operación abortada.";
               await dbService.addMessage(userId, "assistant", exitMsg);
               return exitMsg;
@@ -1694,7 +1708,7 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
           if (iterations === 0 && driveIdMatch && asksReading && !isPhotoMessage) {
             const fileId = driveIdMatch[1];
             if (isImageFile) {
-              console.log(`🖼️ [Agent Guard] Usuario solicita análisis de imagen Drive ${fileId}. Forzando analyze_image.`);
+              console.log(`🖼️ [Agent Guard] Usuario solicita análisis de imagen Drive (${formatSafeOpaqueRef(fileId, "drv")}). Forzando analyze_image.`);
               history.push(response);
               history.push({
                 role: "user" as const,
@@ -1703,7 +1717,7 @@ Si detectas un error de red o de "Conflict", informa al usuario que estás reini
               iterations++;
               continue;
             } else {
-              console.log(`📄 [Agent Guard] Usuario solicita lectura del archivo Drive ${fileId}. Forzando lectura.`);
+              console.log(`📄 [Agent Guard] Usuario solicita lectura del archivo Drive (${formatSafeOpaqueRef(fileId, "drv")}). Forzando lectura.`);
               history.push(response);
               history.push({
                 role: "user" as const,
@@ -1791,7 +1805,7 @@ No respondas al usuario sin haber ejecutado read_url sobre su web oficial.`
           const asksConfirmation = /\?\s*$|¿/.test(String(response.content || "").trim());
           if (iterations <= 1 && sendVerbInMsg && emailTargetMatch && !gmailSentInTurn && !asksConfirmation) {
             const to = emailTargetMatch[0];
-            console.log(`✉️ [Agent Guard] Petición de envío a ${to} sin gmail_send en el turno. Forzando envío real.`);
+            console.log(`✉️ [Agent Guard] Petición de envío a [EMAIL] sin gmail_send actor=${formatSafeUserAlias(userId)}. Forzando envío real.`);
             history.push(response);
             history.push({
               role: "user" as const,
@@ -1824,7 +1838,7 @@ No afirmes que el correo se ha enviado sin haber ejecutado gmail_send en este tu
           if (!hasPopulatedInTurn && iterations < MAX_ITERATIONS - 1) {
             const sidMatch = createdSheetMsg ? String(createdSheetMsg.content).match(/SPREADSHEET_ID=([A-Za-z0-9_-]{20,80})/) : null;
             if (sidMatch && !/Taller_Partes/i.test(String(createdSheetMsg?.content || ""))) {
-              console.warn(`⚠️ [Agent Guard] sheets_create (${sidMatch[1]}) sin filas escritas en el turno. Forzando escritura batch.`);
+              console.warn(`⚠️ [Agent Guard] sheets_create (${formatSafeOpaqueRef(sidMatch[1], "sheet")}) sin filas escritas en el turno. Forzando escritura batch.`);
               history.push(response);
               history.push({
                 role: "user" as const,
@@ -2198,7 +2212,7 @@ No afirmes que el correo se ha enviado sin haber ejecutado gmail_send en este tu
             if (isProgressMessage(contentStr)) {
               const normalized = contentStr.toLowerCase().replace(/[.,\/#!$%\^&\*;:{}=\-_`~()?¡¿]/g, "");
               if (seenProgressMsgs.has(normalized)) {
-                console.warn(`🚨 [Anti-Loop] Bucle de progreso detectado en tarea: "${contentStr}". Finalizando.`);
+                console.warn(`🚨 [Anti-Loop] Bucle de progreso detectado en tarea actor=${formatSafeUserAlias(userId)} (${sanitizeMessageMetaForLog(contentStr)}). Finalizando.`);
                 taskCompletedContent = "❌ Operación abortada por bucle repetitivo de progreso.";
                 break;
               }

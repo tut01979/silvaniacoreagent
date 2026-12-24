@@ -1,8 +1,16 @@
 import Database from "better-sqlite3";
+import crypto from "crypto";
 import { config } from "../config/config.js";
 import { firestoreService } from "./firestore.js";
 import fs from "fs";
 import path from "path";
+
+function formatDbUserAlias(userId: number): string {
+  if (!Number.isFinite(userId) || userId <= 0) return "cli_<system>";
+  if (isFounderBriefingDefaultAccount(userId)) return "cli_<admin>";
+  const h = crypto.createHash("sha256").update(`silvania:user:${userId}`).digest("hex").slice(0, 8);
+  return `cli_<${h}>`;
+}
 
 export type AnalyticsRangeKey = "today" | "7d" | "30d" | "all";
 
@@ -498,6 +506,22 @@ const migrations: { [version: number]: () => void } = {
         "UPDATE background_task_prefs SET briefingEnabled = 0 WHERE briefingEnabled = 1 AND (briefingSource IS NULL OR briefingSource = '')"
       );
     } catch {}
+  },
+  19: () => {
+    const addCol = (colDef: string) => {
+      try {
+        db.exec(`ALTER TABLE background_tasks ADD COLUMN ${colDef}`);
+      } catch (e: any) {
+        if (!String(e?.message || "").toLowerCase().includes("duplicate column")) {
+          console.warn("⚠️ Error añadiendo columna en background_tasks (v19):", e?.message || e);
+        }
+      }
+    };
+    addCol("scheduledAt TEXT DEFAULT NULL");
+    addCol("deliveryFormat TEXT NOT NULL DEFAULT 'text'");
+    try {
+      db.exec("CREATE INDEX IF NOT EXISTS idx_bg_tasks_scheduled ON background_tasks(userId, scheduledAt, status)");
+    } catch {}
   }
 };
 
@@ -601,6 +625,27 @@ export const dbService = {
     }));
   },
 
+  getLastAssistantMessage: async (userId: number): Promise<string | null> => {
+    if (!userId) return null;
+    try {
+      const row: any = db
+        .prepare("SELECT content FROM messages WHERE userId = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1")
+        .get(userId);
+      if (row?.content && String(row.content).trim().length > 0) {
+        return String(row.content);
+      }
+    } catch {}
+    try {
+      const hist = await dbService.getHistory(userId, 12);
+      for (let i = hist.length - 1; i >= 0; i--) {
+        if (hist[i]?.role === "assistant" && String(hist[i]?.content || "").trim().length > 0) {
+          return String(hist[i].content);
+        }
+      }
+    } catch {}
+    return null;
+  },
+
   hasLocalHistory: (userId: number): boolean => {
     try {
       const stmt = db.prepare("SELECT 1 FROM messages WHERE userId = ? LIMIT 1");
@@ -687,7 +732,7 @@ export const dbService = {
         try {
           parsed = JSON.parse(row.token);
         } catch (parseErr: any) {
-          console.error(`❌ [DB] Token OAuth corrupto en user_tokens para userId=${userId}: ${parseErr?.message || parseErr}`);
+          console.error(`❌ [DB] Token OAuth corrupto en user_tokens actor=${formatDbUserAlias(userId)}: ${parseErr?.message || parseErr}`);
           return null;
         }
         if (config.db.useFirebase && parsed?.refresh_token) {
@@ -698,7 +743,7 @@ export const dbService = {
       }
       return null;
     } catch (dbErr: any) {
-      console.error(`❌ [DB] Error leyendo user_tokens para userId=${userId}: ${dbErr?.message || dbErr}`);
+      console.error(`❌ [DB] Error leyendo user_tokens actor=${formatDbUserAlias(userId)}: ${dbErr?.message || dbErr}`);
       return null;
     }
   },
@@ -1147,7 +1192,7 @@ export const dbService = {
       `);
       stmt.run(userId, lastSyncTime, lastSyncSize);
     } catch (err: any) {
-      console.error(`❌ Error en setConfigSyncInfo para usuario ${userId}:`, err.message);
+      console.error(`❌ Error en setConfigSyncInfo actor=${formatDbUserAlias(userId)}:`, err.message);
     }
   },
 
@@ -1551,12 +1596,18 @@ export const dbService = {
   ): boolean => {
     if (!userId) return false;
     const cleanChat = String(chatId || "").trim();
+    const cleanChatDigits = /^\+?[\d\s()-]{8,18}(?:@s\.whatsapp\.net)?$/i.test(cleanChat)
+      ? cleanChat.replace(/@.+$/, "").replace(/\D/g, "")
+      : "";
     const candidates = [senderProviderId, ...extraCandidates]
       .map((c) => String(c || "").trim())
       .filter(Boolean);
     const candidateDigits = candidates
       .map((c) => c.replace(/@.+$/, "").replace(/\D/g, ""))
       .filter((d) => d.length >= 8);
+    if (cleanChatDigits.length >= 8 && !candidateDigits.includes(cleanChatDigits)) {
+      candidateDigits.push(cleanChatDigits);
+    }
 
     // WHATSAPP_OWNER_PHONES global de .env solo aplica cuando se pide explícitamente (admins),
     // garantizando aislamiento multi-tenant estricto entre cuentas de clientes.
@@ -2038,15 +2089,18 @@ export const dbService = {
     maxTurns: number;
     timeoutMs: number;
     nextRunAt: string;
+    scheduledAt?: string | null;
+    deliveryFormat?: "text" | "audio";
     dueAt?: string | null;
     createdAt: string;
   }) => {
+    const safeFormat = row.deliveryFormat === "audio" ? "audio" : "text";
     db.prepare(`
       INSERT INTO background_tasks (
         id, userId, origin, replyChannel, authorizedRecipient, taskType, instruction, contextJson,
         status, priority, idempotencyKey, dedupeKey, requiresApproval, approvalReason, approvalExpiresAt,
-        attempts, maxAttempts, maxTokens, maxTurns, timeoutMs, nextRunAt, dueAt, createdAt, updatedAt
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+        attempts, maxAttempts, maxTokens, maxTurns, timeoutMs, nextRunAt, scheduledAt, deliveryFormat, dueAt, createdAt, updatedAt
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       row.id,
       row.userId,
@@ -2068,6 +2122,8 @@ export const dbService = {
       row.maxTurns,
       row.timeoutMs,
       row.nextRunAt,
+      row.scheduledAt || null,
+      safeFormat,
       row.dueAt || null,
       row.createdAt,
       row.createdAt
@@ -2127,11 +2183,11 @@ export const dbService = {
       const rows = statuses
         ? db
             .prepare(
-              `SELECT * FROM background_tasks WHERE userId = ? AND status IN (${statuses.map(() => "?").join(",")}) ORDER BY createdAt DESC LIMIT ?`
+              `SELECT * FROM background_tasks WHERE userId = ? AND status IN (${statuses.map(() => "?").join(",")}) ORDER BY createdAt DESC, rowid DESC LIMIT ?`
             )
             .all(userId, ...statuses, limit)
         : db
-            .prepare("SELECT * FROM background_tasks WHERE userId = ? ORDER BY createdAt DESC LIMIT ?")
+            .prepare("SELECT * FROM background_tasks WHERE userId = ? ORDER BY createdAt DESC, rowid DESC LIMIT ?")
             .all(userId, limit);
       return rows.map(mapBackgroundTaskRow);
     } catch {
@@ -2948,6 +3004,8 @@ function mapBackgroundTaskRow(row: any) {
     maxTurns: Number(row.maxTurns ?? 6),
     timeoutMs: Number(row.timeoutMs ?? 45000),
     nextRunAt: String(row.nextRunAt || ""),
+    scheduledAt: row.scheduledAt ? String(row.scheduledAt) : null,
+    deliveryFormat: (row.deliveryFormat === "audio" ? "audio" : "text") as "text" | "audio",
     lastError: row.lastError ? String(row.lastError) : null,
     resultText: row.resultText ? String(row.resultText) : null,
     deliveryError: row.deliveryError ? String(row.deliveryError) : null,

@@ -1,5 +1,6 @@
 import { runGog } from "../tools/gogWrapper.js";
 import { dbService } from "../database/db.js";
+import { formatSafeErrorForLog, formatSafeOpaqueRef, formatSafeUserAlias } from "./security.js";
 
 // Caché en memoria para evitar búsquedas repetitivas de carpetas en Google Drive
 // Key: "userId:pathParts.join('/')", Value: folderId
@@ -67,7 +68,7 @@ export const folderCacheService = {
         newSilvaniaId = validFolders[0].id;
       }
     } catch (sErr: any) {
-      console.warn("⚠️ [Folder Cache] Error buscando silvania durante re-bootstrap:", sErr.message);
+      console.warn("⚠️ [Folder Cache] Error buscando silvania durante re-bootstrap:", formatSafeErrorForLog(sErr));
     }
 
     if (!newSilvaniaId) {
@@ -78,7 +79,7 @@ export const folderCacheService = {
         const folder = cParsed.folder || cParsed.file || cParsed;
         newSilvaniaId = folder?.id || "";
       } catch (cErr: any) {
-        console.error("❌ [Folder Cache] Error creando carpeta silvania durante re-bootstrap:", cErr.message);
+        console.error("❌ [Folder Cache] Error creando carpeta silvania durante re-bootstrap:", formatSafeErrorForLog(cErr));
       }
     }
 
@@ -86,7 +87,7 @@ export const folderCacheService = {
       const cacheKey = `${userId}:silvania`;
       folderIdCache.set(cacheKey, newSilvaniaId);
       await dbService.saveDriveFolder(userId, "silvania", newSilvaniaId);
-      console.log(`Purgado parent config zombi; silvania -> ${newSilvaniaId}`);
+      console.log(`🧹 [Folder Cache] Purgado parent config zombi; actor=${formatSafeUserAlias(userId)} silvania=${formatSafeOpaqueRef(newSilvaniaId, "drv")}`);
       return newSilvaniaId;
     }
 
@@ -104,7 +105,7 @@ export const folderCacheService = {
     const cacheKey = `${userId}:${fullPathStr}`;
     folderIdCache.delete(cacheKey);
     await dbService.deleteDriveFolder(userId, fullPathStr);
-    console.log(`🧹 [Folder Cache] Ruta invalidada de DB y memoria: '${fullPathStr}' (userId=${userId})`);
+    console.log(`🧹 [Folder Cache] Ruta invalidada de DB y memoria: '${fullPathStr}' actor=${formatSafeUserAlias(userId)}`);
   },
 
   /**
@@ -119,7 +120,7 @@ export const folderCacheService = {
       }
     }
     await dbService.deleteDriveFolderById(userId, folderId);
-    console.log(`🧹 [Folder Cache] Folder ID invalidado de DB y memoria: '${folderId}' (userId=${userId})`);
+    console.log(`🧹 [Folder Cache] Folder ID invalidado de DB y memoria: ${formatSafeOpaqueRef(folderId, "drv")} actor=${formatSafeUserAlias(userId)}`);
   },
 
   /**
@@ -329,7 +330,7 @@ export const folderCacheService = {
         }
       }
       await dbService.clearDriveFolders(userId);
-      console.log(`🧹 [Folder Cache] Caché de carpetas en memoria y DB purgada para userId ${userId}.`);
+      console.log(`🧹 [Folder Cache] Caché de carpetas en memoria y DB purgada para actor=${formatSafeUserAlias(userId)}.`);
     } else {
       folderIdCache.clear();
       console.log(`🧹 [Folder Cache] Caché global de carpetas purgada.`);

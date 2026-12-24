@@ -3,6 +3,7 @@ import { runGog } from "../tools/gogWrapper.js";
 import { criticalLogService } from "./criticalLog.js";
 import { folderCacheService, isNotFoundError, isZombieFolder } from "./folderCache.js";
 import { driveMemoryService } from "./driveMemory.js";
+import { formatSafeErrorForLog, formatSafeUserAlias } from "./security.js";
 import fs from "fs";
 import path from "path";
 
@@ -288,11 +289,11 @@ export const configManager = {
       if (files.length === 0) {
         const recoveredLocal = readValidLocalConfigFile(localConfigPath) || loadLatestValidLocalBackup(userFolder);
         if (recoveredLocal) {
-          console.warn(`📦 [Config Manager] Restaurando config.json hacia Drive desde copia local válida para usuario ${userId}...`);
+          console.warn(`📦 [Config Manager] Restaurando config.json hacia Drive desde copia local válida para actor=${formatSafeUserAlias(userId)}...`);
           configObj = recoveredLocal;
           await this.saveConfig(userId, configObj);
         } else {
-          console.log(`📦 [Config Manager] Creando config.json por defecto en Drive para usuario ${userId}...`);
+          console.log(`📦 [Config Manager] Creando config.json por defecto en Drive para actor=${formatSafeUserAlias(userId)}...`);
           try {
             const cp = await dbService.getCustomPrompt(userId) || "";
             const mv = await dbService.getMuteVoice(userId) || false;
@@ -314,7 +315,7 @@ export const configManager = {
           const isFilePresentLocally = fs.existsSync(localConfigPath);
           
           if (isFilePresentLocally && syncInfo.lastSyncTime === driveModifiedTime && syncInfo.lastSyncSize === driveSize) {
-            console.log(`⚡ [Config Manager] Evitando descarga de config.json para ${userId}: los metadatos coinciden (sin cambios).`);
+            console.log(`⚡ [Config Manager] Evitando descarga de config.json para actor=${formatSafeUserAlias(userId)}: los metadatos coinciden (sin cambios).`);
             isCacheValid = true;
           }
         } catch (syncErr: any) {
@@ -411,10 +412,10 @@ export const configManager = {
       if (!isAuthError) {
         await criticalLogService.logCritical(
           "Fallo Carga Configuración",
-          `No se pudo cargar la configuración de Drive para usuario ${userId}. Se utilizó fallback seguro. Error: ${errMsg}`
+          `No se pudo cargar la configuración de Drive para actor=${formatSafeUserAlias(userId)}. Se utilizó fallback seguro. Error: ${formatSafeErrorForLog(errMsg)}`
         );
       } else {
-        console.warn(`⚠️ [Config Manager] Sesión de Google expirada o no válida para usuario ${userId}, usando fallback seguro.`);
+        console.warn(`⚠️ [Config Manager] Sesión de Google expirada o no válida para actor=${formatSafeUserAlias(userId)}, usando fallback seguro.`);
       }
 
       return await getLocalFallback();
@@ -453,7 +454,7 @@ export const configManager = {
     if (hadRichPreviousState && !hasMeaningfulConfigData(normalized) && !opts?.allowReset) {
       await criticalLogService.logCritical(
         "Escritura Destructiva Bloqueada",
-        `Bloqueado guardado de config por defecto vacía para usuario ${userId} (se conserva versión anterior).`
+        `Bloqueado guardado de config por defecto vacía para actor=${formatSafeUserAlias(userId)} (se conserva versión anterior).`
       ).catch(() => {});
       throw new Error("Escritura destructiva bloqueada: se conserva la configuración anterior válida.");
     }
@@ -473,7 +474,7 @@ export const configManager = {
       await dbService.setCustomPrompt(userId, normalized.customPrompt || "");
       await dbService.setMuteVoice(userId, !!normalized.muteVoice);
     } catch (localErr: any) {
-      console.warn(`⚠️ [Config Manager] Error guardando caché local config.json para ${userId}:`, localErr.message);
+      console.warn(`⚠️ [Config Manager] Error guardando caché local config.json para actor=${formatSafeUserAlias(userId)}:`, formatSafeErrorForLog(localErr));
     }
 
     const userToken = await dbService.getUserToken(userId);
@@ -532,9 +533,9 @@ export const configManager = {
             console.warn("⚠️ Error registrando metadatos de sincronización tras guardar:", syncErr?.message || syncErr);
           }
         }
-        console.log(`✅ [Config Manager] Configuración guardada en Drive y caché local para usuario ${userId}.`);
+        console.log(`✅ [Config Manager] Configuración guardada en Drive y caché local para actor=${formatSafeUserAlias(userId)}.`);
       } else {
-        console.log(`ℹ️ [Config Manager] Configuración guardada en caché local para usuario ${userId} (Drive en modo offline/degradado).`);
+        console.log(`ℹ️ [Config Manager] Configuración guardada en caché local para actor=${formatSafeUserAlias(userId)} (Drive en modo offline/degradado).`);
       }
     } catch (err: any) {
       const errMsg = err.message || "";
@@ -548,10 +549,10 @@ export const configManager = {
       if (!isAuthError) {
         await criticalLogService.logCritical(
           "Fallo Guardado Configuración",
-          `No se pudo guardar la configuración de Drive para usuario ${userId}. Error: ${errMsg}`
+          `No se pudo guardar la configuración de Drive para actor=${formatSafeUserAlias(userId)}. Error: ${formatSafeErrorForLog(errMsg)}`
         );
       } else {
-        console.warn(`⚠️ [Config Manager] No se pudo guardar config en Drive para ${userId} (sesión expirada). Guardado en caché local.`);
+        console.warn(`⚠️ [Config Manager] No se pudo guardar config en Drive para actor=${formatSafeUserAlias(userId)} (sesión expirada). Guardado en caché local.`);
       }
     }
   },

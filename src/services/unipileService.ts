@@ -9,6 +9,7 @@ import fs from "fs";
 import path from "path";
 import { dbService } from "../database/db.js";
 import { getOAuthStateSecret, safeTimingEqual } from "./authHelper.js";
+import { formatSafeErrorForLog, formatSafeOpaqueRef, sanitizeMessageMetaForLog } from "./security.js";
 
 export type UnipileProvider = "WHATSAPP" | "LINKEDIN" | "INSTAGRAM" | "MAIL";
 
@@ -559,7 +560,7 @@ export const unipileService = {
    */
   async sendWhatsAppText(chatId: string, text: string, accountId?: string): Promise<UnipileSendResult> {
     if (!this.isConfigured()) {
-      console.log(`🧪 [Unipile Simulator] Texto aprobado para chat ${chatId}: "${text.slice(0, 120)}..."`);
+      console.log(`🧪 [Unipile Simulator] Texto aprobado chat=${formatSafeOpaqueRef(chatId, "wa")} (${sanitizeMessageMetaForLog(text)})`);
       return { ok: true, simulated: true };
     }
 
@@ -611,14 +612,14 @@ export const unipileService = {
       const data: any = await res.json().catch(() => ({}));
       if (!res.ok) {
         const { errMsg } = parseUnipileError(res.status, data);
-        console.error(`❌ [Unipile] Error enviando mensaje a ${chatId}: ${errMsg}`);
+        console.error(`❌ [Unipile] Error enviando mensaje chat=${formatSafeOpaqueRef(chatId, "wa")}: ${formatSafeErrorForLog(errMsg)}`);
         return { ok: false, simulated: false, error: errMsg, providerResponse: data };
       }
 
-      console.log(`✅ [Unipile] Mensaje enviado al chat ${chatId}`);
+      console.log(`✅ [Unipile] Mensaje enviado al chat=${formatSafeOpaqueRef(chatId, "wa")}`);
       return { ok: true, simulated: false, providerResponse: data };
     } catch (err: any) {
-      console.error(`❌ [Unipile] Excepción enviando mensaje:`, err.message);
+      console.error(`❌ [Unipile] Excepción enviando mensaje:`, formatSafeErrorForLog(err));
       return { ok: false, simulated: false, error: err.message };
     }
   },
@@ -695,7 +696,7 @@ export const unipileService = {
         const { errMsg } = parseUnipileError(res.status, data);
         return { ok: false, simulated: false, error: errMsg, providerResponse: data };
       }
-      console.log(`✅ [Unipile] Adjunto enviado al chat ${chatId} (${filename}, ${buffer.length} bytes)`);
+      console.log(`✅ [Unipile] Adjunto enviado chat=${formatSafeOpaqueRef(chatId, "wa")} (${filename}, ${buffer.length} bytes)`);
       return { ok: true, simulated: false, providerResponse: data };
     } catch (err: any) {
       return { ok: false, simulated: false, error: err?.message || String(err) };
@@ -727,7 +728,7 @@ export const unipileService = {
     }
 
     if (!this.isConfigured()) {
-      console.log(`🧪 [Unipile Simulator] Nota de voz lista para chat ${chatId} (${buffer.length} bytes)`);
+      console.log(`🧪 [Unipile Simulator] Nota de voz lista chat=${formatSafeOpaqueRef(chatId, "wa")} (${buffer.length} bytes)`);
       return { ok: true, simulated: true };
     }
 
@@ -765,14 +766,14 @@ export const unipileService = {
       const data: any = await res.json().catch(() => ({}));
       if (!res.ok) {
         const { errMsg } = parseUnipileError(res.status, data);
-        console.error(`❌ [Unipile] Error enviando nota de voz a ${chatId}: ${errMsg}`);
+        console.error(`❌ [Unipile] Error enviando nota de voz chat=${formatSafeOpaqueRef(chatId, "wa")}: ${formatSafeErrorForLog(errMsg)}`);
         return { ok: false, simulated: false, error: errMsg, providerResponse: data };
       }
 
-      console.log(`✅ [Unipile] Nota de voz enviada al chat ${chatId} (${buffer.length} bytes)`);
+      console.log(`✅ [Unipile] Nota de voz enviada chat=${formatSafeOpaqueRef(chatId, "wa")} (${buffer.length} bytes)`);
       return { ok: true, simulated: false, providerResponse: data };
     } catch (err: any) {
-      console.error(`❌ [Unipile] Excepción enviando nota de voz:`, err.message);
+      console.error(`❌ [Unipile] Excepción enviando nota de voz:`, formatSafeErrorForLog(err));
       return { ok: false, simulated: false, error: err.message };
     }
   },
@@ -1428,7 +1429,7 @@ export const unipileService = {
         .filter((m: any) => m.text.length > 0)
         .reverse();
     } catch (err: any) {
-      console.warn(`⚠️ [Unipile] No se pudo cargar historial de chat ${chatId}:`, err.message);
+      console.warn(`⚠️ [Unipile] No se pudo cargar historial de chat=${formatSafeOpaqueRef(chatId, "wa")}:`, formatSafeErrorForLog(err));
       return [];
     }
   },
@@ -1760,7 +1761,7 @@ export const unipileService = {
       }
 
       const chatId = data?.chat_id || data?.id || data?.object?.id;
-      console.log(`✅ [Unipile] Mensaje directo de LinkedIn enviado a ${targetId} (chat=${chatId || "-"})`);
+      console.log(`✅ [Unipile] Mensaje directo de LinkedIn enviado target=${formatSafeOpaqueRef(targetId, "li")} chat=${formatSafeOpaqueRef(chatId || "-", "chat")}`);
       return { ok: true, chatId: chatId ? String(chatId) : undefined, providerResponse: data };
     } catch (err: any) {
       return { ok: false, error: `❌ Excepción enviando mensaje a ${targetId}: ${err?.message || err}` };
@@ -1863,7 +1864,7 @@ export const unipileService = {
       }
 
       const chatId = data?.chat_id || data?.id || data?.object?.id || data?.object?.chat_id;
-      console.log(`✅ [Unipile] Nuevo chat WhatsApp iniciado con ${norm.e164} (chat=${chatId || "-"}, account=${resolvedAccountId})`);
+      console.log(`✅ [Unipile] Nuevo chat WhatsApp iniciado chat=${formatSafeOpaqueRef(chatId || "-", "wa")} account=${formatSafeOpaqueRef(resolvedAccountId, "acc")}`);
       return {
         ok: true,
         simulated: false,

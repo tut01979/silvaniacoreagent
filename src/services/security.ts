@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { gmailSend } from "../tools/gmail.js";
 import { userContextStore } from "./context.js";
 import { config } from "../config/config.js";
@@ -34,10 +35,11 @@ export function logSecurityEvent(userId: number | string, username: string | nul
     }
     const logFilePath = path.join(logDir, "security.log");
     const timestamp = new Date().toLocaleString("es-ES", { timeZone: "Europe/Madrid" });
-    const logLine = `[${timestamp}] [${type}] User: ${username || "N/A"} (${userId}) | Details: ${details}\n`;
+    const actor = formatSafeUserAlias(userId);
+    const logLine = `[${timestamp}] [${type}] actor=${actor} | Details: ${redactPiiForLog(details, 300)}\n`;
     fs.appendFileSync(logFilePath, logLine);
   } catch (err: any) {
-    console.error("❌ Error escribiendo en data/security.log:", err.message);
+    console.error("❌ Error escribiendo en data/security.log:", formatSafeErrorForLog(err));
   }
 }
 
@@ -95,15 +97,54 @@ export function sanitizeSecretUrlForLogs(input: unknown): string {
   return text.slice(0, 1000);
 }
 
+export function formatSafeUserAlias(userId: number | string | null | undefined): string {
+  const raw = String(userId ?? "").trim();
+  if (!raw || raw === "0" || raw.toUpperCase() === "SYSTEM") return "cli_<system>";
+  const num = Number(raw);
+  const adminSet = new Set<number>([
+    1572946817,
+    ...(config.telegram?.allowedUsers || []),
+    ...(config.marketing?.adminIds || []),
+  ]);
+  if (Number.isFinite(num) && num > 0 && adminSet.has(num)) {
+    return "cli_<admin>";
+  }
+  const digest = crypto.createHash("sha256").update(`silvania:user:${raw}`).digest("hex").slice(0, 8);
+  return `cli_<${digest}>`;
+}
+
+export function formatSafeOpaqueRef(value: unknown, prefix: string = "ref"): string {
+  const clean = String(value ?? "").trim();
+  if (!clean) return `${prefix}#none`;
+  const digest = crypto.createHash("sha256").update(`silvania:ref:${prefix}:${clean}`).digest("hex").slice(0, 8);
+  return `${prefix}#${digest}`;
+}
+
+export function sanitizeMessageMetaForLog(rawText: unknown): string {
+  const text = String(rawText ?? "");
+  const digest = crypto.createHash("sha256").update(text).digest("hex").slice(0, 8);
+  return `chars=${text.length} hash=${digest}`;
+}
+
+export function redactPiiForLog(input: unknown, maxLen: number = 400): string {
+  let text = sanitizeSecretUrlForLogs(input);
+  text = text.replace(/\bBearer\s+[A-Za-z0-9._-]+\b/gi, "Bearer [REDACTED]");
+  text = text.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[EMAIL]");
+  text = text.replace(/\b\d{6,16}(?:@s\.whatsapp\.net|@lid|@c\.us)\b/gi, "[WA_CHAT]");
+  text = text.replace(/\+\d{1,3}[\s.-]?(?:\d[\s.-]?){6,14}\b/g, "[PHONE]");
+  text = text.replace(/\b(?!(?:tsk|evt|cron)_[a-z0-9_]+\b)(?=[A-Za-z0-9_-]{24,80}\b)(?=[A-Za-z_-]*\d)(?=[0-9_-]*[A-Za-z])[A-Za-z0-9_-]+\b/g, "[DRIVE_ID]");
+  return sanitizeControlChars(text, maxLen);
+}
+
 /**
- * Extrae únicamente el mensaje sanitizado de un error (evita volcar objetos Axios con config.url/headers).
+ * Extrae únicamente el mensaje sanitizado de un error (evita volcar objetos Axios con config.url/headers ni PII).
  */
 export function formatSafeErrorForLog(err: unknown): string {
   const msg =
     err && typeof err === "object" && "message" in err && typeof (err as any).message === "string"
       ? (err as any).message
       : String(err ?? "unknown error");
-  return sanitizeSecretUrlForLogs(msg);
+  return redactPiiForLog(msg, 600);
 }
 
 /**
@@ -270,7 +311,7 @@ export async function handleSecurityAlert(
                `⏰ Fecha y hora: ${timestamp}\n\n` +
                `El sistema ha bloqueado automáticamente la ejecución y ha advertido al usuario.`;
 
-  console.warn(`[SECURITY ALERT] [${timestamp}] User ${userId} (${safeUser}) triggered threat: ${safeReason}`);
+  console.warn(`[SECURITY ALERT] [${timestamp}] actor=${formatSafeUserAlias(userId)} triggered threat: ${redactPiiForLog(safeReason, 220)}`);
 
   // 1. Registrar el incidente en el archivo de texto log
   logSecurityEvent(userId, safeUser, "THREAT_DETECTED", safeReason);
@@ -301,9 +342,9 @@ export async function handleSecurityAlert(
     userContextStore.run({ userId: adminId }, async () => {
       try {
         await gmailSend(adminId, "admin@silvania.ai", subject, body);
-        console.log(`✉️ Alerta de seguridad enviada por correo a admin@silvania.ai`);
+        console.log(`✉️ Alerta de seguridad enviada al administrador`);
       } catch (err: any) {
-        console.error(`❌ No se pudo enviar el correo de alerta al administrador:`, err.message);
+        console.error(`❌ No se pudo enviar el correo de alerta al administrador:`, formatSafeErrorForLog(err));
       }
     });
   }

@@ -6,6 +6,7 @@ import {
   resolveExplicitOAuthProfile,
   type ExplicitOAuthProfileResolution,
 } from "../services/authHelper.js";
+import { formatSafeUserAlias } from "../services/security.js";
 
 export type GoogleAuthResolutionStatus =
   | "linked"
@@ -111,9 +112,9 @@ export async function getGoogleAuthForUser(userId: number) {
   const res = await resolveGoogleAuthStatus(userId);
   if (!res.ok || !res.client) {
     if (res.status === "not_linked") {
-      console.warn(`[googleAuth] No se encontró token para el usuario ${userId}`);
+      console.warn(`[googleAuth] No se encontró token para actor=${formatSafeUserAlias(userId)}`);
     } else if (res.status === "tier_mismatch") {
-      console.warn(`[googleAuth] Desajuste de perfil OAuth para usuario ${userId}: token=${res.tokenTier} esperado=${res.profile.tier}`);
+      console.warn(`[googleAuth] Desajuste de perfil OAuth para actor=${formatSafeUserAlias(userId)}: token=${res.tokenTier} esperado=${res.profile.tier}`);
     }
     return null;
   }

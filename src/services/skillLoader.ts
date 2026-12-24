@@ -4,6 +4,7 @@ import { config } from "../config/config.js";
 import { criticalLogService } from "./criticalLog.js";
 import { uploadSkillToDrive } from "../tools/skills.js";
 import { dbService } from "../database/db.js";
+import { formatSafeErrorForLog, formatSafeUserAlias } from "./security.js";
 import fs from "fs";
 import path from "path";
 
@@ -38,7 +39,7 @@ export const skillLoader = {
     try {
       const token = await dbService.getUserToken(userId);
       if (!token || !token.refresh_token) {
-        console.log(`ℹ️ [Skill Loader] Usuario ${userId} sin token de Google, omitiendo syncSkillsFromDrive.`);
+        console.log(`ℹ️ [Skill Loader] actor=${formatSafeUserAlias(userId)} sin token de Google, omitiendo syncSkillsFromDrive.`);
         return;
       }
 
@@ -50,13 +51,13 @@ export const skillLoader = {
         if (fs.existsSync(localSkillsDir)) {
           const localFolders = fs.readdirSync(localSkillsDir);
           if (localFolders.length > 0) {
-            console.log(`ℹ️ [Skill Loader] Caché válida para usuario ${userId} (TTL: 20 min, ${localFolders.length} skills locales). Omitiendo re-descargas de Drive.`);
+            console.log(`ℹ️ [Skill Loader] Caché válida actor=${formatSafeUserAlias(userId)} (TTL: 20 min, ${localFolders.length} skills locales). Omitiendo re-descargas de Drive.`);
             return;
           }
         }
       }
 
-      console.log(`🔄 [Skill Loader] Sincronizando habilidades desde Drive para usuario ${userId}...`);
+      console.log(`🔄 [Skill Loader] Sincronizando habilidades desde Drive actor=${formatSafeUserAlias(userId)}...`);
       
       const skillsFolderId = await configManager.getOrCreateFolderPath(userId, ["silvania", "skills"]);
       if (!fs.existsSync(localSkillsDir)) {
@@ -142,7 +143,7 @@ export const skillLoader = {
           }
         } catch (seedErr: any) {
           // Si falla seed -> log warning, 0 skills, sin alerta al usuario ni CRITICAL de producto
-          console.warn(`⚠️ [Skill Loader] Aviso al seedear skills built-in para usuario ${userId}:`, seedErr.message);
+          console.warn(`⚠️ [Skill Loader] Aviso al seedear skills built-in actor=${formatSafeUserAlias(userId)}:`, formatSafeErrorForLog(seedErr));
         }
       } else if (driveSkillsCount > 0 && !newSkillsMap.has("sheets-plantillas-pro") && config.skills?.seedBuiltin !== false) {
         // Aditivo seguro: si ya existen skills en Drive pero falta sheets-plantillas-pro, añadirla sin tocar las existentes
@@ -158,17 +159,17 @@ export const skillLoader = {
               driveSkillsCount++;
               downloadCount++;
               newSkillsMap.set("sheets-plantillas-pro", { fileId: "seeded", modifiedTime: "" });
-              console.log(`✅ [Skill Loader] Skill built-in 'sheets-plantillas-pro' añadida a Drive para usuario ${userId}.`);
+              console.log(`✅ [Skill Loader] Skill built-in 'sheets-plantillas-pro' añadida a Drive actor=${formatSafeUserAlias(userId)}.`);
             }
           }
         } catch (addSkillErr: any) {
-          console.warn(`⚠️ [Skill Loader] No se pudo añadir 'sheets-plantillas-pro' en Drive:`, addSkillErr.message);
+          console.warn(`⚠️ [Skill Loader] No se pudo añadir 'sheets-plantillas-pro' en Drive:`, formatSafeErrorForLog(addSkillErr));
         }
       }
 
       // Usuario nuevo o Drive sin skills: 0 o <= 3 built-in = OK. Log info, NO alerta crítica.
       if (driveSkillsCount <= 3) {
-        console.log(`ℹ️ [Skill Loader] Usuario ${userId} con ${driveSkillsCount} habilidades activas (OK - usuario nuevo o catálogo mínimo built-in).`);
+        console.log(`ℹ️ [Skill Loader] actor=${formatSafeUserAlias(userId)} con ${driveSkillsCount} habilidades activas (OK - usuario nuevo o catálogo mínimo built-in).`);
       }
 
       // Si en la carpeta canónica sigue habiendo 0 skills pero en el entorno local sí existen:
@@ -197,11 +198,11 @@ export const skillLoader = {
                 }
               }
             } catch (skillUploadErr: any) {
-              console.warn(`⚠️ [Skill Loader] Error al re-subir skill '${f}' a Drive:`, skillUploadErr.message);
+              console.warn(`⚠️ [Skill Loader] Error al re-subir skill '${f}' a Drive:`, formatSafeErrorForLog(skillUploadErr));
             }
           }
         } else {
-          console.log(`ℹ️ [Skill Loader] Omitiendo re-subida de skills locales para usuario ${userId} con cuenta ${currentUserEmail} (protección contra copia de catálogo admin a cuentas demo/ajenas).`);
+          console.log(`ℹ️ [Skill Loader] Omitiendo re-subida de skills locales actor=${formatSafeUserAlias(userId)} (protección contra copia de catálogo admin a cuentas demo/ajenas).`);
         }
       }
 
@@ -227,7 +228,7 @@ export const skillLoader = {
         skills: newSkillsMap
       });
 
-      console.log(`✅ [Skill Loader] Sincronización de habilidades completada para usuario ${userId}: ${driveSkillsCount} skills activas (${downloadCount} descargas, ${omittedCount} omitidas por caché).`);
+      console.log(`✅ [Skill Loader] Sincronización de habilidades completada actor=${formatSafeUserAlias(userId)}: ${driveSkillsCount} skills activas (${downloadCount} descargas, ${omittedCount} omitidas por caché).`);
     } catch (err: any) {
       const msg = err.message || "";
       const lowerMsg = msg.toLowerCase();
@@ -249,7 +250,7 @@ export const skillLoader = {
 
       if (isAuthOrPermErr) {
         // Degradar en silencio (skills locales si existen; si no, vacío). Log info, NO alerta crítica.
-        console.warn(`ℹ️ [Skill Loader] Degradación silenciosa de habilidades para usuario ${userId} (${msg}). Conservando estado seguro.`);
+        console.warn(`ℹ️ [Skill Loader] Degradación silenciosa de habilidades actor=${formatSafeUserAlias(userId)} (${formatSafeErrorForLog(msg)}). Conservando estado seguro.`);
         return;
       }
 
@@ -257,10 +258,10 @@ export const skillLoader = {
       try {
         await criticalLogService.logCritical(
           "Fallo Sincronización Habilidades (syncSkillsFromDrive)",
-          `Error inesperado al sincronizar habilidades para usuario ${userId}: ${msg}`
+          `Error inesperado al sincronizar habilidades actor=${formatSafeUserAlias(userId)}: ${formatSafeErrorForLog(msg)}`
         );
       } catch (logErr: any) {
-        console.warn(`⚠️ [Skill Loader] Error registrando alerta crítica al admin:`, logErr.message);
+        console.warn(`⚠️ [Skill Loader] Error registrando alerta crítica al admin:`, formatSafeErrorForLog(logErr));
       }
     }
   }

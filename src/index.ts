@@ -5,7 +5,7 @@ import { config } from "./config/config.js";
 import { runAgent } from "./agent/agent.js";
 import { dbService } from "./database/db.js";
 import { audioService } from "./services/audio.js";
-import { voiceService, cleanTextForTTS, correctTranscription } from "./services/voice.js";
+import { voiceService, cleanTextForTTS, correctTranscription, buildVoiceSpeechSummary } from "./services/voice.js";
 import { llmService } from "./services/llm.js";
 import { fileManager } from "./services/fileManager.js";
 import express from "express";
@@ -19,6 +19,8 @@ import {
   checkMaliciousFilename, 
   checkWebWidgetThreat,
   formatSafeErrorForLog,
+  formatSafeOpaqueRef,
+  formatSafeUserAlias,
   sanitizeControlChars,
   sanitizeWidgetHistory,
   handleSecurityAlert, 
@@ -1053,7 +1055,7 @@ app.post("/stripe-webhook", express.raw({ type: "application/json" }), async (re
             await dbService.createOrUpdateSubscription(userId, "active", stripeCustomerId, stripeSubscriptionId, null);
             const newCaps = await resolveUserCapabilities(userId).catch(() => null);
             if (newCaps) syncTelegramCommandMenuForUser(userId, newCaps).catch(() => {});
-            console.log(`✅ Suscripción de usuario ${userId} confirmada/renovada.`);
+            console.log(`✅ Suscripción de actor=${formatSafeUserAlias(userId)} confirmada/renovada.`);
           }
         }
         break;
@@ -1272,7 +1274,7 @@ app.post("/api/unipile/webhook", rateLimiter(120, 60000), express.json(), async 
       const mappedOwner = dbService.getUserIdByUnipileAccount(disconnectEv.accountId);
       const ownerId = disconnectEv.userId || mappedOwner || 0;
       if (!ownerId) {
-        console.warn(`ℹ️ [Unipile Webhook] Desconexión ignorada para account desconocido ${disconnectEv.accountId}`);
+        console.warn(`ℹ️ [Unipile Webhook] Desconexión ignorada para account desconocido (${formatSafeOpaqueRef(disconnectEv.accountId, "acc")})`);
         return res.json({ ignored: true, reason: "unmapped_account_disconnect" });
       }
       dbService.upsertUnipileAccount(
@@ -1282,7 +1284,7 @@ app.post("/api/unipile/webhook", rateLimiter(120, 60000), express.json(), async 
         null,
         "disconnected"
       );
-      console.warn(`⚠️ [Unipile Webhook] Cuenta desconectada: ${disconnectEv.accountId} (${disconnectEv.provider}) status=${disconnectEv.status}`);
+      console.warn(`⚠️ [Unipile Webhook] Cuenta desconectada: ${formatSafeOpaqueRef(disconnectEv.accountId, "acc")} (${disconnectEv.provider}) status=${disconnectEv.status}`);
 
       // Evento proactivo deduplicado (Fase C): recordatorio en cola si la desconexión persiste
       dispatchProactiveBusinessEvent(
@@ -1326,11 +1328,11 @@ app.post("/api/unipile/webhook", rateLimiter(120, 60000), express.json(), async 
       return res.json({ ignored: true, reason: "non_message_or_empty" });
     }
     if (parsed.isSelf) {
-      console.log(`ℹ️ [Unipile Webhook] Auto-eco saliente ignorado (account=${parsed.accountId || "-"} chat=${parsed.chatId})`);
+      console.log(`ℹ️ [Unipile Webhook] Auto-eco saliente ignorado (account=${formatSafeOpaqueRef(parsed.accountId, "acc")} chat=${formatSafeOpaqueRef(parsed.chatId, "wa")})`);
       return res.json({ ignored: true, reason: "self_echo" });
     }
     console.log(
-      `💬 [Unipile Webhook] Inbound ${parsed.provider} chat=${parsed.chatId} sender=${parsed.senderProviderId || parsed.senderId || "-"} voice=${Boolean(parsed.isVoiceMessage)}`
+      `💬 [Unipile Webhook] Inbound ${parsed.provider} chat=${formatSafeOpaqueRef(parsed.chatId, "wa")} sender=${formatSafeOpaqueRef(parsed.senderProviderId || parsed.senderId || "-", "snd")} voice=${Boolean(parsed.isVoiceMessage)}`
     );
 
     if (!parsed.accountId) {
@@ -1339,7 +1341,7 @@ app.post("/api/unipile/webhook", rateLimiter(120, 60000), express.json(), async 
     }
     const targetUserId = dbService.getUserIdByUnipileAccount(parsed.accountId);
     if (!targetUserId) {
-      console.warn(`⚠️ [Unipile Webhook] account_id=${parsed.accountId} no mapeado en servidor; ignorado.`);
+      console.warn(`⚠️ [Unipile Webhook] account=${formatSafeOpaqueRef(parsed.accountId, "acc")} no mapeado en servidor; ignorado.`);
       return res.json({ ignored: true, reason: "unmapped_account" });
     }
 
@@ -1422,7 +1424,7 @@ app.post("/api/unipile/webhook", rateLimiter(120, 60000), express.json(), async 
               }
               isOwnerWa = true;
               console.log(
-                `👑 [Unipile Webhook] Chat @lid ${parsed.chatId} resuelto automáticamente como Dueño (${resolvedCandidates.join(", ")})`
+                `👑 [Unipile Webhook] Chat @lid ${formatSafeOpaqueRef(parsed.chatId, "wa")} resuelto automáticamente como Dueño (actor=${formatSafeUserAlias(targetUserId)})`
               );
             }
           }
@@ -1447,46 +1449,59 @@ app.post("/api/unipile/webhook", rateLimiter(120, 60000), express.json(), async 
       );
 
       let agentReply: string;
-      const waBgCtrl = !isWaSlashCmd && !waMktMatch
-        ? await handleOwnerBackgroundControlMessage(
-            {
-              userId: targetUserId,
-              text: trimmedOwnerMsg,
-              channel: "whatsapp",
-              chatId: parsed.chatId,
-            },
-            buildBackgroundTaskDeps()
-          )
-        : { handled: false };
-
-      if (waBgCtrl.handled && waBgCtrl.replyText) {
-        agentReply = waBgCtrl.replyText;
-      } else if (isWaSlashCmd) {
-        agentReply =
-          "👑 Tu WhatsApp personal ya está vinculado y autorizado como Dueño de CoreAgent (no necesitas escanear QR ni ejecutar /whatsapp aquí).\n\n" +
-          "Los comandos con barra (/) se configuran en Telegram (@Silvania_Core_Agent_Bot). Aquí en WhatsApp háblame directamente en lenguaje natural (texto o nota de voz).\n\n" +
-          "Ejemplos que ya puedes pedirme aquí ahora mismo:\n" +
-          "• \"Lista mis últimos correos\"\n" +
-          "• \"Crea una cita mañana a las 10:00\"\n" +
-          "• \"Hazme un presupuesto dental para Laura según mi tabla de leads\"";
-      } else if (waMktMatch) {
-        const mktCmdName = waMktMatch[1].toLowerCase();
-        const rawMktArgs = (waMktMatch[2] || "").trim();
-        const normalizedArgs = /^(?:campa[ñn]a|campaign)$/i.test(mktCmdName)
-          ? (rawMktArgs ? `campaña ${rawMktArgs}` : "campaña")
-          : rawMktArgs;
-        agentReply = await dispatchOwnerMarketingFromWhatsApp(targetUserId, normalizedArgs);
+      let waForceReadAloud = false;
+      const waReadAloud = !isWaSlashCmd && !waMktMatch ? parseReadAloudPreviousMessageIntent(trimmedOwnerMsg) : { matched: false, alsoText: false };
+      if (waReadAloud.matched) {
+        const lastAssistant = await dbService.getLastAssistantMessage(targetUserId);
+        if (!lastAssistant) {
+          agentReply = "ℹ️ No tengo una respuesta anterior reciente para leer en voz alta. Pídeme primero lo que necesites.";
+        } else {
+          agentReply = lastAssistant;
+          waForceReadAloud = true;
+        }
       } else {
-        agentReply = await runAgent(targetUserId, effectiveText, {
-          inboundWasAudio,
-          channel: "whatsapp",
-          authorizedRecipient: parsed.chatId,
-        });
+        const waBgCtrl = !isWaSlashCmd && !waMktMatch
+          ? await handleOwnerBackgroundControlMessage(
+              {
+                userId: targetUserId,
+                text: trimmedOwnerMsg,
+                channel: "whatsapp",
+                chatId: parsed.chatId,
+              },
+              buildBackgroundTaskDeps()
+            )
+          : { handled: false };
+
+        if (waBgCtrl.handled && waBgCtrl.replyText) {
+          agentReply = waBgCtrl.replyText;
+        } else if (isWaSlashCmd) {
+          agentReply =
+            "👑 Tu WhatsApp personal ya está vinculado y autorizado como Dueño de CoreAgent (no necesitas escanear QR ni ejecutar /whatsapp aquí).\n\n" +
+            "Los comandos con barra (/) se configuran en Telegram (@Silvania_Core_Agent_Bot). Aquí en WhatsApp háblame directamente en lenguaje natural (texto o nota de voz).\n\n" +
+            "Ejemplos que ya puedes pedirme aquí ahora mismo:\n" +
+            "• \"Lista mis últimos correos\"\n" +
+            "• \"Crea una cita mañana a las 10:00\"\n" +
+            "• \"Hazme un presupuesto dental para Laura según mi tabla de leads\"";
+        } else if (waMktMatch) {
+          const mktCmdName = waMktMatch[1].toLowerCase();
+          const rawMktArgs = (waMktMatch[2] || "").trim();
+          const normalizedArgs = /^(?:campa[ñn]a|campaign)$/i.test(mktCmdName)
+            ? (rawMktArgs ? `campaña ${rawMktArgs}` : "campaña")
+            : rawMktArgs;
+          agentReply = await dispatchOwnerMarketingFromWhatsApp(targetUserId, normalizedArgs);
+        } else {
+          agentReply = await runAgent(targetUserId, effectiveText, {
+            inboundWasAudio,
+            channel: "whatsapp",
+            authorizedRecipient: parsed.chatId,
+          });
+        }
       }
 
       const formattedText = formatWhatsAppReplyText(agentReply || "Listo.");
       const forceVoice =
-        /\b(?:con\s+voz|nota\s+de\s+voz|en\s+voz\s+alta|por\s+voz|m[aá]ndame\s+(?:un\s+)?audio|env[ií]a(?:me)?\s+(?:un\s+)?audio|d[ií]melo\s+(?:por|con)\s+(?:voz|audio)|responde\s+con\s+(?:voz|audio)|l[eé]eme(?:lo|la)?|l[eé]e(?:lo|la)?(?:\s+en\s+voz\s+alta)?|rep[ií]telo\s+(?:por|con)\s+(?:voz|audio)|dame\s+(?:la\s+respuesta|eso|el\s+resumen)\s+en\s+voz(?:\s+alta)?)\b/i.test(
+        waForceReadAloud ||
+        /\b(?:con\s+voz|nota\s+de\s+voz|nota\s+de\s+audio|en\s+audio|por\s+audio|respuesta\s+hablada|en\s+voz\s+alta|por\s+voz|m[aá]ndame\s+(?:un\s+)?audio|env[ií]a(?:me)?\s+(?:un\s+)?audio|d[ií]melo\s+(?:por|con)\s+(?:voz|audio)|responde\s+con\s+(?:voz|audio)|l[eé]eme(?:lo|la)?|l[eé]e(?:lo|la)?(?:\s+en\s+voz\s+alta)?|rep[ií]telo\s+(?:por|con)\s+(?:voz|audio)|dame\s+(?:la\s+respuesta|eso|el\s+resumen)\s+(?:hablad[oa]|en\s+(?:voz|audio)))\b/i.test(
           effectiveText
         );
       const userVoice = await dbService.getUserVoice(targetUserId).catch(() => "Alvaro");
@@ -1501,7 +1516,7 @@ app.post("/api/unipile/webhook", rateLimiter(120, 60000), express.json(), async 
         voiceName: userVoice,
       });
       console.log(
-        `👑 [Unipile Webhook] CoreAgent dueño respondió en WhatsApp chat=${parsed.chatId} textSent=${waRes.textSent} voiceSent=${waRes.voiceSent}`
+        `👑 [Unipile Webhook] CoreAgent dueño respondió en WhatsApp actor=${formatSafeUserAlias(targetUserId)} chat=${formatSafeOpaqueRef(parsed.chatId, "wa")} textSent=${waRes.textSent} voiceSent=${waRes.voiceSent}`
       );
       await sendPendingWhatsAppGeneratedDocuments(targetUserId, parsed.chatId, parsed.accountId);
       if (!waRes.textSent) {
@@ -1531,7 +1546,7 @@ app.post("/api/unipile/webhook", rateLimiter(120, 60000), express.json(), async 
     if (!isMetricsAdminUser(targetUserId)) {
       const targetCaps = await resolveUserCapabilities(targetUserId).catch(() => null);
       if (!targetCaps || (!hasExternalChannelsAccess(targetCaps) && !targetCaps.modules.setter)) {
-        console.log(`🔒 [Unipile Webhook] Setter bloqueado para usuario ${targetUserId} (plan ${targetCaps?.planKey || "free"} sin Pro/Setter).`);
+        console.log(`🔒 [Unipile Webhook] Setter bloqueado para actor=${formatSafeUserAlias(targetUserId)} (plan ${targetCaps?.planKey || "free"} sin Pro/Setter).`);
         return res.json({ ignored: true, reason: "plan_inactive" });
       }
     }
@@ -2085,7 +2100,7 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json({ limit: "32kb
       try {
         await safeSendMessage(bot, recipientId, notifyMessage);
       } catch (tgErr: any) {
-        console.warn(`⚠️ Reintento en texto plano para notificación Telegram de cita web (${recipientId}):`, tgErr.message);
+        console.warn(`⚠️ Reintento en texto plano para notificación Telegram de cita web actor=${formatSafeUserAlias(recipientId)}:`, formatSafeErrorForLog(tgErr));
         try {
           await bot.api.sendMessage(
             recipientId,
@@ -2093,7 +2108,7 @@ app.post("/api/widget/book", rateLimiter(15, 60000), express.json({ limit: "32kb
             { link_preview_options: { is_disabled: true } }
           );
         } catch (plainErr: any) {
-          console.warn(`⚠️ No se pudo enviar notificación Telegram de cita web (${recipientId}):`, plainErr.message);
+          console.warn(`⚠️ No se pudo enviar notificación Telegram de cita web actor=${formatSafeUserAlias(recipientId)}:`, formatSafeErrorForLog(plainErr));
         }
       }
     }
@@ -3132,18 +3147,285 @@ async function safeSendMessage(botInstance: Bot, userId: number, text: string) {
   }
 }
 
-function buildBackgroundTaskDeps(): BackgroundTaskDeps {
+export function parseReadAloudPreviousMessageIntent(rawText: string): {
+  matched: boolean;
+  alsoText: boolean;
+} {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed || trimmed.startsWith("/") || trimmed.length > 100) {
+    return { matched: false, alsoText: false };
+  }
+  const norm = trimmed
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[¡!¿?.,;:]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (
+    /\b(?:en\s+\d+|dentro\s+de|manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo|agenda|calendar|gmail|correo|drive|hoja|sheet|busca|investiga|presupuesto|factura|como\s+funciona|que\s+es|por\s+que)\b/i.test(
+      norm
+    )
+  ) {
+    return { matched: false, alsoText: false };
+  }
+
+  const cleanRef = norm
+    .replace(/\b(?:por\s+favor|porfa|silvania|ahora|mismo|y\s+(?:en\s+|por\s+)?texto|tambien\s+(?:en\s+)?texto)\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const matchesRefPattern =
+    /^(?:leeme|lee)(?:\s+(?:esto|eso|lo\s+ultimo|lo\s+anterior|(?:la|tu)\s+respuesta(?:\s+anterior)?))?$/i.test(cleanRef) ||
+    /^(?:leelo|leela|dilo|reproducelo|reproducilo)(?:\s+(?:en\s+voz(?:\s+alta)?|en\s+audio|por\s+(?:voz|audio)))?$/i.test(cleanRef) ||
+    /^(?:dame|pasame|enviame|mandame|ponme|quiero|repite(?:lo|melo)?|responde(?:me)?|respuesta)(?:\s+(?:la|el|tu|esa|esta|eso|esto|lo))?(?:\s+(?:respuesta|ultimo(?:\s+mensaje)?|anterior))?(?:\s+(?:hablada|hablado|en\s+(?:nota\s+de\s+)?(?:audio|voz)|por\s+(?:audio|voz)|con\s+voz|en\s+voz\s+alta))$/i.test(
+      cleanRef
+    ) ||
+    /^(?:la\s+)?respuesta\s+(?:hablada|en\s+(?:nota\s+de\s+)?audio|por\s+voz|con\s+voz)$/i.test(cleanRef) ||
+    /^(?:en\s+)?nota\s+de\s+(?:audio|voz)$/i.test(cleanRef);
+
+  if (!matchesRefPattern) return { matched: false, alsoText: false };
+  const alsoText = /\b(?:y\s+(?:en\s+|por\s+)?texto|tambien\s+(?:en\s+)?texto)\b/i.test(norm);
+  return { matched: true, alsoText };
+}
+
+const TTS_MAX_CHARS = 3600;
+const TTS_MAX_CHUNKS = 4;
+const TTS_MAX_FILE_BYTES = 15 * 1024 * 1024;
+const TTS_RATE_WINDOW_MS = 60_000;
+const TTS_MAX_PER_MINUTE = 6;
+const ttsRequestTimestampsByUser = new Map<number, number[]>();
+
+export function clearTtsRateLimitForUser(userId?: number): void {
+  if (typeof userId === "number") {
+    ttsRequestTimestampsByUser.delete(userId);
+  } else {
+    ttsRequestTimestampsByUser.clear();
+  }
+}
+
+export async function sendTelegramVoiceChunks(
+  targetUserId: number,
+  rawTextForSpeech: string,
+  opts?: {
+    caption?: string;
+    voiceChoice?: string;
+    forceSummaryOnTable?: boolean;
+    shouldCancel?: () => boolean;
+    now?: () => Date;
+    skipRateLimit?: boolean;
+    synthesize?: (text: string, userId: number, voiceChoice?: string, maxChunkChars?: number) => Promise<string[]>;
+    sendVoice?: (userId: number, audioPath: string, caption?: string) => Promise<any>;
+  }
+): Promise<{ ok: boolean; sentCount: number; error?: string }> {
+  if (opts?.shouldCancel?.()) {
+    return { ok: false, sentCount: 0, error: "task_cancelled" };
+  }
+
+  let speechInput =
+    opts?.forceSummaryOnTable && isProspectionOrTableResponse(rawTextForSpeech)
+      ? buildVoiceSpeechSummary(rawTextForSpeech, 1100)
+      : cleanTextForTTS(rawTextForSpeech);
+
+  if (!speechInput) {
+    return { ok: false, sentCount: 0, error: "Sin contenido locutable tras limpiar formato." };
+  }
+
+  if (speechInput.length > TTS_MAX_CHARS) {
+    speechInput = buildVoiceSpeechSummary(rawTextForSpeech, 3200);
+  }
+
+  if (!opts?.skipRateLimit && targetUserId > 0) {
+    const nowMs = opts?.now ? opts.now().getTime() : Date.now();
+    const recent = (ttsRequestTimestampsByUser.get(targetUserId) || []).filter(
+      (ts) => nowMs - ts >= 0 && nowMs - ts < TTS_RATE_WINDOW_MS
+    );
+    if (recent.length >= TTS_MAX_PER_MINUTE) {
+      ttsRequestTimestampsByUser.set(targetUserId, recent);
+      return {
+        ok: false,
+        sentCount: 0,
+        error: `Límite de frecuencia de audio alcanzado (máx. ${TTS_MAX_PER_MINUTE} notas por minuto).`,
+      };
+    }
+    recent.push(nowMs);
+    ttsRequestTimestampsByUser.set(targetUserId, recent);
+  }
+
+  const ttsFn = opts?.synthesize || ((txt, uId, v, m) => voiceService.textToSpeech(txt, uId, v, m));
+  const sendFn =
+    opts?.sendVoice ||
+    (async (uId: number, audioPath: string, caption?: string) => {
+      try {
+        return await bot.api.sendVoice(
+          uId,
+          new InputFile(audioPath),
+          caption ? { caption: caption.slice(0, 1000) } : undefined
+        );
+      } catch (voiceErr: any) {
+        if (/VOICE_MESSAGES_FORBIDDEN/i.test(String(voiceErr?.message || voiceErr?.description || ""))) {
+          return await bot.api.sendAudio(
+            uId,
+            new InputFile(audioPath),
+            caption ? { caption: caption.slice(0, 1000) } : undefined
+          );
+        }
+        throw voiceErr;
+      }
+    });
+
+  let audioPaths: string[] = [];
+  let sentCount = 0;
+  try {
+    if (opts?.shouldCancel?.()) {
+      return { ok: false, sentCount: 0, error: "task_cancelled" };
+    }
+    audioPaths = await ttsFn(speechInput, targetUserId, opts?.voiceChoice);
+    if (!Array.isArray(audioPaths) || audioPaths.length === 0) {
+      return { ok: false, sentCount: 0, error: "No se pudo generar el archivo de audio (TTS vacío)." };
+    }
+    const boundedPaths = audioPaths.slice(0, TTS_MAX_CHUNKS);
+    for (let i = 0; i < boundedPaths.length; i++) {
+      if (opts?.shouldCancel?.()) {
+        return { ok: false, sentCount, error: "task_cancelled" };
+      }
+      const fp = boundedPaths[i];
+      if (!fp || !fs.existsSync(fp)) {
+        return { ok: false, sentCount, error: "El archivo temporal de audio no existe." };
+      }
+      const fileBytes = fs.statSync(fp).size;
+      if (fileBytes <= 0 || fileBytes > TTS_MAX_FILE_BYTES) {
+        return {
+          ok: false,
+          sentCount,
+          error: `El archivo de audio excede el límite permitido (${Math.round(fileBytes / 1024)} KB).`,
+        };
+      }
+      await sendFn(targetUserId, fp, i === 0 ? opts?.caption : undefined);
+      sentCount++;
+    }
+    return { ok: true, sentCount };
+  } catch (err: any) {
+    return {
+      ok: false,
+      sentCount,
+      error: formatSafeErrorForLog(err) || "Fallo al enviar nota de voz",
+    };
+  } finally {
+    for (const fp of audioPaths) {
+      try {
+        if (fp && fs.existsSync(fp)) fs.unlinkSync(fp);
+      } catch {}
+    }
+  }
+}
+
+export async function handleTelegramReadAloudTurn(
+  userId: number,
+  rawText: string,
+  deps?: {
+    getLastAssistantMessage?: (userId: number) => Promise<string | null>;
+    getMuteVoice?: (userId: number) => Promise<boolean>;
+    setMuteVoice?: (userId: number, mute: boolean) => Promise<void>;
+    sendVoiceChunks?: (
+      userId: number,
+      text: string,
+      opts?: { caption?: string; forceSummaryOnTable?: boolean }
+    ) => Promise<{ ok: boolean; sentCount: number; error?: string }>;
+    sendTextReply?: (userId: number, text: string) => Promise<void>;
+  }
+): Promise<{ handled: boolean; audioSent: boolean; usedFallbackText: boolean; replyText?: string }> {
+  const intent = parseReadAloudPreviousMessageIntent(rawText);
+  if (!intent.matched) {
+    return { handled: false, audioSent: false, usedFallbackText: false };
+  }
+
+  const getLastFn = deps?.getLastAssistantMessage || ((uid) => dbService.getLastAssistantMessage(uid));
+  const getMuteFn = deps?.getMuteVoice || ((uid) => dbService.getMuteVoice(uid));
+  const setMuteFn = deps?.setMuteVoice || ((uid, val) => dbService.setMuteVoice(uid, val));
+  const voiceFn =
+    deps?.sendVoiceChunks || ((uid, txt, opts) => sendTelegramVoiceChunks(uid, txt, opts));
+  const replyTextFn =
+    deps?.sendTextReply ||
+    (async (uid, txt) => {
+      await safeSendMessageWithResult(bot, uid, txt);
+    });
+
+  const lastAssistantMsg = await getLastFn(userId);
+  if (!lastAssistantMsg || !lastAssistantMsg.trim()) {
+    const emptyNotice =
+      "ℹ️ No tengo ninguna respuesta anterior reciente para leer en voz alta. Envíame primero tu consulta o pídeme una respuesta hablada directamente.";
+    await replyTextFn(userId, emptyNotice);
+    return { handled: true, audioSent: false, usedFallbackText: true, replyText: emptyNotice };
+  }
+
+  const wasMuted = await getMuteFn(userId).catch(() => false);
+  if (wasMuted) {
+    await setMuteFn(userId, false).catch(() => {});
+  }
+
+  const voiceRes = await voiceFn(userId, lastAssistantMsg, { forceSummaryOnTable: true });
+  if (voiceRes.ok) {
+    if (intent.alsoText) {
+      await replyTextFn(userId, lastAssistantMsg);
+    }
+    return { handled: true, audioSent: true, usedFallbackText: false };
+  }
+
+  const safeErr = formatSafeErrorForLog(voiceRes.error || "TTS no disponible");
+  const fallbackMsg = `⚠️ **No pude generar ni enviar la nota de audio (${safeErr}). Aquí tienes la lectura por escrito:**\n\n${lastAssistantMsg}`;
+  await replyTextFn(userId, fallbackMsg);
+  return { handled: true, audioSent: false, usedFallbackText: true, replyText: fallbackMsg };
+}
+
+export function buildBackgroundTaskDeps(): BackgroundTaskDeps {
   return {
     telegramSender: async (targetUserId, text, opts) =>
       await safeSendMessageWithResult(bot, targetUserId, text, opts),
-    whatsappSender: async (_ownerUserId, chatId, text, accountId) => {
-      const [{ unipileService }, { formatWhatsAppReplyText }] = await Promise.all([
-        import("./services/unipileService.js"),
+    telegramVoiceSender: async (targetUserId, text, opts) => {
+      const res = await sendTelegramVoiceChunks(targetUserId, text, {
+        caption: opts?.caption,
+        forceSummaryOnTable: true,
+        shouldCancel: opts?.shouldCancel,
+      });
+      return { ok: res.ok, error: res.error };
+    },
+    whatsappSender: async (ownerUserId, chatId, text, accountId, opts) => {
+      const [{ whatsappVoiceService, formatWhatsAppReplyText }] = await Promise.all([
         import("./services/whatsappVoice.js"),
       ]);
+      const wantAudio = opts?.deliveryFormat === "audio";
       const formatted = formatWhatsAppReplyText(text);
-      const sendRes = await unipileService.sendWhatsAppText(chatId, formatted, accountId);
-      return { ok: sendRes.ok, error: sendRes.error };
+      const userVoice = wantAudio
+        ? await dbService.getUserVoice(ownerUserId).catch(() => "Alvaro")
+        : "Alvaro";
+      const sendRes = await whatsappVoiceService.sendReplyWithOptionalVoice({
+        chatId,
+        text: formatted,
+        channel: "WHATSAPP",
+        accountId,
+        forceVoice: wantAudio,
+        userId: ownerUserId,
+        voiceName: userVoice,
+      });
+      if (wantAudio && sendRes.textSent && !sendRes.voiceSent) {
+        await whatsappVoiceService
+          .sendReplyWithOptionalVoice({
+            chatId,
+            text: `⚠️ No pude generar ni enviar la nota de audio (${formatSafeErrorForLog(sendRes.voiceError || "TTS no disponible")}); arriba tienes la respuesta por escrito.`,
+            channel: "WHATSAPP",
+            accountId,
+            skipVoice: true,
+          })
+          .catch(() => {});
+      }
+      return {
+        ok: sendRes.textSent,
+        error: sendRes.textError,
+        voiceSent: sendRes.voiceSent,
+        voiceError: sendRes.voiceError,
+      };
     },
   };
 }
@@ -3376,7 +3658,7 @@ async function bootstrapUserDriveFolders(userId: number, caps?: UserPlanCapabili
 
     for (const p of standardPaths) {
       const folderId = await folderCacheService.getOrCreateFolderPath(userId, p);
-      console.log(`📁 [Drive Bootstrap] ${p.join("/")} -> ID: ${folderId}`);
+      console.log(`📁 [Drive Bootstrap] ${p.join("/")} -> ${formatSafeOpaqueRef(folderId, "drv")} actor=${formatSafeUserAlias(userId)}`);
     }
 
     // Bootstrap idempotente de perfil unificado silvania/negocio/, config.json y silvania/coreagent/
@@ -3384,7 +3666,7 @@ async function bootstrapUserDriveFolders(userId: number, caps?: UserPlanCapabili
       const { userWorkspaceProfile } = await import("./services/userWorkspaceProfile.js");
       await userWorkspaceProfile.bootstrapUserWorkspace(userId);
     } catch (profErr: any) {
-      console.warn(`⚠️ [Drive Bootstrap] Error en bootstrap silvania/negocio/:`, profErr.message);
+      console.warn(`⚠️ [Drive Bootstrap] Error en bootstrap silvania/negocio/:`, formatSafeErrorForLog(profErr));
     }
 
     try {
@@ -3393,15 +3675,15 @@ async function bootstrapUserDriveFolders(userId: number, caps?: UserPlanCapabili
 
       if (effectiveCaps.modules.setter) {
         await agentProfilesService.ensureSetterStructure(userId, true);
-        console.log(`🎯 [Drive Bootstrap] Carpetas silvania/setter/ listas según plan (${effectiveCaps.planKey}) para usuario ${userId}.`);
+        console.log(`🎯 [Drive Bootstrap] Carpetas silvania/setter/ listas según plan (${effectiveCaps.planKey}) actor=${formatSafeUserAlias(userId)}.`);
       }
 
       if (effectiveCaps.modules.marketing) {
         await agentProfilesService.ensureMarketingStructure(userId, true);
-        console.log(`🎨 [Drive Bootstrap] Carpetas silvania/marketing/ listas según plan (${effectiveCaps.planKey}) para usuario ${userId}.`);
+        console.log(`🎨 [Drive Bootstrap] Carpetas silvania/marketing/ listas según plan (${effectiveCaps.planKey}) actor=${formatSafeUserAlias(userId)}.`);
       }
     } catch (modErr: any) {
-      console.warn(`⚠️ [Drive Bootstrap] Error en bootstrap de perfiles/módulos:`, modErr.message);
+      console.warn(`⚠️ [Drive Bootstrap] Error en bootstrap de perfiles/módulos:`, formatSafeErrorForLog(modErr));
     }
 
     // Sincronizar o re-subir skills a la carpeta canónica
@@ -3409,12 +3691,12 @@ async function bootstrapUserDriveFolders(userId: number, caps?: UserPlanCapabili
       const { skillLoader } = await import("./services/skillLoader.js");
       await skillLoader.syncSkillsFromDrive(userId);
     } catch (skillErr: any) {
-      console.warn(`⚠️ [Drive Bootstrap] Error en syncSkillsFromDrive durante bootstrap:`, skillErr.message);
+      console.warn(`⚠️ [Drive Bootstrap] Error en syncSkillsFromDrive durante bootstrap:`, formatSafeErrorForLog(skillErr));
     }
 
-    console.log(`✅ [Drive Bootstrap] Carpetas canónicas y del plan (${effectiveCaps.planKey}) listas para usuario ${userId}.`);
+    console.log(`✅ [Drive Bootstrap] Carpetas canónicas y del plan (${effectiveCaps.planKey}) listas actor=${formatSafeUserAlias(userId)}.`);
   } catch (err: any) {
-    console.error(`❌ [Drive Bootstrap] Error en bootstrap para usuario ${userId}:`, err.message);
+    console.error(`❌ [Drive Bootstrap] Error en bootstrap actor=${formatSafeUserAlias(userId)}:`, formatSafeErrorForLog(err));
   }
 }
 
@@ -3522,14 +3804,14 @@ app.get("/auth/google/callback", rateLimiter(10, 60000), async (req: any, res: a
       return res.status(400).send("No se pudo obtener el correo del usuario.");
     }
 
-    console.log(`🔑 Vinculando usuario ${userId} [Tier: ${creds.tier}] con el correo ${email}...`);
+    console.log(`🔑 Vinculando actor=${formatSafeUserAlias(userId)} [Tier: ${creds.tier}] con ${formatSafeOpaqueRef(email, "mail")}...`);
 
     // Detección de cambio de cuenta Google para el mismo Telegram userId
     const previousEmail = await dbService.getUserEmail(userId);
     const emailChanged = !!(previousEmail && previousEmail.trim().toLowerCase() !== email.trim().toLowerCase());
 
     if (emailChanged) {
-      console.log(`🔄 [OAuth Callback] Cambio de cuenta Google detectado para userId ${userId}: ${previousEmail} -> ${email}`);
+      console.log(`🔄 [OAuth Callback] Cambio de cuenta Google detectado actor=${formatSafeUserAlias(userId)}: ${formatSafeOpaqueRef(previousEmail, "mail")} -> ${formatSafeOpaqueRef(email, "mail")}`);
       // a) Limpiar credenciales gog del email anterior y del nuevo
       await clearUserGogCredentials(userId, previousEmail);
       await clearUserGogCredentials(userId, email);
@@ -3542,7 +3824,7 @@ app.get("/auth/google/callback", rateLimiter(10, 60000), async (req: any, res: a
       if (fs.existsSync(localSkillsDir)) {
         try {
           fs.rmSync(localSkillsDir, { recursive: true, force: true });
-          console.log(`🧹 [OAuth Callback] Directorio local de skills purgado para ${userId} tras cambio de cuenta.`);
+          console.log(`🧹 [OAuth Callback] Directorio local de skills purgado actor=${formatSafeUserAlias(userId)} tras cambio de cuenta.`);
         } catch (rmErr: any) {
           console.warn(`⚠️ [OAuth Callback] Error purgando directorio local de skills:`, rmErr.message);
         }
@@ -3618,13 +3900,13 @@ app.get("/auth/google/callback", rateLimiter(10, 60000), async (req: any, res: a
       fs.writeFileSync(tempTokenPath, JSON.stringify(tokenObj, null, 2));
 
       const importCmd = `"${executable}" auth tokens import "${tempTokenPath}"`;
-      console.log(`🔧 [gog] Importando token: ${importCmd}`);
+      console.log(`🔧 [gog] Importando token actor=${formatSafeUserAlias(userId)} (tier: ${creds.tier})`);
 
       try {
         execSync(importCmd, { env: customEnv });
-        console.log(`✅ Token importado correctamente en gog para ${email} (tier: ${creds.tier})`);
+        console.log(`✅ Token importado correctamente en gog actor=${formatSafeUserAlias(userId)} (${formatSafeOpaqueRef(email, "mail")}, tier: ${creds.tier})`);
       } catch (importErr: any) {
-        console.error("❌ Error importando token en gog:", importErr.stderr?.toString() || importErr.message);
+        console.error("❌ Error importando token en gog:", formatSafeErrorForLog(importErr.stderr?.toString() || importErr.message));
       } finally {
         try { fs.unlinkSync(tempTokenPath); } catch {}
       }
@@ -3794,9 +4076,9 @@ export async function sendMorningMessages(botInstance: Bot) {
         try {
           const built = await buildOwnerMorningBriefing(userId);
           await safeSendMessage(botInstance, userId, built.text);
-          console.log(`🌞 [Cron] Briefing matinal enviado con éxito a cuenta ${userId} (cal=${built.calendar.state}, tier=${built.calendar.oauthTier})`);
+          console.log(`🌞 [Cron] Briefing matinal enviado con éxito actor=${formatSafeUserAlias(userId)} (cal=${built.calendar.state}, tier=${built.calendar.oauthTier})`);
         } catch (err: any) {
-          console.error(`❌ [Cron] Error enviando briefing matinal a ${userId}:`, formatSafeErrorForLog(err));
+          console.error(`❌ [Cron] Error enviando briefing matinal actor=${formatSafeUserAlias(userId)}:`, formatSafeErrorForLog(err));
         }
       });
     }
@@ -3848,7 +4130,7 @@ bot.use(async (ctx, next) => {
   const isSaasOpen = true; // Habilitar acceso SaaS para todos los usuarios. Los privilegios administrativos siguen protegidos por ID.
 
   if (!isSaasOpen && !allowed.includes(userId)) {
-    console.log(`⚠️ Acceso denegado para el usuario: ${userId}`);
+    console.log(`⚠️ Acceso denegado para actor=${formatSafeUserAlias(userId)}`);
     return; // Ignorar
   }
   await next();
@@ -4390,6 +4672,33 @@ async function handleTareasCommand(ctx: any, rawArgsInput: string = "") {
   const view = formatOwnerTasksSummary(userId);
   await safeSendMessageWithResult(bot, userId, view.text, { inlineKeyboard: view.inlineKeyboard });
 }
+
+async function handleTareaCommand(ctx: any, rawArgsInput: string = "") {
+  const userId = ctx.from?.id || 0;
+  if (!userId) return;
+  const trimmed = String(rawArgsInput || "").trim();
+  const cmdText = trimmed ? `/tarea ${trimmed}` : "/tarea";
+  const res = await handleOwnerBackgroundControlMessage(
+    { userId, text: cmdText, channel: "telegram" },
+    buildBackgroundTaskDeps()
+  );
+  if (res.handled && res.replyText) {
+    if (res.inlineKeyboard && res.inlineKeyboard.length > 0) {
+      await safeSendMessageWithResult(bot, userId, res.replyText, { inlineKeyboard: res.inlineKeyboard });
+    } else {
+      await safeReply(ctx, res.replyText);
+    }
+    return;
+  }
+  await safeReply(
+    ctx,
+    "Uso: `/tarea <cuándo y qué hacer>`.\nEjemplo: `/tarea en dos minutos envíame una nota de audio con el resumen de hoy`."
+  );
+}
+
+bot.command("tarea", async (ctx) => {
+  await handleTareaCommand(ctx, ctx.match ? ctx.match.toString() : "");
+});
 
 bot.command(["tareas", "tasks"], async (ctx) => {
   await handleTareasCommand(ctx, ctx.match ? ctx.match.toString() : "");
@@ -6154,10 +6463,15 @@ async function handleVoiceChangeIntent(userId: number, rawText: string, ctx: any
     await dbService.setUserVoice(userId, "Lucia");
     const ack = "👩 He cambiado mi voz a Lucía. A partir de ahora te responderé con mi voz femenina.";
     await ctx.reply(ack);
+    let audios: string[] = [];
     try {
-      const audios = await voiceService.textToSpeech(ack, userId, "Lucia");
+      audios = await voiceService.textToSpeech(ack, userId, "Lucia");
       if (audios && audios[0]) await ctx.replyWithVoice(new InputFile(audios[0]));
-    } catch {}
+    } catch {} finally {
+      for (const fp of audios) {
+        try { if (fp && fs.existsSync(fp)) fs.unlinkSync(fp); } catch {}
+      }
+    }
     return true;
   }
 
@@ -6165,10 +6479,15 @@ async function handleVoiceChangeIntent(userId: number, rawText: string, ctx: any
     await dbService.setUserVoice(userId, "Alvaro");
     const ack = "👨 He cambiado mi voz a Álvaro. A partir de ahora te responderé con mi voz masculina.";
     await ctx.reply(ack);
+    let audios: string[] = [];
     try {
-      const audios = await voiceService.textToSpeech(ack, userId, "Alvaro");
+      audios = await voiceService.textToSpeech(ack, userId, "Alvaro");
       if (audios && audios[0]) await ctx.replyWithVoice(new InputFile(audios[0]));
-    } catch {}
+    } catch {} finally {
+      for (const fp of audios) {
+        try { if (fp && fs.existsSync(fp)) fs.unlinkSync(fp); } catch {}
+      }
+    }
     return true;
   }
 
@@ -6218,6 +6537,11 @@ bot.on("message:text", async (ctx) => {
   }
   if (/^\/(?:help|ayuda)(?:@[a-z0-9_]+)?$/i.test(trimmedCmd)) {
     await handleHelpCommand(ctx);
+    return;
+  }
+  const tareaFallback = trimmedCmd.match(/^\/tarea(?:@[a-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
+  if (tareaFallback) {
+    await handleTareaCommand(ctx, tareaFallback[1] || "");
     return;
   }
   const tareasFallback = trimmedCmd.match(/^\/(?:tareas|tasks)(?:@[a-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
@@ -6296,9 +6620,19 @@ bot.on("message:text", async (ctx) => {
 
   const textLower = text.toLowerCase();
   
+  // ─── LECTURA DIRECTA EN AUDIO DE LA RESPUESTA ANTERIOR ("léeme esto", "dame la respuesta hablada") ───
+  if (parseReadAloudPreviousMessageIntent(text).matched) {
+    await handleTelegramReadAloudTurn(userId, text, {
+      sendTextReply: async (_uid, txt) => {
+        await safeReply(ctx, txt);
+      },
+    });
+    return;
+  }
+
   // ─── CONTROL DE MUTE / SILENCIADO DE VOZ ───
   const muteKeywords = ["para voz", "para de hablar", "no hables", "desactiva voz", "modo silencio", "cállate", "callate", "silencio", "mutear"];
-  const unmuteKeywords = ["activa voz", "activa la voz", "habla", "vuelve a hablar", "desmutea", "con voz", "léeme", "leeme", "escucha"];
+  const unmuteKeywords = ["activa voz", "activa la voz", "habla", "vuelve a hablar", "desmutea", "con voz", "escucha"];
 
   const wantsMute = muteKeywords.some(keyword => textLower.includes(keyword));
   const wantsUnmute = unmuteKeywords.some(keyword => textLower.includes(keyword));
@@ -6314,12 +6648,7 @@ bot.on("message:text", async (ctx) => {
       await dbService.setMuteVoice(userId, false);
       const ackText = "🔊 ¡Modo de voz activado de nuevo! A partir de ahora te responderé con notas de voz cuando lo solicites.";
       await ctx.reply(ackText);
-      const audioPaths = await voiceService.textToSpeech(ackText, userId);
-      if (audioPaths && audioPaths.length > 0) {
-        for (const audioPath of audioPaths) {
-          await ctx.replyWithVoice(new InputFile(audioPath));
-        }
-      }
+      await sendTelegramVoiceChunks(userId, ackText);
       return;
     }
   }
@@ -6397,23 +6726,37 @@ bot.on("message:text", async (ctx) => {
     await sendPendingGeneratedDocuments(ctx, userId);
 
     // OPCIONAL: Enviar también audio (TTS) si se solicita o hay palabras clave y el bot no está silenciado
-    const isMuted = await dbService.getMuteVoice(userId);
-    if (!isMuted) {
-      const voiceKeywords = [
-        "habla", "léeme", "leeme", "di ", "di,", "reproduce", "voz", "audio", 
-        "escucha", "pronuncia", "lee ", "lee,", "lee\n", "lee la", "léela", 
-        "leela", "léelo", "leelo", "reprodúcelo", "reproducilo", "dilo", 
-        "di en voz alta", "voz alta", "lee esto", "léeme esto", "leeme esto"
-      ];
-      const shouldSendVoice = voiceKeywords.some(keyword => textLower.includes(keyword)) || textLower === "lee" || textLower === "léeme" || textLower === "leeme";
+    const explicitVoiceKeywords = [
+      "hablada", "hablado", "nota de audio", "nota de voz", "en audio", "por audio",
+      "respuesta hablada", "con voz", "en voz alta", "en voz", "por voz",
+      "léeme", "leeme", "léela", "leela", "léelo", "leelo", "reprodúcelo", "reproducilo",
+      "dilo", "dímelo hablado", "lee esto", "léeme esto", "leeme esto"
+    ];
+    const genericVoiceKeywords = [
+      "habla", "di ", "di,", "reproduce", "voz", "audio",
+      "escucha", "pronuncia", "lee ", "lee,", "lee\n", "lee la"
+    ];
+    const explicitVoiceRequested = explicitVoiceKeywords.some(keyword => textLower.includes(keyword));
+    const shouldSendVoice =
+      explicitVoiceRequested ||
+      genericVoiceKeywords.some(keyword => textLower.includes(keyword)) ||
+      textLower === "lee" ||
+      textLower === "léeme" ||
+      textLower === "leeme";
 
-      if (shouldSendVoice && !isProspectionOrTableResponse(response)) {
-        const cleanText = cleanTextForTTS(response);
-        const audioPaths = await voiceService.textToSpeech(cleanText, userId);
-        if (audioPaths && audioPaths.length > 0) {
-          for (const audioPath of audioPaths) {
-            await ctx.replyWithVoice(new InputFile(audioPath));
-          }
+    const isMuted = await dbService.getMuteVoice(userId);
+    if (explicitVoiceRequested && isMuted) {
+      await dbService.setMuteVoice(userId, false).catch(() => {});
+    }
+    if (shouldSendVoice && (!isMuted || explicitVoiceRequested)) {
+      if (explicitVoiceRequested || !isProspectionOrTableResponse(response)) {
+        const voiceSendRes = await sendTelegramVoiceChunks(userId, response, {
+          forceSummaryOnTable: explicitVoiceRequested,
+        });
+        if (!voiceSendRes.ok && explicitVoiceRequested) {
+          await ctx.reply(
+            `⚠️ No pude generar ni enviar la nota de audio (${voiceSendRes.error || "TTS no disponible"}). Arriba tienes la respuesta completa por escrito.`
+          ).catch(() => {});
         }
       }
     }
@@ -6756,7 +7099,7 @@ bot.on("message:voice", async (ctx) => {
     // 1. Transcribir
     const rawTranscribedText = await audioService.downloadAndTranscribe(fileUrl, fileName);
     const transcribedText = correctTranscription(rawTranscribedText);
-    console.log(`🎙️ Nota de voz recibida (user=${userId}, chars=${rawTranscribedText.length})`);
+    console.log(`🎙️ Nota de voz recibida actor=${formatSafeUserAlias(userId)} chars=${rawTranscribedText.length}`);
     
     // Escaneo de seguridad del audio transcrito
     const voiceThreat = checkMaliciousPattern(transcribedText);
@@ -6815,12 +7158,9 @@ bot.on("message:voice", async (ctx) => {
     // 4. Responder con voz (TTS) - Siempre en respuesta a un audio (si no está silenciado ni es prospección/tabla)
     const isMuted = await dbService.getMuteVoice(userId);
     if (!isMuted && !isProspectionOrTableResponse(response)) {
-      const cleanResponse = cleanTextForTTS(response);
-      const audioPaths = await voiceService.textToSpeech(cleanResponse, userId);
-      if (audioPaths && audioPaths.length > 0) {
-        for (const audioPath of audioPaths) {
-          await ctx.replyWithVoice(new InputFile(audioPath));
-        }
+      const voiceOut = await sendTelegramVoiceChunks(userId, response);
+      if (!voiceOut.ok) {
+        console.warn(`⚠️ [Voice] No se pudo enviar respuesta en audio actor=${formatSafeUserAlias(userId)}: ${voiceOut.error || "tts"}`);
       }
     }
   } catch (error: any) {
@@ -6844,7 +7184,7 @@ bot.on("message:video_note", async (ctx) => {
     // 1. Descargar y transcribir
     const rawTranscribedText = await audioService.downloadAndTranscribe(fileUrl, fileName);
     const transcribedText = correctTranscription(rawTranscribedText);
-    console.log(`📹 Videonota recibida (user=${userId}, chars=${rawTranscribedText.length})`);
+    console.log(`📹 Videonota recibida actor=${formatSafeUserAlias(userId)} chars=${rawTranscribedText.length}`);
 
     // Escaneo de seguridad del texto
     const threat = checkMaliciousPattern(transcribedText);
@@ -6867,12 +7207,7 @@ bot.on("message:video_note", async (ctx) => {
         await ctx.reply(courtesyReply);
         const isMuted = await dbService.getMuteVoice(userId);
         if (!isMuted) {
-          const audioPaths = await voiceService.textToSpeech(courtesyReply, userId);
-          if (audioPaths && audioPaths.length > 0) {
-            for (const audioPath of audioPaths) {
-              await ctx.replyWithVoice(new InputFile(audioPath));
-            }
-          }
+          await sendTelegramVoiceChunks(userId, courtesyReply);
         }
         return;
       }
@@ -6889,13 +7224,7 @@ bot.on("message:video_note", async (ctx) => {
     // 4. Responder con voz si no está silenciado ni es prospección/tabla
     const isMuted = await dbService.getMuteVoice(userId);
     if (!isMuted && !isProspectionOrTableResponse(response)) {
-      const cleanResponse = cleanTextForTTS(response);
-      const audioPaths = await voiceService.textToSpeech(cleanResponse, userId);
-      if (audioPaths && audioPaths.length > 0) {
-        for (const audioPath of audioPaths) {
-          await ctx.replyWithVoice(new InputFile(audioPath));
-        }
-      }
+      await sendTelegramVoiceChunks(userId, response);
     }
   } catch (error) {
     console.error("Error procesando videonota:", formatSafeErrorForLog(error));
@@ -7096,7 +7425,7 @@ bot.on("message:video", async (ctx) => {
     // 1. Descargar y transcribir
     const rawTranscribedText = await audioService.downloadAndTranscribe(fileUrl, fileName);
     const transcribedText = correctTranscription(rawTranscribedText);
-    console.log(`🎥 Video recibido (user=${userId}, chars=${rawTranscribedText.length})`);
+    console.log(`🎥 Video recibido actor=${formatSafeUserAlias(userId)} chars=${rawTranscribedText.length}`);
 
     // Escaneo de seguridad del texto
     const threat = checkMaliciousPattern(transcribedText);

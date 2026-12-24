@@ -503,6 +503,7 @@ export function buildTelegramCommandsForCapabilities(
     cmds.push(
       { command: "perfil", description: "[Config] Perfil personal, firma y objetivos" },
       { command: "negocio", description: "[Config] Ficha de empresa, objetivos y rol activo" },
+      { command: "tarea", description: "[Proactivo] Programar tarea diferida (ej. en 2 min)" },
       { command: "tareas", description: "[Proactivo] Ver, aprobar, cancelar o pausar tareas" }
     );
   }

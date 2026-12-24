@@ -10,6 +10,7 @@ const SUITES = [
   "tests/secret_log_sanitization.test.ts",
   "tests/background_tasks.test.ts",
   "tests/morning_briefing.test.ts",
+  "tests/scheduled_tasks_voice_logs.test.ts",
 ];
 
 function cleanupDbFiles(dbPath: string) {

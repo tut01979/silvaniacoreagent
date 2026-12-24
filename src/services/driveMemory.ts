@@ -4,6 +4,7 @@ import { configManager } from "./configManager.js";
 import { skillLoader } from "./skillLoader.js";
 import { criticalLogService } from "./criticalLog.js";
 import { folderCacheService, isNotFoundError, isZombieFolder } from "./folderCache.js";
+import { formatSafeErrorForLog, formatSafeOpaqueRef, formatSafeUserAlias } from "./security.js";
 import fs from "fs";
 import path from "path";
 
@@ -26,7 +27,7 @@ export const driveMemoryService = {
     folderId: string
   ): Promise<string> {
     if (isZombieFolder(folderId)) {
-      console.warn(`⚠️ [Drive Memory] Intento de uploadOrReplace para ${remoteName} en ID zombi '${folderId}'. Rechazado.`);
+      console.warn(`⚠️ [Drive Memory] Intento de uploadOrReplace para ${remoteName} en ID zombi ${formatSafeOpaqueRef(folderId, "drv")}. Rechazado.`);
       throw new Error(`File not found: ${folderId} (zombie folder)`);
     }
     try {
@@ -39,7 +40,7 @@ export const driveMemoryService = {
 
       if (files.length > 0) {
         const fileId = files[0].id;
-        console.log(`ℹ️ [Drive Memory] Reemplazando archivo existente: ${remoteName} (ID: ${fileId})`);
+        console.log(`ℹ️ [Drive Memory] Reemplazando archivo existente: ${remoteName} (${formatSafeOpaqueRef(fileId, "drv")})`);
         const uploadRes = await runGog(`drive upload "${localPath}" --replace=${fileId} --json`, userId);
         try {
           const uploadParsed = JSON.parse(uploadRes);
@@ -58,9 +59,9 @@ export const driveMemoryService = {
         }
       }
     } catch (err: any) {
-      console.error(`❌ [Drive Memory] Falló uploadOrReplace para ${remoteName}:`, err.message);
+      console.error(`❌ [Drive Memory] Falló uploadOrReplace para ${remoteName}:`, formatSafeErrorForLog(err));
       if (isNotFoundError(err)) {
-        console.warn(`⚠️ [Drive Memory] Parent '${folderId}' no existe en Drive (404 notFound). Invalidando folderId...`);
+        console.warn(`⚠️ [Drive Memory] Parent ${formatSafeOpaqueRef(folderId, "drv")} no existe en Drive (404 notFound). Invalidando folderId...`);
         await folderCacheService.invalidateFolderId(userId, folderId);
         throw err;
       }
@@ -202,7 +203,7 @@ export const driveMemoryService = {
         return;
       }
 
-      console.log(`🔄 [Drive Memory] Sincronizando historial estructurado y prompts desde Drive para usuario ${userId}...`);
+      console.log(`🔄 [Drive Memory] Sincronizando historial estructurado y prompts desde Drive para actor=${formatSafeUserAlias(userId)}...`);
       
       // 1. Asegurar estructura de carpetas básica con control de errores individual
       try {
@@ -305,10 +306,10 @@ export const driveMemoryService = {
         if (!isAuthErr) {
           await criticalLogService.logCritical(
             "Restauración Historial Fallida",
-            `Error al intentar restaurar el historial de chat desde Drive para usuario ${userId}: ${histMsg}`
+            `Error al intentar restaurar el historial de chat desde Drive para actor=${formatSafeUserAlias(userId)}: ${formatSafeErrorForLog(histRestoreErr)}`
           );
         } else {
-          console.warn(`⚠️ [Drive Memory] Sesión no válida al restaurar historial para ${userId}.`);
+          console.warn(`⚠️ [Drive Memory] Sesión no válida al restaurar historial para actor=${formatSafeUserAlias(userId)}.`);
         }
       }
     } catch (err: any) {
@@ -327,10 +328,10 @@ export const driveMemoryService = {
       if (!isAuthErr) {
         await criticalLogService.logCritical(
           "Fallo Sincronización Inicial (syncFromDrive)",
-          `Error fatal en la sincronización inicial desde Drive para usuario ${userId}: ${msg}`
+          `Error fatal en la sincronización inicial desde Drive para actor=${formatSafeUserAlias(userId)}: ${formatSafeErrorForLog(err)}`
         );
       } else {
-        console.warn(`⚠️ [Drive Memory] Sesión no válida durante syncFromDrive para ${userId}.`);
+        console.warn(`⚠️ [Drive Memory] Sesión no válida durante syncFromDrive para actor=${formatSafeUserAlias(userId)}.`);
       }
     }
   },
@@ -343,7 +344,7 @@ export const driveMemoryService = {
       const token = await dbService.getUserToken(userId);
       if (!token) return;
 
-      console.log(`🔄 [Drive Memory] Subiendo mensajes del día a Drive para usuario ${userId}...`);
+      console.log(`🔄 [Drive Memory] Subiendo mensajes del día a Drive para actor=${formatSafeUserAlias(userId)}...`);
       
       // Sincronizar configuración consolidada a Drive al finalizar el turno solo si cambió
       try {
@@ -422,10 +423,10 @@ export const driveMemoryService = {
       if (!isAuthErr) {
         await criticalLogService.logCritical(
           "Fallo Guardado Historial (syncToDrive)",
-          `Error al intentar subir el historial estructurado de hoy para usuario ${userId}: ${msg}`
+          `Error al intentar subir el historial estructurado de hoy para actor=${formatSafeUserAlias(userId)}: ${formatSafeErrorForLog(err)}`
         );
       } else {
-        console.warn(`⚠️ [Drive Memory] Sesión no válida durante syncToDrive para ${userId}.`);
+        console.warn(`⚠️ [Drive Memory] Sesión no válida durante syncToDrive para actor=${formatSafeUserAlias(userId)}.`);
       }
     }
   },
@@ -438,7 +439,7 @@ export const driveMemoryService = {
       const token = await dbService.getUserToken(userId);
       if (!token) return;
       
-      console.log(`🗑️ [Drive Memory] Eliminando carpeta de historial en Drive para usuario ${userId}...`);
+      console.log(`🗑️ [Drive Memory] Eliminando carpeta de historial en Drive para actor=${formatSafeUserAlias(userId)}...`);
       
       // Buscar la carpeta 'historial' que esté dentro de la carpeta principal 'silvania'
       const parentFolderId = await this.getOrCreateFolderPath(["silvania"], userId);

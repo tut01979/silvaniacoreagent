@@ -4,6 +4,7 @@ import { config } from "../config/config.js";
 import { llmService } from "./llm.js";
 import { correctTranscription, voiceService } from "./voice.js";
 import { unipileService, type UnipileAudioAttachment, type UnipileSendResult } from "./unipileService.js";
+import { formatSafeErrorForLog, formatSafeOpaqueRef } from "./security.js";
 
 export interface WhatsAppInboundTranscriptionResult {
   ok: boolean;
@@ -127,12 +128,13 @@ export const whatsappVoiceService = {
   ): Promise<WhatsAppInboundTranscriptionResult> {
     const att = input.audioAttachment || {};
     const maxSeconds = getWhatsAppVoiceMaxSeconds();
+    const chatRef = formatSafeOpaqueRef(input.chatId, "wa");
     console.log(
-      `🎙️ [WA-Voice] event=inbound_voice chatId=${input.chatId} mime=${att.mimeType || "unknown"} dur=${att.durationSeconds ?? "na"}s`
+      `🎙️ [WA-Voice] event=inbound_voice chat=${chatRef} mime=${att.mimeType || "unknown"} dur=${att.durationSeconds ?? "na"}s`
     );
 
     if (att.durationSeconds !== undefined && att.durationSeconds > maxSeconds) {
-      console.warn(`⚠️ [WA-Voice] event=stt_fail chatId=${input.chatId} reason=max_duration_exceeded (${att.durationSeconds}s)`);
+      console.warn(`⚠️ [WA-Voice] event=stt_fail chat=${chatRef} reason=max_duration_exceeded (${att.durationSeconds}s)`);
       return {
         ok: false,
         text: "",
@@ -151,7 +153,7 @@ export const whatsappVoiceService = {
     });
 
     if (!dl.ok || !dl.buffer || dl.buffer.length === 0) {
-      console.warn(`⚠️ [WA-Voice] event=stt_fail chatId=${input.chatId} reason=download_failed (${dl.error || "empty"})`);
+      console.warn(`⚠️ [WA-Voice] event=stt_fail chat=${chatRef} reason=download_failed (${formatSafeErrorForLog(dl.error || "empty")})`);
       return {
         ok: false,
         text: "",
@@ -163,7 +165,7 @@ export const whatsappVoiceService = {
     // Guardia secundaria si Unipile omitió `duration` pero el archivo excede ~48 KB/s * maxSeconds
     const conservativeMaxBytes = maxSeconds * 48 * 1024;
     if (att.durationSeconds === undefined && dl.buffer.length > conservativeMaxBytes) {
-      console.warn(`⚠️ [WA-Voice] event=stt_fail chatId=${input.chatId} reason=max_size_exceeded (${dl.buffer.length}B)`);
+      console.warn(`⚠️ [WA-Voice] event=stt_fail chat=${chatRef} reason=max_size_exceeded (${dl.buffer.length}B)`);
       return {
         ok: false,
         text: "",
@@ -187,7 +189,7 @@ export const whatsappVoiceService = {
       const normalized = correctTranscription(rawText).trim();
 
       if (!normalized || /^no pude entender el mensaje de voz\.?$/i.test(normalized)) {
-        console.warn(`⚠️ [WA-Voice] event=stt_fail chatId=${input.chatId} reason=empty_or_unintelligible`);
+        console.warn(`⚠️ [WA-Voice] event=stt_fail chat=${chatRef} reason=empty_or_unintelligible`);
         return {
           ok: false,
           text: "",
@@ -196,10 +198,10 @@ export const whatsappVoiceService = {
         };
       }
 
-      console.log(`✅ [WA-Voice] event=stt_ok chatId=${input.chatId} chars=${normalized.length}`);
+      console.log(`✅ [WA-Voice] event=stt_ok chat=${chatRef} chars=${normalized.length}`);
       return { ok: true, text: normalized };
     } catch (err: any) {
-      console.warn(`⚠️ [WA-Voice] event=stt_fail chatId=${input.chatId} reason=exception (${err?.message || "err"})`);
+      console.warn(`⚠️ [WA-Voice] event=stt_fail chat=${chatRef} reason=exception (${formatSafeErrorForLog(err)})`);
       return {
         ok: false,
         text: "",
@@ -275,11 +277,12 @@ export const whatsappVoiceService = {
       deps.sendVoiceNote ||
       ((cId, audioIn, sendOpts) => unipileService.sendWhatsAppVoiceNote(cId, audioIn, sendOpts));
 
+    const chatRef = formatSafeOpaqueRef(opts.chatId, "wa");
     let generatedFiles: string[] = [];
     try {
       generatedFiles = await tts(speechText, opts.userId || 0, opts.voiceName || "Lucia", 2400);
       if (!generatedFiles || generatedFiles.length === 0) {
-        console.warn(`⚠️ [WA-Voice] event=tts_fail chatId=${opts.chatId} reason=no_audio_files`);
+        console.warn(`⚠️ [WA-Voice] event=tts_fail chat=${chatRef} reason=no_audio_files`);
         return {
           ok: true,
           textSent: true,
@@ -291,7 +294,7 @@ export const whatsappVoiceService = {
       }
 
       const firstSize = fs.existsSync(generatedFiles[0]) ? fs.statSync(generatedFiles[0]).size : 0;
-      console.log(`✅ [WA-Voice] event=tts_ok chatId=${opts.chatId} files=${generatedFiles.length} bytes=${firstSize}`);
+      console.log(`✅ [WA-Voice] event=tts_ok chat=${chatRef} files=${generatedFiles.length} bytes=${firstSize}`);
 
       let sentCount = 0;
       let anySimulated = false;
@@ -313,7 +316,7 @@ export const whatsappVoiceService = {
       }
 
       if (sentCount === 0) {
-        console.warn(`⚠️ [WA-Voice] event=outbound_voice_fail chatId=${opts.chatId} error=${lastVoiceErr}`);
+        console.warn(`⚠️ [WA-Voice] event=outbound_voice_fail chat=${chatRef} error=${formatSafeErrorForLog(lastVoiceErr || "err")}`);
         return {
           ok: true,
           textSent: true,
@@ -324,7 +327,7 @@ export const whatsappVoiceService = {
         };
       }
 
-      console.log(`✅ [WA-Voice] event=outbound_voice_sent chatId=${opts.chatId} simulated=${anySimulated}`);
+      console.log(`✅ [WA-Voice] event=outbound_voice_sent chat=${chatRef} simulated=${anySimulated}`);
       return {
         ok: true,
         textSent: true,
@@ -334,7 +337,7 @@ export const whatsappVoiceService = {
         simulatedVoice: anySimulated,
       };
     } catch (err: any) {
-      console.warn(`⚠️ [WA-Voice] event=tts_fail chatId=${opts.chatId} error=${err?.message || "err"}`);
+      console.warn(`⚠️ [WA-Voice] event=tts_fail chat=${chatRef} error=${formatSafeErrorForLog(err)}`);
       return {
         ok: true,
         textSent: true,
